@@ -20,6 +20,8 @@ struct ClientEnvironment: Sendable {
     var usesRustPlayer = true
     /// Whether catalog calls and watch reports go through the portable Rust core.
     var usesRustCore = true
+    /// Overrides the Rust core's YouTube base URL, for hosts testing the C ABI directly.
+    var rustAuthBaseURL: String?
 
     static let live = ClientEnvironment()
 }
@@ -50,6 +52,7 @@ actor TVClientCore: YouTubeTVClient {
     private let requestsHLSManifest: Bool
     private let usesRustPlayer: Bool
     private let usesRustCore: Bool
+    private let rustAuthBaseURL: String?
     private var cachedPlaybackExtensions: [PlaybackExtensionScript]?
     private var playbackExtensionInfo: [String: YouTubeTVPlaybackExtension] = [:]
     /// The tracking values of the last playback answer for each video, by account turn.
@@ -106,6 +109,7 @@ actor TVClientCore: YouTubeTVClient {
         self.requestsHLSManifest = environment.requestsHLSManifest
         self.usesRustPlayer = environment.usesRustPlayer
         self.usesRustCore = environment.usesRustCore
+        self.rustAuthBaseURL = environment.rustAuthBaseURL
     }
 
     // MARK: - Accounts
@@ -388,6 +392,9 @@ actor TVClientCore: YouTubeTVClient {
             "client_version": clientVersion,
             "user_agent": HTTP.tvUserAgent,
         ]
+        if let rustAuthBaseURL {
+            request["config"] = ["auth_base_url": rustAuthBaseURL, "site_base_url": rustAuthBaseURL]
+        }
         if let session {
             request["session"] = [
                 "access_token": session.accessToken,
@@ -446,6 +453,7 @@ actor TVClientCore: YouTubeTVClient {
             ],
             "visitor_data": visitorData ?? "",
             "report": report,
+            "config": ["site_base_url": rustAuthBaseURL ?? tvAppSiteURL.absoluteString],
         ]
         _ = try RustCore.object(from: try await RustCore.call(request))
     }
@@ -662,18 +670,18 @@ actor TVClientCore: YouTubeTVClient {
         return failures.last ?? .streamsUnavailable
     }
 
-    /// Asks the portable Rust core for a player answer, then reads it the way the Swift client
-    /// does: solves the n values, makes a local HLS manifest when YouTube gives none, and keeps
-    /// the watch tracking. YouTube's own manifest is preferred: it carries the whole range of
-    /// qualities and starts without a local playlist.
+    /// Asks the portable Rust core for the account's player answer. The host still owns the
+    /// session, the player script and the n-solver. YouTube's own HLS manifest is preferred: it
+    /// carries the whole range of qualities and starts without a local playlist.
     private func rustPlayback(
         videoID: String,
         session: StoredSession,
-        accountID: String?
+        accountID: String?,
+        retriesWithFreshTimestamp: Bool = true
     ) async throws -> YouTubeTVPlayback {
         let playerScript = try await downgradedPlayerScript()
         let timestamp = try await downgradedSignatureTimestamp()
-        let request: [String: Any] = [
+        var request: [String: Any] = [
             "type": "player",
             "session": [
                 "access_token": session.accessToken,
@@ -684,27 +692,41 @@ actor TVClientCore: YouTubeTVClient {
             "signature_timestamp": timestamp,
             "html5_preference": "HTML5_PREF_HLS",
         ]
-        let data = try await RustCore.call(request)
-        let json = try RustCore.object(from: data)
-        if let visitor = json["responseContext"]["visitorData"].string, !visitor.isEmpty {
-            visitorData = visitor
+        if let rustAuthBaseURL {
+            request["config"] = ["auth_base_url": rustAuthBaseURL]
         }
-        let challenges = PlayerParser.nParameters(in: json)
-        let solved = challenges.isEmpty ? [:] : try await solveNSig(challenges, playerScript)
-        let playback = try PlayerParser.playback(
-            from: json,
-            now: clock.now(),
-            userAgent: TVClient.olderClient.userAgent,
-            authorizedAccountID: accountID,
-            transformURL: { PlayerParser.replacingNParameter(in: $0, with: solved) }
-        )
-        if let tracking = playback.watchTracking {
-            remember(tracking, videoID: videoID)
+        do {
+            let data = try await RustCore.call(request)
+            let json = try RustCore.object(from: data)
+            if let visitor = json["responseContext"]["visitorData"].string, !visitor.isEmpty {
+                visitorData = visitor
+            }
+            let challenges = PlayerParser.nParameters(in: json)
+            let solved = challenges.isEmpty ? [:] : try await solveNSig(challenges, playerScript)
+            let playback = try PlayerParser.playback(
+                from: json,
+                now: clock.now(),
+                userAgent: TVClient.olderClient.userAgent,
+                authorizedAccountID: accountID,
+                transformURL: { PlayerParser.replacingNParameter(in: $0, with: solved) }
+            )
+            if let tracking = playback.watchTracking {
+                remember(tracking, videoID: videoID)
+            }
+            // A local playlist would carry the account's headers into a file:// asset, which
+            // AVPlayer does not start; the extension and the Swift client follow instead.
+            return playback
+        } catch PlayerError.staleSignatureTimestamp {
+            guard retriesWithFreshTimestamp else { throw Self.playerReloadRequested }
+            downgradedSignatureTimestamp = nil
+            downgradedPlayerScript = nil
+            return try await rustPlayback(
+                videoID: videoID,
+                session: session,
+                accountID: accountID,
+                retriesWithFreshTimestamp: false
+            )
         }
-        // YouTube's own manifest is the one to hand the player. A local playlist made of the
-        // separate streams would carry the account's headers into a file:// asset, which AVPlayer
-        // does not start; when YouTube gives none, the extension and the Swift client follow.
-        return playback
     }
 
     /// Plays a video as the older TV app, which is the client YouTube still gives an account's
@@ -890,7 +912,12 @@ actor TVClientCore: YouTubeTVClient {
                 } catch is CancellationError {
                     throw CancellationError()
                 } catch YouTubeTVError.requestFailed(let statusCode, _) where statusCode == 401 {
-                    // The session is renewed below, as for the Swift request.
+                    // The session is renewed below, and the retry goes through the same core.
+                    try requireInUse(accountID, inTurn: turn)
+                    let renewed = try await renewSession(accountID: accountID)
+                    try requireInUse(accountID, inTurn: turn)
+                    try await rustReport(ping, session: renewed)
+                    return
                 } catch {
                     // The Swift request follows.
                 }
