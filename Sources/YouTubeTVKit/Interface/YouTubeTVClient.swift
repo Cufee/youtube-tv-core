@@ -137,8 +137,8 @@ public protocol YouTubeTVClient: Sendable {
     func playback(videoID: YouTubeTVVideo.ID) async throws -> YouTubeTVPlayback
 
     /// Starts resolving a video without changing the active account or beginning playback. A
-    /// later `playback(videoID:)` shares the same in-flight work. This is an optional latency
-    /// hint; callers need no cache management.
+    /// later `playback(videoID:)` shares the same in-flight work and its completed result. This
+    /// is an optional latency hint and returns after scheduling, not after the network finishes.
     func prepare(videoID: YouTubeTVVideo.ID) async
 
     /// The playback extension that finds streams for a video.

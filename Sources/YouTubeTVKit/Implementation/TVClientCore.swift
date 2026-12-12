@@ -73,6 +73,7 @@ actor TVClientCore: YouTubeTVClient {
     /// The tracking values of the last playback answer for each video, by account turn.
     private var playbackTracking: [String: (tracking: YouTubeTVWatchTracking, turn: Int, at: Date)] = [:]
     private var playbackTasks: [String: Task<YouTubeTVPlayback, Error>] = [:]
+    private var playbackCache: [String: (playback: YouTubeTVPlayback, at: Date)] = [:]
     /// Retains the loopback origin of the selected account HLS for as long as the client lives.
 
     private static let signatureTimestampLifetime: TimeInterval = 6 * 60 * 60
@@ -156,6 +157,8 @@ actor TVClientCore: YouTubeTVClient {
     private func saveActiveAccountID(_ accountID: String?) -> Bool {
         accountTurn += 1
         playbackTracking.removeAll()
+        playbackCache.removeAll()
+        playbackTasks.removeAll()
         return store.saveActiveAccountID(accountID)
     }
 
@@ -496,20 +499,33 @@ actor TVClientCore: YouTubeTVClient {
     /// retained until their actual served quality is known, so a low-quality account stream never
     /// hides a 4K extension manifest.
     func prepare(videoID: String) async {
-        _ = try? await playbackTask(videoID: videoID).value
+        _ = playbackTask(videoID: videoID)
     }
 
     private func playbackTask(videoID: String) -> Task<YouTubeTVPlayback, Error> {
         if let task = playbackTasks[videoID] { return task }
-        let task = Task { try await self.resolvePlayback(videoID: videoID) }
+        let task = Task { [weak self] in
+            guard let self else { throw CancellationError() }
+            let playback = try await self.resolvePlayback(videoID: videoID)
+            await self.cacheResolved(playback, videoID: videoID)
+            return playback
+        }
         playbackTasks[videoID] = task
         return task
     }
 
-    func playback(videoID: String) async throws -> YouTubeTVPlayback {
-        let task = playbackTask(videoID: videoID)
+    private func cacheResolved(_ playback: YouTubeTVPlayback, videoID: String) {
         playbackTasks[videoID] = nil
-        return try await task.value
+        playbackCache[videoID] = (playback, clock.now())
+    }
+
+    func playback(videoID: String) async throws -> YouTubeTVPlayback {
+        if let cached = playbackCache[videoID], cached.at < clock.now(),
+           cached.playback.expiresAt.timeIntervalSince(cached.at) > 120,
+           clock.now().timeIntervalSince(cached.at) < 600 {
+            return cached.playback
+        }
+        return try await playbackTask(videoID: videoID).value
     }
 
     private func resolvePlayback(videoID: String) async throws -> YouTubeTVPlayback {
@@ -524,7 +540,7 @@ actor TVClientCore: YouTubeTVClient {
                 playback.diagnosticsSource = "rust-account"
                 // A generated account HLS is ready for AVFoundation; asking the same TV client
                 // again in Swift only duplicates the player response and loader work.
-                if playback.playableAsset != nil { return playback }
+                if playback.playableAsset != nil || playback.hlsManifest != nil { return playback }
                 candidates.append(playback)
             } catch {
                 noteFailure("rust", error)
