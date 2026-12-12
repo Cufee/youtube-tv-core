@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import UniformTypeIdentifiers
 
 /// AVFoundation's socket-free transport for generated HLS. The custom scheme is handled by the
 /// player's resource loader, which serves playlists and forwards byte ranges to YouTube.
@@ -41,7 +42,7 @@ final class ServedHLSResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @u
                   let text = try? HLSPlaylistGenerator.mediaPlaylistText(
                     for: format,
                     duration: playback.durationSeconds ?? 0,
-                    streamURL: URL(string: "yttv-hls://stream/\(name)")!
+                    streamURL: URL(string: "yttv-hls://local/stream/\(name)")!
                   ) else {
                 loadingRequest.finishLoading(with: YouTubeTVError.streamsUnavailable)
                 return true
@@ -53,36 +54,29 @@ final class ServedHLSResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @u
             loadingRequest.finishLoading(with: YouTubeTVError.streamsUnavailable)
             return true
         }
-        var request = URLRequest(url: format.url)
-        request.httpMethod = "GET"
-        for (name, value) in playback.requestHeaders { request.setValue(value, forHTTPHeaderField: name) }
-        if let range = loadingRequest.request.allHTTPHeaderFields?["Range"] {
-            request.setValue(range, forHTTPHeaderField: "Range")
-        } else if let dataRequest = loadingRequest.dataRequest {
-            let start = dataRequest.requestedOffset
-            let end = dataRequest.requestsAllDataToEndOfResource || dataRequest.requestedLength == 0
-                ? "" : String(start + Int64(dataRequest.requestedLength) - 1)
-            request.setValue("bytes=\(start)-\(end)", forHTTPHeaderField: "Range")
+        // AVFoundation's HLS engine needs to issue its own byte-range requests to the media
+        // origin. Supplying proxied segment bytes here is rejected by CoreMedia.
+        var redirected = URLRequest(url: format.url)
+        redirected.httpMethod = "GET"
+        for (name, value) in playback.requestHeaders {
+            redirected.setValue(value, forHTTPHeaderField: name)
         }
-        Task {
-            do {
-                let response = try await transport.send(request)
-                guard (200..<300).contains(response.statusCode) else {
-                    loadingRequest.finishLoading(with: YouTubeTVError.requestFailed(
-                        statusCode: response.statusCode, message: "The stream was refused."
-                    ))
-                    return
-                }
-                finish(loadingRequest, data: response.body, mimeType: format.mimeType)
-            } catch {
-                loadingRequest.finishLoading(with: error)
-            }
-        }
+        loadingRequest.redirect = redirected
+        loadingRequest.response = HTTPURLResponse(
+            url: url,
+            statusCode: 302,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Location": format.url.absoluteString]
+        )
+        loadingRequest.finishLoading()
         return true
     }
 
     func makeAsset() -> AVURLAsset {
-        let asset = AVURLAsset(url: URL(string: "yttv-hls://master.m3u8")!)
+        let asset = AVURLAsset(url: URL(string: "yttv-hls://local/master.m3u8")!, options: [
+            AVURLAssetHTTPUserAgentKey: playback.requestHeaders["User-Agent"] ?? HTTP.tvUserAgent,
+            "AVURLAssetHTTPHeaderFieldsKey": playback.requestHeaders,
+        ])
         asset.resourceLoader.setDelegate(self, queue: queue)
         return asset
     }
@@ -94,8 +88,8 @@ final class ServedHLSResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @u
 
     private func finish(_ request: AVAssetResourceLoadingRequest, data: Data, mimeType: String?) {
         if let info = request.contentInformationRequest {
-            info.contentType = mimeType
-            info.isByteRangeAccessSupported = true
+            info.contentType = UTType(mimeType: mimeType ?? "")?.identifier ?? "public.m3u-playlist"
+            info.isByteRangeAccessSupported = false
             info.contentLength = Int64(data.count)
         }
         request.dataRequest?.respond(with: data)

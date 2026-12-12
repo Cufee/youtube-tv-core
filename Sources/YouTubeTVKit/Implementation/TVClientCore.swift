@@ -839,7 +839,7 @@ actor TVClientCore: YouTubeTVClient {
                     let asset = loader.makeAsset()
                     Self.assetsLock.withLock { Self.assets[videoID] = asset }
                     return playback.replacingHLSManifest(YouTubeTVHLSManifest(
-                        url: URL(string: "yttv-hls://master.m3u8")!,
+                        url: URL(string: "yttv-hls://local/master.m3u8")!,
                         maxHeight: playback.formats.compactMap(\.height).max(),
                         maxFPS: playback.formats.compactMap(\.fps).max()
                     ))
@@ -930,7 +930,7 @@ actor TVClientCore: YouTubeTVClient {
                     let asset = loader.makeAsset()
                     Self.assetsLock.withLock { Self.assets[videoID] = asset }
                     return playback.replacingHLSManifest(YouTubeTVHLSManifest(
-                        url: URL(string: "yttv-hls://master.m3u8")!,
+                        url: URL(string: "yttv-hls://local/master.m3u8")!,
                         maxHeight: playback.formats.compactMap(\.height).max(),
                         maxFPS: playback.formats.compactMap(\.fps).max()
                     ))
