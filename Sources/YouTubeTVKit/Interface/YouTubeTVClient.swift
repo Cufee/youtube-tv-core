@@ -945,6 +945,7 @@ extension YouTubeTVPlayback {
     /// A ready AVFoundation asset. Throws when the playback has no directly playable stream.
     public func makeAVAsset() throws -> AVURLAsset {
         if let playableAsset { return playableAsset.makeAVAsset() }
+        if hlsManifest?.url.scheme == "yttv-hls" { throw YouTubeTVError.streamsUnavailable }
         guard let url = hlsManifest?.url ?? formats.last(where: { $0.content == .progressive })?.url else {
             throw YouTubeTVError.streamsUnavailable
         }

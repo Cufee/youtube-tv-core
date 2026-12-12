@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 final class ServedHLSResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sendable {
     private let queue = DispatchQueue(label: "YouTubeTVKit.served-hls")
     private let master: String
+    let manifest: YouTubeTVHLSManifest
     private let playback: YouTubeTVPlayback
     private let transport: any HTTPTransport
     private let video: [YouTubeTVStreamFormat]
@@ -15,6 +16,7 @@ final class ServedHLSResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @u
     init(playback: YouTubeTVPlayback, transport: any HTTPTransport, diagnostic: (@Sendable (String) -> Void)? = nil) throws {
         let playlist = try HLSPlaylistGenerator.master(for: playback)
         master = playlist.media["master.m3u8"] ?? ""
+        manifest = YouTubeTVHLSManifest(url: URL(string: "yttv-hls://local/master.m3u8")!, maxHeight: playlist.maxHeight, maxFPS: playlist.maxFPS)
         let fourK = playback.formats.filter { ($0.height ?? 0) >= 2160 }
         diagnostic?("4K formats: \(fourK.map { "\($0.id):\($0.codecs ?? "unknown")" }.joined(separator: " | "))")
         diagnostic?("HLS master: \(master.replacingOccurrences(of: "\n", with: " ; "))")

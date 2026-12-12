@@ -841,21 +841,13 @@ actor TVClientCore: YouTubeTVClient {
             if let tracking = playback.watchTracking {
                 remember(tracking, videoID: videoID)
             }
-            // Serve the separate streams over loopback HTTP, not a file URL with HTTP headers.
+            // Build the generated manifest and its opaque transport atomically. A custom-scheme
+            // URL must never escape without the resource loader that can open it.
             if servesHLS, playback.hlsManifest == nil {
-                do {
-                    let loader = try ServedHLSResourceLoader(playback: playback, transport: transport, diagnostic: diagnostic)
-                    var playback = playback.replacingHLSManifest(YouTubeTVHLSManifest(
-                        url: URL(string: "yttv-hls://local/master.m3u8")!,
-                        maxHeight: playback.formats.compactMap(\.height).max(),
-                        maxFPS: playback.formats.compactMap(\.fps).max()
-                    ))
-                    playback.playableAsset = YouTubeTVPlayableAsset(loader: loader, makeAVAsset: { loader.makeAsset() })
-                    return playback
-                } catch {
-                    noteFailure("loopback HLS", error)
-                    return playback
-                }
+                let loader = try ServedHLSResourceLoader(playback: playback, transport: transport, diagnostic: diagnostic)
+                var playback = playback.replacingHLSManifest(loader.manifest)
+                playback.playableAsset = YouTubeTVPlayableAsset(loader: loader, makeAVAsset: { loader.makeAsset() })
+                return playback
             }
             return playback
         } catch PlayerError.staleSignatureTimestamp {
@@ -932,21 +924,6 @@ actor TVClientCore: YouTubeTVClient {
                 authorizedAccountID: accountID,
                 transformURL: { PlayerParser.replacingNParameter(in: $0, with: solved) }
             )
-            if servesHLS, playback.hlsManifest == nil {
-                do {
-                    let loader = try ServedHLSResourceLoader(playback: playback, transport: transport, diagnostic: diagnostic)
-                    var playback = playback.replacingHLSManifest(YouTubeTVHLSManifest(
-                        url: URL(string: "yttv-hls://local/master.m3u8")!,
-                        maxHeight: playback.formats.compactMap(\.height).max(),
-                        maxFPS: playback.formats.compactMap(\.fps).max()
-                    ))
-                    playback.playableAsset = YouTubeTVPlayableAsset(loader: loader, makeAVAsset: { loader.makeAsset() })
-                    return playback
-                } catch {
-                    noteFailure("loopback HLS", error)
-                    return playback
-                }
-            }
             return playback
         } catch PlayerError.staleSignatureTimestamp {
             // The player script changed since the timestamp was read, so read it again and retry once.
