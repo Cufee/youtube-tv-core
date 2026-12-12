@@ -1,0 +1,71 @@
+#!/bin/zsh
+set -e
+cd "$(dirname "$0")/.."
+ROOT="$PWD"
+export ROOT
+CORE="$ROOT/core"
+ART="$ROOT/Artifacts"
+mkdir -p "$ART"
+cd "$CORE"
+CARGO="${CARGO:-$HOME/.cargo/bin/cargo}"
+"$CARGO" build --release
+"$CARGO" build --release --target aarch64-apple-ios
+"$CARGO" build --release --target aarch64-apple-ios-sim
+rm -rf "$ART/YouTubeTVCore.xcframework"
+xcodebuild -create-xcframework \
+  -library target/aarch64-apple-ios/release/libyoutube_tv_core.a -headers include \
+  -library target/aarch64-apple-ios-sim/release/libyoutube_tv_core.a -headers include \
+  -library target/release/libyoutube_tv_core.a -headers include \
+  -output "$ART/YouTubeTVCore.xcframework" >/dev/null
+python3 - <<'PY'
+import glob, os, plistlib, shutil, struct, subprocess, tempfile
+root = os.environ['ROOT']
+art = os.path.join(root, 'Artifacts', 'YouTubeTVCore.xcframework')
+def patch_archive(source, destination, platform):
+    work = tempfile.mkdtemp()
+    subprocess.run(['ar', '-x', source], cwd=work, check=True)
+    for path in glob.glob(os.path.join(work, '*.o')):
+        data = bytearray(open(path, 'rb').read())
+        if len(data) < 32:
+            continue
+        if struct.unpack_from('<I', data, 0)[0] != 0xfeedfacf:
+            continue
+        ncmds = struct.unpack_from('<I', data, 16)[0]
+        offset = 32
+        for _ in range(ncmds):
+            if offset + 8 > len(data):
+                break
+            cmd, cmdsize = struct.unpack_from('<II', data, offset)
+            if cmdsize < 8 or offset + cmdsize > len(data):
+                break
+            if cmd == 0x32:
+                struct.pack_into('<I', data, offset + 8, platform)
+            elif cmd == 0x25:
+                struct.pack_into('<I', data, offset, 0x2F)
+            offset += cmdsize
+        open(path, 'wb').write(data)
+    subprocess.run(['ar', '-rcs', destination] + glob.glob(os.path.join(work, '*.o')), check=True)
+    shutil.rmtree(work, ignore_errors=True)
+for name in ['tvos-arm64', 'tvos-arm64-simulator']:
+    os.makedirs(os.path.join(art, name), exist_ok=True)
+patch_archive(os.path.join(root, 'core/target/aarch64-apple-ios/release/libyoutube_tv_core.a'),
+              os.path.join(art, 'tvos-arm64/libyoutube_tv_core.a'), 3)
+patch_archive(os.path.join(root, 'core/target/aarch64-apple-ios-sim/release/libyoutube_tv_core.a'),
+              os.path.join(art, 'tvos-arm64-simulator/libyoutube_tv_core.a'), 8)
+# The directories were created by the patch above; copy headers beside the archives.
+for name in ['tvos-arm64', 'tvos-arm64-simulator']:
+    shutil.copytree(os.path.join(art, 'ios-arm64/Headers'), os.path.join(art, name, 'Headers'), dirs_exist_ok=True)
+plist = os.path.join(art, 'Info.plist')
+with open(plist, 'rb') as f:
+    data = plistlib.load(f)
+data['AvailableLibraries'] = [x for x in data['AvailableLibraries'] if not x['LibraryIdentifier'].startswith('tvos-')]
+for identifier, platform, variant in [('tvos-arm64', 'tvos', None), ('tvos-arm64-simulator', 'tvos', 'simulator')]:
+    entry = {'BinaryPath': 'libyoutube_tv_core.a', 'HeadersPath': 'Headers', 'LibraryIdentifier': identifier,
+             'LibraryPath': 'libyoutube_tv_core.a', 'SupportedArchitectures': ['arm64'], 'SupportedPlatform': platform}
+    if variant:
+        entry['SupportedPlatformVariant'] = variant
+    data['AvailableLibraries'].append(entry)
+with open(plist, 'wb') as f:
+    plistlib.dump(data, f)
+PY
+echo "Wrote $ART/YouTubeTVCore.xcframework"

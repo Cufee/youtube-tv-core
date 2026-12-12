@@ -1,3 +1,6 @@
+use std::sync::OnceLock;
+use std::time::Duration;
+
 use crate::error::{Error, Result};
 use crate::{DEVICE_MODEL, OAUTH_CLIENT_ID, OAUTH_CLIENT_SECRET, OAUTH_SCOPE};
 use serde::{Deserialize, Serialize};
@@ -115,12 +118,23 @@ fn token(url: &str, body: &Value) -> Result<TokenGrant> {
 }
 
 fn post_json(url: &str, body: &Value) -> Result<Value> {
-    let response = ureq::post(url)
+    let response = agent().post(url)
         .set("Content-Type", "application/json")
         .set("Accept", "application/json")
         .send_json(body.clone())?;
     let text = response.into_string().map_err(|error| Error::Transport(error.to_string()))?;
     serde_json::from_str(&text).map_err(Into::into)
+}
+
+fn agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(8))
+            .timeout_read(Duration::from_secs(15))
+            .timeout_write(Duration::from_secs(15))
+            .build()
+    })
 }
 
 fn missing(field: &str) -> Error {

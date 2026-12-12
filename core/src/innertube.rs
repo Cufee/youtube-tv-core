@@ -1,3 +1,6 @@
+use std::sync::OnceLock;
+use std::time::Duration;
+
 use crate::auth::Config;
 use crate::error::{Error, Result};
 use crate::{CLIENT_NAME, CLIENT_NUMBER, CLIENT_SCREEN, CLIENT_VERSION, Session, USER_AGENT};
@@ -91,7 +94,7 @@ fn call(
         "request": {"useSsl": true},
     });
     let url = format!("{}/youtubei/v1/{command}?prettyPrint=false", config.auth_base_url);
-    let mut request = ureq::post(url.as_str())
+    let mut request = agent().post(url.as_str())
         .set("Content-Type", "application/json")
         .set("Accept", "application/json")
         .set("User-Agent", USER_AGENT)
@@ -206,6 +209,17 @@ pub fn replace_n(url: &str, solved: &std::collections::BTreeMap<String, String>)
         .collect::<Vec<_>>()
         .join("&");
     if changed { format!("{before}?{query}") } else { url.to_string() }
+}
+
+fn agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(8))
+            .timeout_read(Duration::from_secs(15))
+            .timeout_write(Duration::from_secs(15))
+            .build()
+    })
 }
 
 fn query_value(url: &str, name: &str) -> Option<String> {

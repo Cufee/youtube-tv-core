@@ -146,6 +146,7 @@ struct World {
             playbackExtensions: playbackExtensions
         )
         environment.requestsHLSManifest = requestsHLSManifest
+        environment.usesRustPlayer = false
         if let solveNSig {
             environment.solveNSig = solveNSig
         } else {

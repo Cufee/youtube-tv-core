@@ -1,4 +1,5 @@
 import Foundation
+import VideoToolbox
 
 /// Builds an HLS master playlist from the separate video and audio streams YouTube gives the TV
 /// client, so a player that plays one address can still play the full range of qualities.
@@ -13,8 +14,8 @@ enum HLSPlaylistGenerator {
         guard !playback.isLive else { throw YouTubeTVError.streamsUnavailable }
         let videoFormats = playback.formats.filter { format in
             format.content == .videoOnly
-                && ((format.mimeType ?? "").hasPrefix("video/mp4")
-                    || (format.mimeType ?? "").hasPrefix("video/webm"))
+                && (format.mimeType ?? "").hasPrefix("video/mp4")
+                && Self.isPlayable(format)
                 && format.initRange != nil
                 && format.indexRange != nil
                 && format.contentLength != nil
@@ -57,6 +58,19 @@ enum HLSPlaylistGenerator {
         try master.write(to: url, atomically: true, encoding: .utf8)
         let best = videoFormats.last
         return Playlist(url: url, maxHeight: best?.height ?? 0, maxFPS: best?.fps ?? 0)
+    }
+
+    /// AVPlayer starts H.264 and HEVC at once; AV1 only where the device decodes it. VP9 is left
+    /// out: YouTube serves it as WebM, which HLS byte ranges cannot describe.
+    private static func isPlayable(_ format: YouTubeTVStreamFormat) -> Bool {
+        guard let codecs = format.codecs else { return false }
+        if codecs.hasPrefix("avc1") || codecs.hasPrefix("hvc1") || codecs.hasPrefix("hev1") {
+            return true
+        }
+        if codecs.hasPrefix("av01") {
+            return VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)
+        }
+        return false
     }
 
     /// One segment, the whole stream after its index, as HLS byte ranges of the same address.
