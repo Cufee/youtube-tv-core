@@ -8,6 +8,8 @@ enum HLSPlaylistGenerator {
         let url: URL
         let maxHeight: Int
         let maxFPS: Double
+        /// Relative media playlist names and their contents, for a host's loopback HTTP server.
+        let media: [String: String]
     }
 
     static func master(for playback: YouTubeTVPlayback) throws -> Playlist {
@@ -38,6 +40,7 @@ enum HLSPlaylistGenerator {
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let duration = playback.durationSeconds ?? 0
+        var media = ["audio.m3u8": try mediaPlaylistText(for: audio, duration: duration)]
         _ = try mediaPlaylist(for: audio, in: directory, name: "audio.m3u8", duration: duration)
 
         var master = """
@@ -47,6 +50,7 @@ enum HLSPlaylistGenerator {
         """
         for video in videoFormats {
             let name = "video-\(video.id).m3u8"
+            media[name] = try mediaPlaylistText(for: video, duration: duration)
             _ = try mediaPlaylist(for: video, in: directory, name: name, duration: duration)
             let codecs = [video.codecs, audio.codecs].compactMap { $0 }.joined(separator: ",")
             let bandwidth = max(1, (video.bitrate ?? 0) + (audio.bitrate ?? 0))
@@ -57,7 +61,8 @@ enum HLSPlaylistGenerator {
         let url = directory.appendingPathComponent("master.m3u8")
         try master.write(to: url, atomically: true, encoding: .utf8)
         let best = videoFormats.last
-        return Playlist(url: url, maxHeight: best?.height ?? 0, maxFPS: best?.fps ?? 0)
+        return Playlist(url: url, maxHeight: best?.height ?? 0, maxFPS: best?.fps ?? 0,
+                        media: media.merging(["master.m3u8": master]) { _, new in new })
     }
 
     /// AVPlayer starts H.264 and HEVC at once; AV1 only where the device decodes it. VP9 is left
@@ -80,6 +85,17 @@ enum HLSPlaylistGenerator {
         name: String,
         duration: Double
     ) throws -> URL {
+        let playlist = try mediaPlaylistText(for: format, duration: duration)
+        let url = directory.appendingPathComponent(name)
+        try playlist.write(to: url, atomically: true, encoding: .utf8)
+        return url
+    }
+
+    static func mediaPlaylistText(
+        for format: YouTubeTVStreamFormat,
+        duration: Double,
+        streamURL: URL? = nil
+    ) throws -> String {
         guard let initRange = format.initRange,
               let indexRange = format.indexRange,
               let contentLength = format.contentLength else {
@@ -94,20 +110,19 @@ enum HLSPlaylistGenerator {
         let mediaLength = max(0, contentLength - mediaStart)
         let target = max(1, Int(duration.rounded(.up)))
         let seconds = String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), duration)
+        let address = (streamURL ?? format.url).absoluteString
         let playlist = """
         #EXTM3U
         #EXT-X-VERSION:7
         #EXT-X-TARGETDURATION:\(target)
         #EXT-X-MEDIA-SEQUENCE:0
         #EXT-X-PLAYLIST-TYPE:VOD
-        #EXT-X-MAP:URI="\(format.url.absoluteString)",BYTERANGE="\(initLength)@\(initStart)"
+        #EXT-X-MAP:URI="\(address)",BYTERANGE="\(initLength)@\(initStart)"
         #EXTINF:\(seconds),
         #EXT-X-BYTERANGE:\(mediaLength)@\(mediaStart)
-        \(format.url.absoluteString)
+        \(address)
         #EXT-X-ENDLIST
         """
-        let url = directory.appendingPathComponent(name)
-        try playlist.write(to: url, atomically: true, encoding: .utf8)
-        return url
+        return playlist
     }
 }

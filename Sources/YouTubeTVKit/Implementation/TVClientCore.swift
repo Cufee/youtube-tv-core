@@ -20,6 +20,8 @@ struct ClientEnvironment: Sendable {
     var usesRustPlayer = true
     /// Whether catalog calls and watch reports go through the portable Rust core.
     var usesRustCore = true
+    /// Whether separate streams are served through the live client's loopback HLS origin.
+    var servesHLS = true
     /// Overrides the Rust core's YouTube base URL, for hosts testing the C ABI directly.
     var rustAuthBaseURL: String?
     /// Receives sanitized playback-source decisions. No tokens or signed URLs are included.
@@ -62,12 +64,15 @@ actor TVClientCore: YouTubeTVClient {
     private let requestsHLSManifest: Bool
     private let usesRustPlayer: Bool
     private let usesRustCore: Bool
+    private let servesHLS: Bool
     private let rustAuthBaseURL: String?
     private let diagnostic: (@Sendable (String) -> Void)?
     private var cachedPlaybackExtensions: [PlaybackExtensionScript]?
     private var playbackExtensionInfo: [String: YouTubeTVPlaybackExtension] = [:]
     /// The tracking values of the last playback answer for each video, by account turn.
     private var playbackTracking: [String: (tracking: YouTubeTVWatchTracking, turn: Int, at: Date)] = [:]
+    /// Retains the loopback origin of the selected account HLS for as long as the client lives.
+    private var servedHLS: [String: ServedHLS] = [:]
 
     private static let signatureTimestampLifetime: TimeInterval = 6 * 60 * 60
     private static let playbackExtensionTimeout: TimeInterval = 45
@@ -123,6 +128,7 @@ actor TVClientCore: YouTubeTVClient {
         self.requestsHLSManifest = environment.requestsHLSManifest
         self.usesRustPlayer = environment.usesRustPlayer
         self.usesRustCore = environment.usesRustCore
+        self.servesHLS = environment.servesHLS
         self.rustAuthBaseURL = environment.rustAuthBaseURL
         self.diagnostic = environment.diagnostic
     }
@@ -805,8 +811,12 @@ actor TVClientCore: YouTubeTVClient {
             if let tracking = playback.watchTracking {
                 remember(tracking, videoID: videoID)
             }
-            // A local playlist would carry the account's headers into a file:// asset, which
-            // AVPlayer does not start; the extension and the Swift client follow instead.
+            // Serve the separate streams over loopback HTTP, not a file URL with HTTP headers.
+            if servesHLS, playback.hlsManifest == nil {
+                let served = try ServedHLS(playback: playback, transport: transport)
+                servedHLS[videoID] = served
+                return playback.replacingHLSManifest(served.manifest)
+            }
             return playback
         } catch PlayerError.staleSignatureTimestamp {
             guard retriesWithFreshTimestamp else { throw Self.playerReloadRequested }
@@ -882,9 +892,11 @@ actor TVClientCore: YouTubeTVClient {
                 authorizedAccountID: accountID,
                 transformURL: { PlayerParser.replacingNParameter(in: $0, with: solved) }
             )
-            // The TV client's separate streams are left as they are: a local playlist made of
-            // them would carry the account's headers into a file:// asset, which AVPlayer does
-            // not start. YouTube's own HLS answer, when it gives one, is preferred above.
+            if servesHLS, playback.hlsManifest == nil {
+                let served = try ServedHLS(playback: playback, transport: transport)
+                servedHLS[videoID] = served
+                return playback.replacingHLSManifest(served.manifest)
+            }
             return playback
         } catch PlayerError.staleSignatureTimestamp {
             // The player script changed since the timestamp was read, so read it again and retry once.

@@ -148,6 +148,7 @@ struct World {
         environment.requestsHLSManifest = requestsHLSManifest
         environment.usesRustPlayer = false
         environment.usesRustCore = false
+        environment.servesHLS = false
         if let solveNSig {
             environment.solveNSig = solveNSig
         } else {
