@@ -72,9 +72,8 @@ actor TVClientCore: YouTubeTVClient {
     private var playbackExtensionInfo: [String: YouTubeTVPlaybackExtension] = [:]
     /// The tracking values of the last playback answer for each video, by account turn.
     private var playbackTracking: [String: (tracking: YouTubeTVWatchTracking, turn: Int, at: Date)] = [:]
+    private var playbackTasks: [String: Task<YouTubeTVPlayback, Error>] = [:]
     /// Retains the loopback origin of the selected account HLS for as long as the client lives.
-    private var servedHLS: [String: ServedHLS] = [:]
-    private var hlsLoaders: [String: ServedHLSResourceLoader] = [:]
 
     private static let signatureTimestampLifetime: TimeInterval = 6 * 60 * 60
     private static let playbackExtensionTimeout: TimeInterval = 45
@@ -98,19 +97,6 @@ actor TVClientCore: YouTubeTVClient {
         statusCode: nil,
         message: "The sign-in session could not be stored."
     )
-
-    nonisolated(unsafe) private static var assets: [String: AVURLAsset] = [:]
-    private static let assetsLock = NSLock()
-
-    static func asset(for playback: YouTubeTVPlayback) -> AVURLAsset {
-        if let manifest = playback.hlsManifest, manifest.url.scheme == "yttv-hls" {
-            if let asset = assetsLock.withLock({ assets[playback.videoID] }) { return asset }
-        }
-        let url = playback.hlsManifest?.url ?? playback.formats.last(where: { $0.content == .progressive })!.url
-        return AVURLAsset(url: url, options: playback.requestHeaders.isEmpty ? nil : [
-            "AVURLAssetHTTPHeaderFieldsKey": playback.requestHeaders,
-        ])
-    }
 
     static func live(_ configuration: YouTubeTVConfiguration) -> TVClientCore {
         TVClientCore(
@@ -509,7 +495,24 @@ actor TVClientCore: YouTubeTVClient {
     /// credential-free extension is the next source, then the Swift TV client. Candidates are
     /// retained until their actual served quality is known, so a low-quality account stream never
     /// hides a 4K extension manifest.
+    func prepare(videoID: String) async {
+        _ = try? await playbackTask(videoID: videoID).value
+    }
+
+    private func playbackTask(videoID: String) -> Task<YouTubeTVPlayback, Error> {
+        if let task = playbackTasks[videoID] { return task }
+        let task = Task { try await self.resolvePlayback(videoID: videoID) }
+        playbackTasks[videoID] = task
+        return task
+    }
+
     func playback(videoID: String) async throws -> YouTubeTVPlayback {
+        let task = playbackTask(videoID: videoID)
+        playbackTasks[videoID] = nil
+        return try await task.value
+    }
+
+    private func resolvePlayback(videoID: String) async throws -> YouTubeTVPlayback {
         let accountID = store.loadActiveAccountID()
         var failures: [YouTubeTVError] = []
         var candidates: [YouTubeTVPlayback] = []
@@ -519,6 +522,9 @@ actor TVClientCore: YouTubeTVClient {
                 var playback = try await rustPlayback(videoID: videoID, session: session, accountID: accountID)
                 note("rust", playback)
                 playback.diagnosticsSource = "rust-account"
+                // A generated account HLS is ready for AVFoundation; asking the same TV client
+                // again in Swift only duplicates the player response and loader work.
+                if playback.playableAsset != nil { return playback }
                 candidates.append(playback)
             } catch {
                 noteFailure("rust", error)
@@ -839,14 +845,13 @@ actor TVClientCore: YouTubeTVClient {
             if servesHLS, playback.hlsManifest == nil {
                 do {
                     let loader = try ServedHLSResourceLoader(playback: playback, transport: transport, diagnostic: diagnostic)
-                    hlsLoaders[videoID] = loader
-                    let asset = loader.makeAsset()
-                    Self.assetsLock.withLock { Self.assets[videoID] = asset }
-                    return playback.replacingHLSManifest(YouTubeTVHLSManifest(
+                    var playback = playback.replacingHLSManifest(YouTubeTVHLSManifest(
                         url: URL(string: "yttv-hls://local/master.m3u8")!,
                         maxHeight: playback.formats.compactMap(\.height).max(),
                         maxFPS: playback.formats.compactMap(\.fps).max()
                     ))
+                    playback.playableAsset = YouTubeTVPlayableAsset(loader: loader, makeAVAsset: { loader.makeAsset() })
+                    return playback
                 } catch {
                     noteFailure("loopback HLS", error)
                     return playback
@@ -930,14 +935,13 @@ actor TVClientCore: YouTubeTVClient {
             if servesHLS, playback.hlsManifest == nil {
                 do {
                     let loader = try ServedHLSResourceLoader(playback: playback, transport: transport, diagnostic: diagnostic)
-                    hlsLoaders[videoID] = loader
-                    let asset = loader.makeAsset()
-                    Self.assetsLock.withLock { Self.assets[videoID] = asset }
-                    return playback.replacingHLSManifest(YouTubeTVHLSManifest(
+                    var playback = playback.replacingHLSManifest(YouTubeTVHLSManifest(
                         url: URL(string: "yttv-hls://local/master.m3u8")!,
                         maxHeight: playback.formats.compactMap(\.height).max(),
                         maxFPS: playback.formats.compactMap(\.fps).max()
                     ))
+                    playback.playableAsset = YouTubeTVPlayableAsset(loader: loader, makeAVAsset: { loader.makeAsset() })
+                    return playback
                 } catch {
                     noteFailure("loopback HLS", error)
                     return playback

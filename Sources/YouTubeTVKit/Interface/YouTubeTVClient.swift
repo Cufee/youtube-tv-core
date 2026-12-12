@@ -136,6 +136,11 @@ public protocol YouTubeTVClient: Sendable {
     /// preferred.
     func playback(videoID: YouTubeTVVideo.ID) async throws -> YouTubeTVPlayback
 
+    /// Starts resolving a video without changing the active account or beginning playback. A
+    /// later `playback(videoID:)` shares the same in-flight work. This is an optional latency
+    /// hint; callers need no cache management.
+    func prepare(videoID: YouTubeTVVideo.ID) async
+
     /// The playback extension that finds streams for a video.
     func playbackExtension() async -> YouTubeTVPlaybackExtension
 
@@ -679,6 +684,8 @@ public struct YouTubeTVPlayback: Hashable, Sendable {
     public let authorizedAccountID: String?
     /// Internal source name for host diagnostics. Not a presentation label.
     public var diagnosticsSource: String?
+    /// Opaque transport of a generated HLS manifest. Keep the playback value alive while playing.
+    public var playableAsset: YouTubeTVPlayableAsset?
 
     public init(
         videoID: String,
@@ -717,6 +724,26 @@ public struct YouTubeTVPlayback: Hashable, Sendable {
         self.watchTracking = watchTracking
         self.authorizedAccountID = authorizedAccountID
     }
+    public static func == (lhs: YouTubeTVPlayback, rhs: YouTubeTVPlayback) -> Bool {
+        lhs.videoID == rhs.videoID && lhs.title == rhs.title && lhs.channelID == rhs.channelID
+            && lhs.channelTitle == rhs.channelTitle && lhs.durationSeconds == rhs.durationSeconds
+            && lhs.description == rhs.description && lhs.isLive == rhs.isLive
+            && lhs.hlsManifest == rhs.hlsManifest && lhs.formats == rhs.formats
+            && lhs.captions == rhs.captions && lhs.chapters == rhs.chapters
+            && lhs.storyboardSpec == rhs.storyboardSpec && lhs.requestHeaders == rhs.requestHeaders
+            && lhs.expiresAt == rhs.expiresAt && lhs.resolvedBy == rhs.resolvedBy
+            && lhs.watchTracking == rhs.watchTracking && lhs.authorizedAccountID == rhs.authorizedAccountID
+            && lhs.diagnosticsSource == rhs.diagnosticsSource
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(videoID)
+        hasher.combine(hlsManifest)
+        hasher.combine(formats)
+        hasher.combine(expiresAt)
+        hasher.combine(authorizedAccountID)
+    }
+
 }
 
 /// A stream that can be played directly.
@@ -894,14 +921,36 @@ extension YouTubeTVItem {
     }
 }
 
+/// A library-owned playable transport. It is opaque so portable hosts need no AVFoundation type,
+/// and a generated HLS loader cannot be confused with another playback of the same video.
+public final class YouTubeTVPlayableAsset: @unchecked Sendable {
+    private let loader: AnyObject
+    let assetFactory: @Sendable () -> AnyObject
+
+    init(loader: AnyObject, makeAVAsset: @escaping @Sendable () -> AnyObject) {
+        self.loader = loader
+        self.assetFactory = makeAVAsset
+    }
+}
+
 #if canImport(AVFoundation)
 import AVFoundation
 
-extension YouTubeTV {
-    /// An asset for a playback returned by `client.playback(videoID:)`, with any custom HLS
-    /// transport attached. Falls back to the ordinary URL asset for YouTube-hosted streams.
-    public static func asset(for playback: YouTubeTVPlayback) -> AVURLAsset {
-        TVClientCore.asset(for: playback)
+extension YouTubeTVPlayableAsset {
+    /// A fresh AVFoundation asset whose loader is retained by this handle.
+    public func makeAVAsset() -> AVURLAsset { assetFactory() as! AVURLAsset }
+}
+
+extension YouTubeTVPlayback {
+    /// A ready AVFoundation asset. Throws when the playback has no directly playable stream.
+    public func makeAVAsset() throws -> AVURLAsset {
+        if let playableAsset { return playableAsset.makeAVAsset() }
+        guard let url = hlsManifest?.url ?? formats.last(where: { $0.content == .progressive })?.url else {
+            throw YouTubeTVError.streamsUnavailable
+        }
+        return AVURLAsset(url: url, options: requestHeaders.isEmpty ? nil : [
+            "AVURLAssetHTTPHeaderFieldsKey": requestHeaders,
+        ])
     }
 }
 #endif
