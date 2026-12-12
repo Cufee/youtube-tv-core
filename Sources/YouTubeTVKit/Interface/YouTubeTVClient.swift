@@ -677,6 +677,8 @@ public struct YouTubeTVPlayback: Hashable, Sendable {
     /// The account whose sign-in asked YouTube for these streams. Nil when YouTube served them
     /// to a viewer without an account.
     public let authorizedAccountID: String?
+    /// Internal source name for host diagnostics. Not a presentation label.
+    public var diagnosticsSource: String?
 
     public init(
         videoID: String,

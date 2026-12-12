@@ -495,8 +495,9 @@ actor TVClientCore: YouTubeTVClient {
 
         if usesRustPlayer, let session = try? await signedInSession() {
             do {
-                let playback = try await rustPlayback(videoID: videoID, session: session, accountID: accountID)
+                var playback = try await rustPlayback(videoID: videoID, session: session, accountID: accountID)
                 note("rust", playback)
+                playback.diagnosticsSource = "rust-account"
                 candidates.append(playback)
             } catch {
                 noteFailure("rust", error)
@@ -518,10 +519,12 @@ actor TVClientCore: YouTubeTVClient {
                 )
             }, recording: &failures) {
                 note("swift", playback)
+                var labelled = playback
+                labelled.diagnosticsSource = "swift-tv-client"
                 if let tracking = playback.watchTracking {
                     remember(tracking, videoID: videoID)
                 }
-                candidates.append(playback)
+                candidates.append(labelled)
             }
         }
 
