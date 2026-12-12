@@ -549,6 +549,7 @@ actor TVClientCore: YouTubeTVClient {
                 diagnostic?("playback probe rejected: source=\(sourceName(candidate)) kind=hls")
                 continue
             }
+            diagnostic?("playback probe served: source=\(sourceName(candidate)) kind=hls")
             let height = manifest.maxHeight ?? 0
             let fps = manifest.maxFPS ?? 0
             if let best {
@@ -813,9 +814,14 @@ actor TVClientCore: YouTubeTVClient {
             }
             // Serve the separate streams over loopback HTTP, not a file URL with HTTP headers.
             if servesHLS, playback.hlsManifest == nil {
-                let served = try ServedHLS(playback: playback, transport: transport)
-                servedHLS[videoID] = served
-                return playback.replacingHLSManifest(served.manifest)
+                do {
+                    let served = try ServedHLS(playback: playback, transport: transport, diagnostic: diagnostic)
+                    servedHLS[videoID] = served
+                    return playback.replacingHLSManifest(served.manifest)
+                } catch {
+                    noteFailure("loopback HLS", error)
+                    return playback
+                }
             }
             return playback
         } catch PlayerError.staleSignatureTimestamp {
@@ -893,9 +899,14 @@ actor TVClientCore: YouTubeTVClient {
                 transformURL: { PlayerParser.replacingNParameter(in: $0, with: solved) }
             )
             if servesHLS, playback.hlsManifest == nil {
-                let served = try ServedHLS(playback: playback, transport: transport)
-                servedHLS[videoID] = served
-                return playback.replacingHLSManifest(served.manifest)
+                do {
+                    let served = try ServedHLS(playback: playback, transport: transport, diagnostic: diagnostic)
+                    servedHLS[videoID] = served
+                    return playback.replacingHLSManifest(served.manifest)
+                } catch {
+                    noteFailure("loopback HLS", error)
+                    return playback
+                }
             }
             return playback
         } catch PlayerError.staleSignatureTimestamp {

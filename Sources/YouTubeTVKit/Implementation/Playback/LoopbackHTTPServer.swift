@@ -295,21 +295,21 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
                 break
             case .unsatisfiable:
                 var unreachable = LoopbackHTTPResponse(status: 416)
-                unreachable.headers["Content-Range"] = "bytes */\(totalLength)"
-                unreachable.headers["Content-Length"] = "0"
-                unreachable.headers["Accept-Ranges"] = "bytes"
+                Self.setHeader(named: "Content-Range", value: "bytes */\(totalLength)",
+                               in: &unreachable.headers)
                 return unreachable
             case .partial(let start, let end):
                 response.status = 206
                 response.body = response.body.subdata(in: start..<(end + 1))
-                response.headers["Content-Range"] = "bytes \(start)-\(end)/\(totalLength)"
+                Self.setHeader(named: "Content-Range",
+                               value: "bytes \(start)-\(end)/\(totalLength)",
+                               in: &response.headers)
             }
         }
 
-        if response.headers[Self.headerKey(named: "Accept-Ranges", in: response.headers)] == nil {
-            response.headers["Accept-Ranges"] = "bytes"
-        }
-        response.headers["Content-Length"] = String(response.body.count)
+        Self.setHeader(named: "Accept-Ranges", value: "bytes", in: &response.headers)
+        Self.setHeader(named: "Content-Length", value: String(response.body.count),
+                       in: &response.headers)
         return response
     }
 
@@ -406,8 +406,10 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
         return headers.first { $0.key.caseInsensitiveCompare(name) == .orderedSame }?.value
     }
 
-    private static func headerKey(named name: String, in headers: [String: String]) -> String {
-        headers.keys.first { $0.caseInsensitiveCompare(name) == .orderedSame } ?? name
+    private static func setHeader(named name: String, value: String,
+                                  in headers: inout [String: String]) {
+        headers = headers.filter { $0.key.caseInsensitiveCompare(name) != .orderedSame }
+        headers[name] = value
     }
 
     private static func isSafeHeader(name: String, value: String) -> Bool {

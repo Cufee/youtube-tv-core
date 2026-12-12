@@ -6,8 +6,9 @@ final class ServedHLS {
     private let server: LoopbackHTTPServer
     let manifest: YouTubeTVHLSManifest
 
-    init(playback: YouTubeTVPlayback, transport: any HTTPTransport) throws {
+    init(playback: YouTubeTVPlayback, transport: any HTTPTransport, diagnostic: (@Sendable (String) -> Void)? = nil) throws {
         let playlist = try HLSPlaylistGenerator.master(for: playback)
+        diagnostic?("loopback HLS created: \(playlist.media.count) playlists height=\(playlist.maxHeight)")
         let video = playback.formats.filter { $0.content == .videoOnly }
         let audio = playback.formats.filter { $0.content == .audioOnly }
         // The generator chooses the highest-bitrate MP4 audio; use that same stream in the proxy.
@@ -44,7 +45,9 @@ final class ServedHLS {
             var request = URLRequest(url: format.url)
             request.httpMethod = "GET"
             for (name, value) in requestHeaders { request.setValue(value, forHTTPHeaderField: name) }
-            if let range = headers["range"] { request.setValue(range, forHTTPHeaderField: "Range") }
+            if let range = headers.first(where: { $0.key.caseInsensitiveCompare("Range") == .orderedSame })?.value {
+                request.setValue(range, forHTTPHeaderField: "Range")
+            }
             let semaphore = DispatchSemaphore(value: 0)
             let box = ResponseBox()
             Task {
