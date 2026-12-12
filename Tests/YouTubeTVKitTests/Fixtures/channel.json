@@ -1,0 +1,818 @@
+{
+ "responseContext": {
+  "visitorData": "CgtZT1VUVUJWAi81dbYBjIKCgJVUxIEGgAgZA"
+ },
+ "contents": {
+  "tvBrowseRenderer": {
+   "content": {
+    "tvSurfaceContentRenderer": {
+     "content": {
+      "sectionListRenderer": {
+       "contents": [
+        {
+         "shelfRenderer": {
+          "endpoint": {
+           "browseEndpoint": {
+            "browseId": "UCJ5v_MCY6GNUBTO8-D3XoAg",
+            "params": "EgZ2aWRlb3MYAyACOAJwAPIGCQoHegCiAQIIAQ%3D%3D",
+            "canonicalBaseUrl": "/@WWE"
+           }
+          },
+          "content": {
+           "horizontalListRenderer": {
+            "items": [
+             {
+              "tileRenderer": {
+               "style": "TILE_STYLE_YTLR_DEFAULT",
+               "header": {
+                "tileHeaderRenderer": {
+                 "thumbnail": {
+                  "thumbnails": [
+                   {
+                    "url": "https://i.ytimg.com/vi/NYpIROw3UKA/hq720.jpg?v=6b108793&sqp=-oaymwEVCIAFEOgCSFDyq4qpAwcVAACIQhgB&rs=AOn4CLDnl3JOeKCQM214sOO9cTKrOKeWWg",
+                    "width": 640,
+                    "height": 360
+                   }
+                  ]
+                 },
+                 "thumbnailOverlays": [
+                  {
+                   "thumbnailOverlayTimeStatusRenderer": {
+                    "text": {
+                     "runs": [
+                      {
+                       "text": "LIVE"
+                      }
+                     ]
+                    },
+                    "style": "LIVE",
+                    "icon": {
+                     "iconType": "LIVE"
+                    }
+                   }
+                  }
+                 ]
+                }
+               },
+               "metadata": {
+                "tileMetadataRenderer": {
+                 "title": {
+                  "simpleText": "Best of Seth Rollins: Full Match Marathon"
+                 },
+                 "lines": [
+                  {
+                   "lineRenderer": {
+                    "items": [
+                     {
+                      "lineItemRenderer": {
+                       "text": {
+                        "simpleText": "WWE"
+                       }
+                      }
+                     },
+                     {
+                      "lineItemRenderer": {
+                       "text": {
+                        "simpleText": "   "
+                       }
+                      }
+                     },
+                     {
+                      "lineItemRenderer": {
+                       "icon": {
+                        "iconType": "PLAY_ARROW_OUTLINED"
+                       }
+                      }
+                     },
+                     {
+                      "lineItemRenderer": {
+                       "text": {
+                        "runs": [
+                         {
+                          "text": "557"
+                         },
+                         {
+                          "text": " watching"
+                         }
+                        ]
+                       }
+                      }
+                     }
+                    ],
+                    "wrap": true
+                   }
+                  }
+                 ]
+                }
+               },
+               "onSelectCommand": {
+                "watchEndpoint": {
+                 "videoId": "NYpIROw3UKA"
+                }
+               },
+               "contentId": "NYpIROw3UKA",
+               "contentType": "TILE_CONTENT_TYPE_VIDEO",
+               "onLongPressCommand": {
+                "showMenuCommand": {
+                 "contentId": "NYpIROw3UKA",
+                 "thumbnail": {
+                  "thumbnails": [
+                   {
+                    "url": "https://i.ytimg.com/vi/NYpIROw3UKA/hq720.jpg?v=6b108793&sqp=-oaymwEVCIAFEOgCSFDyq4qpAwcVAACIQhgB&rs=AOn4CLDnl3JOeKCQM214sOO9cTKrOKeWWg",
+                    "width": 640,
+                    "height": 360
+                   }
+                  ]
+                 },
+                 "title": {
+                  "simpleText": "Best of Seth Rollins: Full Match Marathon"
+                 },
+                 "subtitle": {
+                  "simpleText": "WWE • @WWE"
+                 },
+                 "menu": {
+                  "menuRenderer": {
+                   "items": [
+                    {
+                     "menuNavigationItemRenderer": {
+                      "text": {
+                       "runs": [
+                        {
+                         "text": "Play"
+                        }
+                       ]
+                      },
+                      "navigationEndpoint": {
+                       "watchEndpoint": {
+                        "videoId": "NYpIROw3UKA"
+                       }
+                      }
+                     }
+                    }
+                   ]
+                  }
+                 }
+                }
+               }
+              }
+             }
+            ],
+            "collapsedItemCount": 3,
+            "visibleItemCount": 3
+           }
+          },
+          "headerRenderer": {
+           "shelfHeaderRenderer": {
+            "avatarLockup": {
+             "avatarLockupRenderer": {
+              "title": {
+               "runs": [
+                {
+                 "text": "Live now",
+                 "navigationEndpoint": {
+                  "browseEndpoint": {
+                   "browseId": "UCJ5v_MCY6GNUBTO8-D3XoAg",
+                   "params": "EgZ2aWRlb3MYAyACOAJwAPIGCQoHegCiAQIIAQ%3D%3D",
+                   "canonicalBaseUrl": "/@WWE"
+                  }
+                 }
+                }
+               ]
+              },
+              "size": "AVATAR_LOCKUP_SIZE_SMALL"
+             }
+            }
+           }
+          }
+         }
+        },
+        {
+         "shelfRenderer": {
+          "endpoint": {
+           "browseEndpoint": {
+            "browseId": "VLPL6C6A4475B56EC5B1"
+           }
+          },
+          "content": {
+           "horizontalListRenderer": {
+            "items": [
+             {
+              "tileRenderer": {
+               "style": "TILE_STYLE_YTLR_DEFAULT",
+               "header": {
+                "tileHeaderRenderer": {
+                 "thumbnail": {
+                  "thumbnails": [
+                   {
+                    "url": "https://i.ytimg.com/vi/oQ_S2yVVVig/hq720.jpg?sqp=-oaymwEVCIAFEOgCSFDyq4qpAwcVAACIQhgB&rs=AOn4CLC37m4-keke_q4ZNPF4oDDuwpIOCg",
+                    "width": 640,
+                    "height": 360
+                   }
+                  ]
+                 },
+                 "thumbnailOverlays": [
+                  {
+                   "thumbnailOverlayTimeStatusRenderer": {
+                    "text": {
+                     "simpleText": "13:53"
+                    },
+                    "style": "DEFAULT"
+                   }
+                  }
+                 ]
+                }
+               },
+               "metadata": {
+                "tileMetadataRenderer": {
+                 "title": {
+                  "simpleText": "Full SmackDown highlights: Dec. 4, 2026"
+                 },
+                 "lines": [
+                  {
+                   "lineRenderer": {
+                    "items": [
+                     {
+                      "lineItemRenderer": {
+                       "text": {
+                        "simpleText": "WWE"
+                       }
+                      }
+                     },
+                     {
+                      "lineItemRenderer": {
+                       "text": {
+                        "simpleText": "   "
+                       }
+                      }
+                     },
+                     {
+                      "lineItemRenderer": {
+                       "icon": {
+                        "iconType": "PLAY_ARROW_OUTLINED"
+                       }
+                      }
+                     },
+                     {
+                      "lineItemRenderer": {
+                       "text": {
+                        "simpleText": "1.3M"
+                       }
+                      }
+                     },
+                     {
+                      "lineItemRenderer": {
+                       "text": {
+                        "simpleText": "   "
+                       }
+                      }
+                     },
+                     {
+                      "lineItemRenderer": {
+                       "text": {
+                        "simpleText": "1d ago"
+                       }
+                      }
+                     }
+                    ],
+                    "wrap": true
+                   }
+                  }
+                 ]
+                }
+               },
+               "onSelectCommand": {
+                "watchEndpoint": {
+                 "videoId": "oQ_S2yVVVig",
+                 "playlistId": "PL6C6A4475B56EC5B1",
+                 "params": "0gYaEhgaBgoCZW4QASIGCgJlbhABKgYKAmVuEAE%3D"
+                }
+               },
+               "onFocusCommand": {
+                "showHintCommand": {
+                 "shouldShowHint": true
+                }
+               },
+               "contentId": "oQ_S2yVVVig",
+               "contentType": "TILE_CONTENT_TYPE_VIDEO",
+               "onLongPressCommand": {
+                "showMenuCommand": {
+                 "contentId": "oQ_S2yVVVig",
+                 "thumbnail": {
+                  "thumbnails": [
+                   {
+                    "url": "https://i.ytimg.com/vi/oQ_S2yVVVig/hq720.jpg?sqp=-oaymwEVCIAFEOgCSFDyq4qpAwcVAACIQhgB&rs=AOn4CLC37m4-keke_q4ZNPF4oDDuwpIOCg",
+                    "width": 640,
+                    "height": 360
+                   }
+                  ]
+                 },
+                 "title": {
+                  "simpleText": "Full SmackDown highlights: Dec. 4, 2026"
+                 },
+                 "subtitle": {
+                  "simpleText": "WWE • @WWE"
+                 },
+                 "menu": {
+                  "menuRenderer": {
+                   "items": [
+                    {
+                     "menuNavigationItemRenderer": {
+                      "text": {
+                       "runs": [
+                        {
+                         "text": "Play"
+                        }
+                       ]
+                      },
+                      "navigationEndpoint": {
+                       "watchEndpoint": {
+                        "videoId": "oQ_S2yVVVig",
+                        "playlistId": "PL6C6A4475B56EC5B1",
+                        "params": "0gYaEhgaBgoCZW4QASIGCgJlbhABKgYKAmVuEAE%3D"
+                       }
+                      }
+                     }
+                    }
+                   ]
+                  }
+                 }
+                }
+               }
+              }
+             },
+             {
+              "tileRenderer": {
+               "style": "TILE_STYLE_YTLR_DEFAULT",
+               "header": {
+                "tileHeaderRenderer": {
+                 "thumbnail": {
+                  "thumbnails": [
+                   {
+                    "url": "https://i.ytimg.com/vi/kbaDBhSAkAg/hq720.jpg?sqp=-oaymwEVCIAFEOgCSFDyq4qpAwcVAACIQhgB&rs=AOn4CLATJTLyEX8TUC2mlHAbJjGrlftmVw",
+                    "width": 640,
+                    "height": 360
+                   }
+                  ]
+                 },
+                 "thumbnailOverlays": [
+                  {
+                   "thumbnailOverlayTimeStatusRenderer": {
+                    "text": {
+                     "simpleText": "15:08"
+                    },
+                    "style": "DEFAULT"
+                   }
+                  }
+                 ]
+                }
+               },
+               "metadata": {
+                "tileMetadataRenderer": {
+                 "title": {
+                  "simpleText": "FULL MATCH: Cody Rhodes & Penta vs. Sami Zayn & Johnny Gargano: SmackDown highlights, Dec. 4, 2026"
+                 },
+                 "lines": [
+                  {
+                   "lineRenderer": {
+                    "items": [
+                     {
+                      "lineItemRenderer": {
+                       "text": {
+                        "simpleText": "WWE"
+                       }
+                      }
+                     },
+                     {
+                      "lineItemRenderer": {
+                       "text": {
+                        "simpleText": "   "
+                       }
+                      }
+                     },
+                     {
+                      "lineItemRenderer": {
+                       "icon": {
+                        "iconType": "PLAY_ARROW_OUTLINED"
+                       }
+                      }
+                     },
+                     {
+                      "lineItemRenderer": {
+                       "text": {
+                        "simpleText": "633K"
+                       }
+                      }
+                     },
+                     {
+                      "lineItemRenderer": {
+                       "text": {
+                        "simpleText": "   "
+                       }
+                      }
+                     },
+                     {
+                      "lineItemRenderer": {
+                       "text": {
+                        "simpleText": "1d ago"
+                       }
+                      }
+                     }
+                    ],
+                    "wrap": true
+                   }
+                  }
+                 ]
+                }
+               },
+               "onSelectCommand": {
+                "watchEndpoint": {
+                 "videoId": "kbaDBhSAkAg",
+                 "playlistId": "PL6C6A4475B56EC5B1",
+                 "params": "0gYaEhgaBgoCZW4QASIGCgJlbhABKgYKAmVuEAE%3D"
+                }
+               },
+               "contentId": "kbaDBhSAkAg",
+               "contentType": "TILE_CONTENT_TYPE_VIDEO",
+               "onLongPressCommand": {
+                "showMenuCommand": {
+                 "contentId": "kbaDBhSAkAg",
+                 "thumbnail": {
+                  "thumbnails": [
+                   {
+                    "url": "https://i.ytimg.com/vi/kbaDBhSAkAg/hq720.jpg?sqp=-oaymwEVCIAFEOgCSFDyq4qpAwcVAACIQhgB&rs=AOn4CLATJTLyEX8TUC2mlHAbJjGrlftmVw",
+                    "width": 640,
+                    "height": 360
+                   }
+                  ]
+                 },
+                 "title": {
+                  "simpleText": "FULL MATCH: Cody Rhodes & Penta vs. Sami Zayn & Johnny Gargano: SmackDown highlights, Dec. 4, 2026"
+                 },
+                 "subtitle": {
+                  "simpleText": "WWE • @WWE"
+                 },
+                 "menu": {
+                  "menuRenderer": {
+                   "items": [
+                    {
+                     "menuNavigationItemRenderer": {
+                      "text": {
+                       "runs": [
+                        {
+                         "text": "Play"
+                        }
+                       ]
+                      },
+                      "navigationEndpoint": {
+                       "watchEndpoint": {
+                        "videoId": "kbaDBhSAkAg",
+                        "playlistId": "PL6C6A4475B56EC5B1",
+                        "params": "0gYaEhgaBgoCZW4QASIGCgJlbhABKgYKAmVuEAE%3D"
+                       }
+                      }
+                     }
+                    }
+                   ]
+                  }
+                 }
+                }
+               }
+              }
+             },
+             {
+              "tileRenderer": {
+               "style": "TILE_STYLE_YTLR_DEFAULT",
+               "header": {
+                "tileHeaderRenderer": {
+                 "thumbnail": {
+                  "thumbnails": [
+                   {
+                    "url": "https://i.ytimg.com/vi/WnOVzCAYA5s/hq720.jpg?sqp=-oaymwEVCIAFEOgCSFDyq4qpAwcVAACIQhgB&rs=AOn4CLAIHv2kb0Aao7MX4GLquIJGw0CDpQ",
+                    "width": 640,
+                    "height": 360
+                   }
+                  ]
+                 },
+                 "thumbnailOverlays": [
+                  {
+                   "thumbnailOverlayTimeStatusRenderer": {
+                    "text": {
+                     "simpleText": "3:31"
+                    },
+                    "style": "DEFAULT"
+                   }
+                  }
+                 ]
+                }
+               },
+               "metadata": {
+                "tileMetadataRenderer": {
+                 "title": {
+                  "simpleText": "Lil Yachty SNAPS the “Trick Stick” on Damian Priest to help Rey Fenix: SmackDown highlights"
+                 },
+                 "lines": [
+                  {
+                   "lineRenderer": {
+                    "items": [
+                     {
+                      "lineItemRenderer": {
+                       "text": {
+                        "simpleText": "WWE"
+                       }
+                      }
+                     },
+                     {
+                      "lineItemRenderer": {
+                       "text": {
+                        "simpleText": "   "
+                       }
+                      }
+                     },
+                     {
+                      "lineItemRenderer": {
+                       "icon": {
+                        "iconType": "PLAY_ARROW_OUTLINED"
+                       }
+                      }
+                     },
+                     {
+                      "lineItemRenderer": {
+                       "text": {
+                        "simpleText": "387K"
+                       }
+                      }
+                     },
+                     {
+                      "lineItemRenderer": {
+                       "text": {
+                        "simpleText": "   "
+                       }
+                      }
+                     },
+                     {
+                      "lineItemRenderer": {
+                       "text": {
+                        "simpleText": "1d ago"
+                       }
+                      }
+                     }
+                    ],
+                    "wrap": true
+                   }
+                  }
+                 ]
+                }
+               },
+               "onSelectCommand": {
+                "watchEndpoint": {
+                 "videoId": "WnOVzCAYA5s",
+                 "playlistId": "PL6C6A4475B56EC5B1",
+                 "params": "0gYaEhgaBgoCZW4QASIGCgJlbhABKgYKAmVuEAE%3D"
+                }
+               },
+               "contentId": "WnOVzCAYA5s",
+               "contentType": "TILE_CONTENT_TYPE_VIDEO",
+               "onLongPressCommand": {
+                "showMenuCommand": {
+                 "contentId": "WnOVzCAYA5s",
+                 "thumbnail": {
+                  "thumbnails": [
+                   {
+                    "url": "https://i.ytimg.com/vi/WnOVzCAYA5s/hq720.jpg?sqp=-oaymwEVCIAFEOgCSFDyq4qpAwcVAACIQhgB&rs=AOn4CLAIHv2kb0Aao7MX4GLquIJGw0CDpQ",
+                    "width": 640,
+                    "height": 360
+                   }
+                  ]
+                 },
+                 "title": {
+                  "simpleText": "Lil Yachty SNAPS the “Trick Stick” on Damian Priest to help Rey Fenix: SmackDown highlights"
+                 },
+                 "subtitle": {
+                  "simpleText": "WWE • @WWE"
+                 },
+                 "menu": {
+                  "menuRenderer": {
+                   "items": [
+                    {
+                     "menuNavigationItemRenderer": {
+                      "text": {
+                       "runs": [
+                        {
+                         "text": "Play"
+                        }
+                       ]
+                      },
+                      "navigationEndpoint": {
+                       "watchEndpoint": {
+                        "videoId": "WnOVzCAYA5s",
+                        "playlistId": "PL6C6A4475B56EC5B1",
+                        "params": "0gYaEhgaBgoCZW4QASIGCgJlbhABKgYKAmVuEAE%3D"
+                       }
+                      }
+                     }
+                    }
+                   ]
+                  }
+                 }
+                }
+               }
+              }
+             }
+            ],
+            "continuations": [
+             {
+              "nextContinuationData": {
+               "continuation": "4qmFsgKHAhIYVUNKNXZfTUNZNkdOVUJUTzgtRDNYb0FnGuoBRWdaMmFXUmxiM01ZQXlBQU1BRTRBWklCTUFoa0VoSlFURFpETmtFME5EYzFRalUyUlVNMVFqRWFHRlZEU2pWMlgwMURXVFpIVGxWQ1ZFODRMVVF6V0c5Qlo1Z0JBZW9EWkVObmRFWmFNWEJWVm10U2QxSkdSbGxaZUVsTFEwdFRTemsxVEhrMWNGaEJRME5KZDBOSFVWTkZiRUpOVG10Tk1sRlVVVEJPZWxaRFRsUmFSbEY2VmtOTlVtOVpWbFZPUzA1WVdtWlVWVTVhVG10a1QxWlZTbFZVZW1kMFVrUk9XV0l3Um00JTNE"
+              }
+             }
+            ],
+            "collapsedItemCount": 3,
+            "visibleItemCount": 3
+           }
+          },
+          "headerRenderer": {
+           "shelfHeaderRenderer": {
+            "avatarLockup": {
+             "avatarLockupRenderer": {
+              "title": {
+               "runs": [
+                {
+                 "text": "Friday Night SmackDown: Hard-hitting action LIVE Fridays at 8E/7C!",
+                 "navigationEndpoint": {
+                  "browseEndpoint": {
+                   "browseId": "VLPL6C6A4475B56EC5B1"
+                  }
+                 }
+                }
+               ]
+              },
+              "subtitle": {
+               "simpleText": "Larger-than-life Superstars in hard-hitting action come to you live on SmackDown!"
+              },
+              "size": "AVATAR_LOCKUP_SIZE_SMALL"
+             }
+            }
+           }
+          }
+         }
+        }
+       ]
+      }
+     },
+     "header": {
+      "channelHeaderRenderer": {
+       "backgroundImage": {
+        "thumbnails": [
+         {
+          "url": "https://yt3.googleusercontent.com/awqtttT1KfrwQcZAWJnywVo1a_tGDn9FV2704WiZPNcBiidVB47_neAwgq2y1KhVlSiM2F-0=w320-fcrop64=1,00000000ffffffff-k-c0xffffffff-no-nd-rj",
+          "width": 320,
+          "height": 180
+         },
+         {
+          "url": "https://yt3.googleusercontent.com/awqtttT1KfrwQcZAWJnywVo1a_tGDn9FV2704WiZPNcBiidVB47_neAwgq2y1KhVlSiM2F-0=w854-fcrop64=1,00000000ffffffff-k-c0xffffffff-no-nd-rj",
+          "width": 854,
+          "height": 480
+         },
+         {
+          "url": "https://yt3.googleusercontent.com/awqtttT1KfrwQcZAWJnywVo1a_tGDn9FV2704WiZPNcBiidVB47_neAwgq2y1KhVlSiM2F-0=w1280-fcrop64=1,00000000ffffffff-k-c0xffffffff-no-nd-rj",
+          "width": 1280,
+          "height": 720
+         },
+         {
+          "url": "https://yt3.googleusercontent.com/awqtttT1KfrwQcZAWJnywVo1a_tGDn9FV2704WiZPNcBiidVB47_neAwgq2y1KhVlSiM2F-0=w1920-fcrop64=1,00000000ffffffff-k-c0xffffffff-no-nd-rj",
+          "width": 1920,
+          "height": 1080
+         },
+         {
+          "url": "https://yt3.googleusercontent.com/awqtttT1KfrwQcZAWJnywVo1a_tGDn9FV2704WiZPNcBiidVB47_neAwgq2y1KhVlSiM2F-0=w2120-fcrop64=1,00000000ffffffff-k-c0xffffffff-no-nd-rj",
+          "width": 2120,
+          "height": 1192
+         }
+        ]
+       },
+       "avatar": {
+        "thumbnails": [
+         {
+          "url": "https://yt3.googleusercontent.com/ytc/AIdro_muzDjR0hfGdlXBS-2A8NfR-Q9e-PO96K-gxrm2i1jSStI7=s72-c-k-c0x00ffffff-no-rj",
+          "width": 72,
+          "height": 72
+         }
+        ]
+       },
+       "title": {
+        "simpleText": "WWE"
+       },
+       "subtitle": {
+        "lineRenderer": {
+         "items": [
+          {
+           "lineItemRenderer": {
+            "text": {
+             "runs": [
+              {
+               "text": "@WWE",
+               "textColor": 4294967295
+              }
+             ]
+            }
+           }
+          },
+          {
+           "lineItemRenderer": {
+            "text": {
+             "simpleText": "•"
+            }
+           }
+          },
+          {
+           "lineItemRenderer": {
+            "text": {
+             "simpleText": "114M subscribers"
+            }
+           }
+          }
+         ]
+        }
+       },
+       "buttons": [],
+       "selectableDescription": {
+        "selectableTextRenderer": {
+         "compactDescription": {
+          "runs": [
+           {
+            "text": "WWE on YouTube is your number one spot to catch WWE original shows and exclusives!"
+           },
+           {
+            "text": " ...more"
+           }
+          ]
+         },
+         "onSelectCommand": {
+          "showEngagementPanelEndpoint": {
+           "engagementPanel": {
+            "engagementPanelSectionListRenderer": {
+             "header": {
+              "engagementPanelTitleHeaderRenderer": {
+               "title": {
+                "simpleText": "Description"
+               }
+              }
+             },
+             "content": {
+              "aboutChannelViewModel": {
+               "description": "WWE on YouTube is your number one spot to catch WWE original shows and exclusives!\n\nWatch videos from all of your favorite WWE Superstars, backstage fallout from live shows including Raw, SmackDown, NXT and original shows such as Top 10, WWE Playlist, Superstar Playback and much more! \n\nSubscribe - https://goo.gl/2YO0Is\n\nWhere to watch WWE: https://wwe.com/wheretowatch\n\nWatch WWE on Netflix: http://netflix.com/WWE\nWatch WWE on ESPN: https://plus.espn.com/\nWatch WWE on Peacock: https://pck.tv/3ZTjVE7\n",
+               "additionalInfoLabel": {
+                "content": "More info"
+               },
+               "infoRows": [
+                {
+                 "label": "Joined May 10, 2007",
+                 "icon": {
+                  "iconType": "INFO_OUTLINE"
+                 }
+                },
+                {
+                 "label": "114M subscribers",
+                 "icon": {
+                  "iconType": "PERSON_RADAR"
+                 }
+                },
+                {
+                 "label": "98,446 videos",
+                 "icon": {
+                  "iconType": "MY_VIDEOS"
+                 }
+                },
+                {
+                 "label": "108,912,446,511 views",
+                 "icon": {
+                  "iconType": "TRENDING_UP"
+                 }
+                }
+               ],
+               "rendererContext": {}
+              }
+             },
+             "backgroundScrimStyle": "ENGAGEMENT_PANEL_BACKGROUND_SCRIM_STYLE_DEFAULT"
+            }
+           },
+           "identifier": {
+            "surface": "ENGAGEMENT_PANEL_SURFACE_BROWSE",
+            "tag": "detailed-description-ep-identifier"
+           }
+          }
+         },
+         "loggingDirectives": {
+          "gestures": {
+           "types": "2"
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ }
+}

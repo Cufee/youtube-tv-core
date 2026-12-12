@@ -1,0 +1,25 @@
+{
+ "playabilityStatus": {
+  "status": "OK"
+ },
+ "streamingData": {
+  "expiresInSeconds": "21540",
+  "formats": [
+   {
+    "itag": 18,
+    "mimeType": "video/mp4",
+    "signatureCipher": "s=abc&sp=sig&url=https%3A%2F%2Fexample.invalid"
+   }
+  ],
+  "adaptiveFormats": [
+   {
+    "itag": 313,
+    "mimeType": "video/webm",
+    "width": 3840,
+    "height": 2160,
+    "contentLength": "1"
+   }
+  ],
+  "serverAbrStreamingUrl": "https://example.invalid/sabr"
+ }
+}

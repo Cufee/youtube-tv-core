@@ -1,0 +1,1315 @@
+{
+ "responseContext": {
+  "visitorData": "CgtZT1VUVUJWAi81dbYBjIKCgJVUxIEGgAgZA"
+ },
+ "estimatedResults": "3528834",
+ "contents": {
+  "sectionListRenderer": {
+   "contents": [
+    {
+     "shelfRenderer": {
+      "headerRenderer": {
+       "shelfHeaderRenderer": {
+        "avatarLockup": {
+         "avatarLockupRenderer": {
+          "title": {
+           "simpleText": "Search results for lofi hip hop"
+          }
+         }
+        }
+       }
+      },
+      "content": {
+       "horizontalListRenderer": {
+        "items": [
+         {
+          "lockupViewModel": {
+           "contentImage": {
+            "thumbnailViewModel": {
+             "image": {
+              "sources": [
+               {
+                "url": "https://i.ytimg.com/vi/n61ULEU7CO0/hq720.jpg?sqp=-oaymwEVCIAFEOgCSFDyq4qpAwcVAACIQhgB&rs=AOn4CLAM2_EpN1BONfKEy2SJZhKcjXVSLg",
+                "width": 640,
+                "height": 360
+               }
+              ]
+             },
+             "overlays": [
+              {
+               "thumbnailBottomOverlayViewModel": {
+                "badges": [
+                 {
+                  "thumbnailBadgeViewModel": {
+                   "icon": {
+                    "sources": [
+                     {
+                      "clientResource": {
+                       "imageName": "AUDIO"
+                      }
+                     }
+                    ]
+                   },
+                   "text": "6:10:58",
+                   "badgeStyle": "THUMBNAIL_OVERLAY_BADGE_STYLE_DEFAULT",
+                   "rendererContext": {
+                    "accessibilityContext": {
+                     "label": "6 hours, 10 minutes, 58 seconds"
+                    }
+                   }
+                  }
+                 }
+                ]
+               }
+              }
+             ],
+             "styling": {
+              "effects": {
+               "focusAppearance": "FOCUS_APPEARANCE_RING",
+               "hoverAppearance": "HOVER_APPEARANCE_RING"
+              }
+             }
+            }
+           },
+           "metadata": {
+            "lockupMetadataViewModel": {
+             "title": {
+              "content": "Best of lofi hip hop 2021 ✨ [beats to relax/study to]"
+             },
+             "metadata": {
+              "contentMetadataViewModel": {
+               "metadataRows": [
+                {
+                 "metadataParts": [
+                  {
+                   "text": {
+                    "content": "Lofi Girl"
+                   }
+                  }
+                 ]
+                },
+                {
+                 "metadataParts": [
+                  {
+                   "text": {
+                    "content": "59M views"
+                   }
+                  },
+                  {
+                   "text": {
+                    "content": "4 years ago"
+                   },
+                   "accessibilityLabel": "4 years ago"
+                  }
+                 ]
+                }
+               ],
+               "delimiter": " • "
+              }
+             },
+             "metadataStyling": {
+              "titleStyling": {
+               "fontColor": {
+                "ytSysColorBaselineReference": "YT_SYS_COLOR_BASELINE_REFERENCE_TEXT_SECONDARY"
+               }
+              },
+              "contentMetadataStyling": {
+               "fontSize": {
+                "ytSysTypographyTypestackReference": "YT_SYS_TYPOGRAPHY_TYPESTACK_REFERENCE_BODY_S_DEFAULT"
+               },
+               "fontColor": {
+                "ytSysColorBaselineReference": "YT_SYS_COLOR_BASELINE_REFERENCE_TEXT_SECONDARY"
+               }
+              }
+             }
+            }
+           },
+           "contentId": "n61ULEU7CO0",
+           "contentType": "LOCKUP_CONTENT_TYPE_MUSIC",
+           "styling": {
+            "layout": "LOCKUP_LAYOUT_VERTICAL",
+            "contentImageAspectRatio": "LOCKUP_CONTENT_IMAGE_ASPECT_RATIO_WIDESCREEN"
+           },
+           "rendererContext": {
+            "commandContext": {
+             "onTap": {
+              "innertubeCommand": {
+               "watchEndpoint": {
+                "videoId": "n61ULEU7CO0",
+                "playlistId": "RDn61ULEU7CO0",
+                "params": "qgMMbG9maSBoaXAgaG9wugMYEhZSREFUZm1iRzltYVNCb2FYQWdhRzl3ugMLCMDf-MuH55GrrAG6Aw8SDVJEbjYxVUxFVTdDTzC6AwsIhNzWscmUnLfNAboDCgiHrJrHzpDA5Vu6AwsIxquRytbAnpbnAboDCwiOl7jXwtjZqqkBugMLCNOeyvO1iIDv4gG6AwoImuiPkIi55tsIugMKCIOVsvqDw46QTboDCQjWksCz273FGLoDCwj79-TMntj2m6wBugMKCLe3hf-LoJbMM7oDCgjouKqOsa_Fh3O6AwsIzKzap9zehs_UAboDCgi0iMOVmpXKrmK6AwsI5dLcw_-civWyAboDCwip7aH3g8_WtpgBugMLCNuT9OCCy8nY2QHyAwUNYqHoPrgFAQ%3D%3D",
+                "playerParams": "ygUMbG9maSBoaXAgaG9woAcB"
+               }
+              }
+             },
+             "onLongPress": {
+              "innertubeCommand": {
+               "showMenuCommand": {
+                "contentId": "n61ULEU7CO0",
+                "thumbnail": {
+                 "thumbnails": [
+                  {
+                   "url": "https://i.ytimg.com/vi/n61ULEU7CO0/hq720.jpg?sqp=-oaymwEVCIAFEOgCSFDyq4qpAwcVAACIQhgB&rs=AOn4CLAM2_EpN1BONfKEy2SJZhKcjXVSLg",
+                   "width": 640,
+                   "height": 360
+                  }
+                 ]
+                },
+                "title": {
+                 "simpleText": "Best of lofi hip hop 2021 ✨ [beats to relax/study to]"
+                },
+                "subtitle": {
+                 "simpleText": "Lofi Girl"
+                },
+                "menu": {
+                 "menuRenderer": {
+                  "items": [
+                   {
+                    "menuNavigationItemRenderer": {
+                     "text": {
+                      "runs": [
+                       {
+                        "text": "Play"
+                       }
+                      ]
+                     },
+                     "navigationEndpoint": {
+                      "watchEndpoint": {
+                       "videoId": "n61ULEU7CO0",
+                       "playlistId": "RDn61ULEU7CO0",
+                       "params": "qgMMbG9maSBoaXAgaG9wugMYEhZSREFUZm1iRzltYVNCb2FYQWdhRzl3ugMLCMDf-MuH55GrrAG6Aw8SDVJEbjYxVUxFVTdDTzC6AwsIhNzWscmUnLfNAboDCgiHrJrHzpDA5Vu6AwsIxquRytbAnpbnAboDCwiOl7jXwtjZqqkBugMLCNOeyvO1iIDv4gG6AwoImuiPkIi55tsIugMKCIOVsvqDw46QTboDCQjWksCz273FGLoDCwj79-TMntj2m6wBugMKCLe3hf-LoJbMM7oDCgjouKqOsa_Fh3O6AwsIzKzap9zehs_UAboDCgi0iMOVmpXKrmK6AwsI5dLcw_-civWyAboDCwip7aH3g8_WtpgBugMLCNuT9OCCy8nY2QHyAwUNYqHoPrgFAQ%3D%3D",
+                       "playerParams": "ygUMbG9maSBoaXAgaG9woAcB"
+                      }
+                     }
+                    }
+                   },
+                   {
+                    "menuNavigationItemRenderer": {
+                     "text": {
+                      "runs": [
+                       {
+                        "text": "Go to channel"
+                       }
+                      ]
+                     },
+                     "navigationEndpoint": {
+                      "browseEndpoint": {
+                       "browseId": "UCSJ4gkVC6NrvII8umztf0Ow"
+                      }
+                     }
+                    }
+                   }
+                  ]
+                 }
+                }
+               }
+              }
+             }
+            }
+           }
+          }
+         },
+         {
+          "lockupViewModel": {
+           "contentImage": {
+            "thumbnailViewModel": {
+             "image": {
+              "sources": [
+               {
+                "url": "https://i.ytimg.com/vi/rFZHOHl-L8A/hq720.jpg?v=6ad62bed&sqp=-oaymwEVCIAFEOgCSFDyq4qpAwcVAACIQhgB&rs=AOn4CLBpqcfmTVroeouKu75IVM2cSuGqmw",
+                "width": 640,
+                "height": 360
+               }
+              ]
+             },
+             "overlays": [
+              {
+               "thumbnailBottomOverlayViewModel": {
+                "badges": [
+                 {
+                  "thumbnailBadgeViewModel": {
+                   "icon": {
+                    "sources": [
+                     {
+                      "clientResource": {
+                       "imageName": "LIVE"
+                      }
+                     }
+                    ]
+                   },
+                   "text": "LIVE",
+                   "badgeStyle": "THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE"
+                  }
+                 }
+                ]
+               }
+              }
+             ],
+             "styling": {
+              "effects": {
+               "focusAppearance": "FOCUS_APPEARANCE_RING",
+               "hoverAppearance": "HOVER_APPEARANCE_RING"
+              }
+             }
+            }
+           },
+           "metadata": {
+            "lockupMetadataViewModel": {
+             "title": {
+              "content": "lofi hip hop radio 📚 beats to relax/study to"
+             },
+             "metadata": {
+              "contentMetadataViewModel": {
+               "metadataRows": [
+                {
+                 "metadataParts": [
+                  {
+                   "text": {
+                    "content": "Lofi Girl"
+                   }
+                  }
+                 ]
+                },
+                {
+                 "metadataParts": [
+                  {
+                   "text": {
+                    "content": "7.6K watching"
+                   }
+                  }
+                 ]
+                }
+               ],
+               "delimiter": " • "
+              }
+             },
+             "metadataStyling": {
+              "titleStyling": {
+               "fontColor": {
+                "ytSysColorBaselineReference": "YT_SYS_COLOR_BASELINE_REFERENCE_TEXT_SECONDARY"
+               }
+              },
+              "contentMetadataStyling": {
+               "fontSize": {
+                "ytSysTypographyTypestackReference": "YT_SYS_TYPOGRAPHY_TYPESTACK_REFERENCE_BODY_S_DEFAULT"
+               },
+               "fontColor": {
+                "ytSysColorBaselineReference": "YT_SYS_COLOR_BASELINE_REFERENCE_TEXT_SECONDARY"
+               }
+              }
+             }
+            }
+           },
+           "contentId": "rFZHOHl-L8A",
+           "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+           "styling": {
+            "layout": "LOCKUP_LAYOUT_VERTICAL",
+            "contentImageAspectRatio": "LOCKUP_CONTENT_IMAGE_ASPECT_RATIO_WIDESCREEN"
+           },
+           "rendererContext": {
+            "commandContext": {
+             "onTap": {
+              "innertubeCommand": {
+               "watchEndpoint": {
+                "videoId": "rFZHOHl-L8A",
+                "params": "qgMMbG9maSBoaXAgaG9wugMYEhZSREFUZm1iRzltYVNCb2FYQWdhRzl3ugMPEg1SRG42MVVMRVU3Q08wugMLCO2R7KnEhdXWnwG6AwsIhNzWscmUnLfNAboDCgiHrJrHzpDA5Vu6AwsIxquRytbAnpbnAboDCwiOl7jXwtjZqqkBugMLCNOeyvO1iIDv4gG6AwoImuiPkIi55tsIugMKCIOVsvqDw46QTboDCQjWksCz273FGLoDCwj79-TMntj2m6wBugMKCLe3hf-LoJbMM7oDCgjouKqOsa_Fh3O6AwsIzKzap9zehs_UAboDCgi0iMOVmpXKrmK6AwsI5dLcw_-civWyAboDCwip7aH3g8_WtpgBugMLCNuT9OCCy8nY2QHyAwUNYqHoPg%3D%3D",
+                "playerParams": "ygUMbG9maSBoaXAgaG9w"
+               }
+              }
+             },
+             "onLongPress": {
+              "innertubeCommand": {
+               "showMenuCommand": {
+                "contentId": "rFZHOHl-L8A",
+                "thumbnail": {
+                 "thumbnails": [
+                  {
+                   "url": "https://i.ytimg.com/vi/rFZHOHl-L8A/hq720.jpg?v=6ad62bed&sqp=-oaymwEVCIAFEOgCSFDyq4qpAwcVAACIQhgB&rs=AOn4CLBpqcfmTVroeouKu75IVM2cSuGqmw",
+                   "width": 640,
+                   "height": 360
+                  }
+                 ]
+                },
+                "title": {
+                 "simpleText": "lofi hip hop radio 📚 beats to relax/study to"
+                },
+                "subtitle": {
+                 "simpleText": "Lofi Girl"
+                },
+                "menu": {
+                 "menuRenderer": {
+                  "items": [
+                   {
+                    "menuNavigationItemRenderer": {
+                     "text": {
+                      "runs": [
+                       {
+                        "text": "Play"
+                       }
+                      ]
+                     },
+                     "navigationEndpoint": {
+                      "watchEndpoint": {
+                       "videoId": "rFZHOHl-L8A",
+                       "params": "qgMMbG9maSBoaXAgaG9wugMYEhZSREFUZm1iRzltYVNCb2FYQWdhRzl3ugMPEg1SRG42MVVMRVU3Q08wugMLCO2R7KnEhdXWnwG6AwsIhNzWscmUnLfNAboDCgiHrJrHzpDA5Vu6AwsIxquRytbAnpbnAboDCwiOl7jXwtjZqqkBugMLCNOeyvO1iIDv4gG6AwoImuiPkIi55tsIugMKCIOVsvqDw46QTboDCQjWksCz273FGLoDCwj79-TMntj2m6wBugMKCLe3hf-LoJbMM7oDCgjouKqOsa_Fh3O6AwsIzKzap9zehs_UAboDCgi0iMOVmpXKrmK6AwsI5dLcw_-civWyAboDCwip7aH3g8_WtpgBugMLCNuT9OCCy8nY2QHyAwUNYqHoPg%3D%3D",
+                       "playerParams": "ygUMbG9maSBoaXAgaG9w"
+                      }
+                     }
+                    }
+                   },
+                   {
+                    "menuNavigationItemRenderer": {
+                     "text": {
+                      "runs": [
+                       {
+                        "text": "Go to channel"
+                       }
+                      ]
+                     },
+                     "navigationEndpoint": {
+                      "browseEndpoint": {
+                       "browseId": "UCSJ4gkVC6NrvII8umztf0Ow"
+                      }
+                     }
+                    }
+                   }
+                  ]
+                 }
+                }
+               }
+              }
+             }
+            }
+           }
+          }
+         },
+         {
+          "lockupViewModel": {
+           "contentImage": {
+            "thumbnailViewModel": {
+             "image": {
+              "sources": [
+               {
+                "url": "https://i.ytimg.com/vi/3pDCfX-PN1k/hq720_2.jpg?sqp=-oaymwEvCIAFEOgCSFDyq4qpAyEVAACIQhgA8AEB-AG2CIACgA-KAgwIABABGC4gEyh_MA8=&rs=AOn4CLAun8m9ZXsArPf-Ynw0cTARp4UVhg",
+                "width": 640,
+                "height": 360
+               }
+              ]
+             },
+             "overlays": [
+              {
+               "thumbnailBottomOverlayViewModel": {
+                "badges": [
+                 {
+                  "thumbnailBadgeViewModel": {
+                   "icon": {
+                    "sources": [
+                     {
+                      "clientResource": {
+                       "imageName": "YOUTUBE_SHORTS_FILL_NO_TRIANGLE_WHITE_16"
+                      }
+                     }
+                    ]
+                   },
+                   "badgeStyle": "THUMBNAIL_OVERLAY_BADGE_STYLE_DEFAULT",
+                   "rendererContext": {
+                    "accessibilityContext": {
+                     "label": "Shorts"
+                    }
+                   }
+                  }
+                 }
+                ]
+               }
+              }
+             ],
+             "styling": {
+              "effects": {
+               "focusAppearance": "FOCUS_APPEARANCE_RING",
+               "hoverAppearance": "HOVER_APPEARANCE_RING"
+              }
+             }
+            }
+           },
+           "metadata": {
+            "lockupMetadataViewModel": {
+             "title": {
+              "content": "Neo Soul LoFi Playlist: Jazzy R&B/ Hip Hop Mix for Relax, Work, & Study #lofihiphop #soulplaylist"
+             },
+             "metadata": {
+              "contentMetadataViewModel": {
+               "metadataRows": [
+                {
+                 "metadataParts": [
+                  {
+                   "text": {
+                    "content": "That Sölfi Girl"
+                   }
+                  }
+                 ]
+                },
+                {
+                 "metadataParts": [
+                  {
+                   "text": {
+                    "content": "429K views"
+                   }
+                  },
+                  {
+                   "text": {
+                    "content": "2 years ago"
+                   },
+                   "accessibilityLabel": "2 years ago"
+                  }
+                 ]
+                }
+               ],
+               "delimiter": " • "
+              }
+             },
+             "metadataStyling": {
+              "titleStyling": {
+               "fontColor": {
+                "ytSysColorBaselineReference": "YT_SYS_COLOR_BASELINE_REFERENCE_TEXT_SECONDARY"
+               }
+              },
+              "contentMetadataStyling": {
+               "fontSize": {
+                "ytSysTypographyTypestackReference": "YT_SYS_TYPOGRAPHY_TYPESTACK_REFERENCE_BODY_S_DEFAULT"
+               },
+               "fontColor": {
+                "ytSysColorBaselineReference": "YT_SYS_COLOR_BASELINE_REFERENCE_TEXT_SECONDARY"
+               }
+              }
+             }
+            }
+           },
+           "contentId": "3pDCfX-PN1k",
+           "contentType": "LOCKUP_CONTENT_TYPE_SHORT",
+           "styling": {
+            "layout": "LOCKUP_LAYOUT_VERTICAL",
+            "contentImageAspectRatio": "LOCKUP_CONTENT_IMAGE_ASPECT_RATIO_WIDESCREEN"
+           },
+           "rendererContext": {
+            "commandContext": {
+             "onTap": {
+              "innertubeCommand": {
+               "reelWatchEndpoint": {
+                "videoId": "3pDCfX-PN1k",
+                "playerParams": "8AEBoAMIyAMyuAQUogYVAQMpuoufpDofSdzCaGLZmpniBKNNkAcC",
+                "thumbnail": {
+                 "thumbnails": [
+                  {
+                   "url": "https://i.ytimg.com/vi/3pDCfX-PN1k/frame0.jpg",
+                   "width": 1080,
+                   "height": 1920
+                  }
+                 ],
+                 "isOriginalAspectRatio": true,
+                 "darkColorPalette": {
+                  "section1Color": 1509695,
+                  "section2Color": 1181491,
+                  "section3Color": 853286,
+                  "primaryTitleColor": 15459839,
+                  "secondaryTitleColor": 11379660,
+                  "iconActivatedColor": 15459839,
+                  "iconInactiveColor": 8682651
+                 }
+                },
+                "overlay": {
+                 "reelPlayerOverlayRenderer": {
+                  "style": "REEL_PLAYER_OVERLAY_STYLE_SHORTS",
+                  "reelPlayerNavigationModel": "REEL_PLAYER_NAVIGATION_MODEL_UNSPECIFIED"
+                 }
+                },
+                "params": "CBQwAkoeCg4iDGxvZmkgaGlwIGhvcBIMbG9maSBoaXAgaG9wugEYVUNuWEFKSTdyQmJmb0psWTY1dVRBM0FR",
+                "sequenceProvider": "REEL_WATCH_SEQUENCE_PROVIDER_RPC",
+                "sequenceParams": "CgszcERDZlgtUE4xayoiGBQiHgoOIgxsb2ZpIGhpcCBob3ASDGxvZmkgaGlwIGhvcKoBAggB",
+                "watchEndpointSource": "REEL_WATCH_ENDPOINT_SOURCE_SEARCH",
+                "videoType": "REEL_VIDEO_TYPE_VIDEO",
+                "experienceConfig": {}
+               }
+              }
+             },
+             "onLongPress": {
+              "innertubeCommand": {
+               "showMenuCommand": {
+                "contentId": "3pDCfX-PN1k",
+                "thumbnail": {
+                 "thumbnails": [
+                  {
+                   "url": "https://i.ytimg.com/vi/3pDCfX-PN1k/hq720_2.jpg?sqp=-oaymwEvCIAFEOgCSFDyq4qpAyEVAACIQhgA8AEB-AG2CIACgA-KAgwIABABGC4gEyh_MA8=&rs=AOn4CLAun8m9ZXsArPf-Ynw0cTARp4UVhg",
+                   "width": 640,
+                   "height": 360
+                  }
+                 ]
+                },
+                "title": {
+                 "simpleText": "Neo Soul LoFi Playlist: Jazzy R&B/ Hip Hop Mix for Relax, Work, & Study #lofihiphop #soulplaylist"
+                },
+                "subtitle": {
+                 "simpleText": "That Sölfi Girl"
+                },
+                "menu": {
+                 "menuRenderer": {
+                  "items": [
+                   {
+                    "menuNavigationItemRenderer": {
+                     "text": {
+                      "runs": [
+                       {
+                        "text": "Play"
+                       }
+                      ]
+                     },
+                     "navigationEndpoint": {
+                      "reelWatchEndpoint": {
+                       "videoId": "3pDCfX-PN1k",
+                       "playerParams": "8AEBoAMIyAMyuAQUogYVAQMpuoufpDofSdzCaGLZmpniBKNNkAcC",
+                       "thumbnail": {
+                        "thumbnails": [
+                         {
+                          "url": "https://i.ytimg.com/vi/3pDCfX-PN1k/frame0.jpg",
+                          "width": 1080,
+                          "height": 1920
+                         }
+                        ],
+                        "isOriginalAspectRatio": true,
+                        "darkColorPalette": {
+                         "section1Color": 1509695,
+                         "section2Color": 1181491,
+                         "section3Color": 853286,
+                         "primaryTitleColor": 15459839,
+                         "secondaryTitleColor": 11379660,
+                         "iconActivatedColor": 15459839,
+                         "iconInactiveColor": 8682651
+                        }
+                       },
+                       "overlay": {
+                        "reelPlayerOverlayRenderer": {
+                         "style": "REEL_PLAYER_OVERLAY_STYLE_SHORTS",
+                         "reelPlayerNavigationModel": "REEL_PLAYER_NAVIGATION_MODEL_UNSPECIFIED"
+                        }
+                       },
+                       "params": "CBQwAkoeCg4iDGxvZmkgaGlwIGhvcBIMbG9maSBoaXAgaG9wugEYVUNuWEFKSTdyQmJmb0psWTY1dVRBM0FR",
+                       "sequenceProvider": "REEL_WATCH_SEQUENCE_PROVIDER_RPC",
+                       "sequenceParams": "CgszcERDZlgtUE4xayoiGBQiHgoOIgxsb2ZpIGhpcCBob3ASDGxvZmkgaGlwIGhvcKoBAggB",
+                       "watchEndpointSource": "REEL_WATCH_ENDPOINT_SOURCE_SEARCH",
+                       "videoType": "REEL_VIDEO_TYPE_VIDEO",
+                       "experienceConfig": {}
+                      }
+                     }
+                    }
+                   },
+                   {
+                    "menuNavigationItemRenderer": {
+                     "text": {
+                      "runs": [
+                       {
+                        "text": "Go to channel"
+                       }
+                      ]
+                     },
+                     "navigationEndpoint": {
+                      "browseEndpoint": {
+                       "browseId": "UCnXAJI7rBbfoJlY65uTA3AQ"
+                      }
+                     }
+                    }
+                   }
+                  ]
+                 }
+                }
+               }
+              }
+             }
+            }
+           }
+          }
+         },
+         {
+          "lockupViewModel": {
+           "contentImage": {
+            "collectionThumbnailViewModel": {
+             "primaryThumbnail": {
+              "thumbnailViewModel": {
+               "image": {
+                "sources": [
+                 {
+                  "url": "https://i.ytimg.com/vi/R8om0QifqII/hqdefault.jpg?sqp=-oaymwEXCOADEI4CSFryq4qpAwkIARUAAIhCGAE=&rs=AOn4CLBN0ePqpHQrvDXXKRJL_9Fgj53naQ",
+                  "width": 480,
+                  "height": 270
+                 }
+                ]
+               },
+               "overlays": [
+                {
+                 "thumbnailOverlayBadgeViewModel": {
+                  "thumbnailBadges": [
+                   {
+                    "thumbnailBadgeViewModel": {
+                     "icon": {
+                      "sources": [
+                       {
+                        "clientResource": {
+                         "imageName": "MIX"
+                        }
+                       }
+                      ]
+                     },
+                     "text": "Mix",
+                     "badgeStyle": "THUMBNAIL_OVERLAY_BADGE_STYLE_DEFAULT"
+                    }
+                   }
+                  ],
+                  "position": "THUMBNAIL_OVERLAY_BADGE_POSITION_BOTTOM_END"
+                 }
+                }
+               ],
+               "styling": {
+                "effects": {
+                 "focusAppearance": "FOCUS_APPEARANCE_RING",
+                 "hoverAppearance": "HOVER_APPEARANCE_RING"
+                }
+               },
+               "backgroundColor": {
+                "lightTheme": 4144959,
+                "darkTheme": 4144959
+               }
+              }
+             },
+             "stackColor": {
+              "lightTheme": 10066329,
+              "darkTheme": 9211020
+             }
+            }
+           },
+           "metadata": {
+            "lockupMetadataViewModel": {
+             "title": {
+              "content": "Mix • Lofi hip hop"
+             },
+             "metadata": {
+              "contentMetadataViewModel": {
+               "metadataRows": [
+                {
+                 "metadataParts": [
+                  {
+                   "text": {
+                    "content": "Академия глубокой релаксации, Kudasaibeats, RŮDE, and more"
+                   }
+                  }
+                 ],
+                 "maxLines": 2
+                }
+               ],
+               "delimiter": " • "
+              }
+             },
+             "metadataStyling": {
+              "titleStyling": {
+               "fontColor": {
+                "ytSysColorBaselineReference": "YT_SYS_COLOR_BASELINE_REFERENCE_TEXT_SECONDARY"
+               }
+              },
+              "contentMetadataStyling": {
+               "fontSize": {
+                "ytSysTypographyTypestackReference": "YT_SYS_TYPOGRAPHY_TYPESTACK_REFERENCE_BODY_S_DEFAULT"
+               },
+               "fontColor": {
+                "ytSysColorBaselineReference": "YT_SYS_COLOR_BASELINE_REFERENCE_TEXT_SECONDARY"
+               }
+              }
+             }
+            }
+           },
+           "contentId": "RDATfmbG9maSBoaXAgaG9w",
+           "contentType": "LOCKUP_CONTENT_TYPE_PLAYLIST",
+           "styling": {
+            "layout": "LOCKUP_LAYOUT_VERTICAL",
+            "contentImageAspectRatio": "LOCKUP_CONTENT_IMAGE_ASPECT_RATIO_WIDESCREEN"
+           },
+           "rendererContext": {
+            "commandContext": {
+             "onTap": {
+              "innertubeCommand": {
+               "watchEndpoint": {
+                "videoId": "R8om0QifqII",
+                "playlistId": "RDATfmbG9maSBoaXAgaG9w",
+                "params": "OALAAQE%3D",
+                "continuePlayback": true,
+                "playerParams": "0gcJCX0DOCosWNin"
+               }
+              }
+             }
+            }
+           }
+          }
+         },
+         {
+          "adSlotRenderer": {
+           "fulfillmentContent": {
+            "fulfilledLayout": {
+             "inFeedAdLayoutRenderer": {
+              "renderingContent": {
+               "tileRenderer": {
+                "style": "TILE_STYLE_YTLR_DEFAULT",
+                "header": {
+                 "tileHeaderRenderer": {
+                  "thumbnail": {
+                   "thumbnails": [
+                    {
+                     "url": "https://i.ytimg.com/vi/NqfCaJD2f4g/hq720.jpg?sqp=-oaymwEVCIAFEOgCSFDyq4qpAwcVAACIQhgB&rs=AOn4CLC4y2Zhlwn2jIcv3eQQzPCrGdUusQ",
+                     "width": 640,
+                     "height": 360
+                    }
+                   ]
+                  },
+                  "thumbnailOverlays": [
+                   {
+                    "thumbnailOverlayTimeStatusRenderer": {
+                     "text": {
+                      "simpleText": "56:19"
+                     }
+                    }
+                   }
+                  ]
+                 }
+                },
+                "metadata": {
+                 "tileMetadataRenderer": {
+                  "title": {
+                   "simpleText": "HoneyLuv | Boiler Room x MLB: Las Vegas - YouTube"
+                  },
+                  "lines": [
+                   {
+                    "lineRenderer": {
+                     "items": [
+                      {
+                       "lineItemRenderer": {
+                        "badge": {
+                         "adBadgeViewModel": {
+                          "style": "AD_BADGE_STYLE_STARK",
+                          "label": {
+                           "content": "Sponsored"
+                          },
+                          "loggingDirectives": {}
+                         }
+                        }
+                       }
+                      },
+                      {
+                       "lineItemRenderer": {
+                        "text": {
+                         "runs": [
+                          {
+                           "text": "•",
+                           "textColor": 4293519849
+                          }
+                         ]
+                        }
+                       }
+                      },
+                      {
+                       "lineItemRenderer": {
+                        "text": {
+                         "simpleText": "Boiler Room"
+                        },
+                        "overflowHidden": true
+                       }
+                      }
+                     ]
+                    }
+                   }
+                  ]
+                 }
+                },
+                "onSelectCommand": {},
+                "contentId": "x1wlfVMJ2PkhCiVW",
+                "customData": {
+                 "onFocusHint": {
+                  "lines": [
+                   {
+                    "lineRenderer": {
+                     "items": [
+                      {
+                       "lineItemRenderer": {
+                        "badge": {
+                         "metadataBadgeRenderer": {
+                          "icon": {
+                           "iconType": "RADIO_BUTTON_CHECKED"
+                          },
+                          "style": "BADGE_STYLE_TYPE_VERIFIED"
+                         }
+                        }
+                       }
+                      },
+                      {
+                       "lineItemRenderer": {
+                        "text": {
+                         "runs": [
+                          {
+                           "text": "Press and hold for ad options"
+                          }
+                         ]
+                        }
+                       }
+                      }
+                     ]
+                    }
+                   }
+                  ]
+                 },
+                 "activeViewData": {
+                  "activeView": {
+                   "viewableCommands": [
+                    {
+                     "loggingUrls": [
+                      {
+                       "baseUrl": "https://www.youtube.com/pcs/activeview?xai=AKAOjstZzfG9pb-z4L_BQEwaIpjtuwwKze-_aCYMJ2LwEGinLba1SZOKUvRFFa4HOYiyD_am1E1yrKR5RIuaskKFJUugqxyfFmzESNg-BREhw8NY5bWwfRVMwRaz9YspXnbgEapa8_ViNYaZp8bPftseh76h7aoN8xY&sig=Cg0ArKJSzKHJ-c7O9tUSEAE&ad_cpn=%5BAD_CPN%5D&acvw=%5BVIEWABILITY%5D"
+                      }
+                     ],
+                     "pingingEndpoint": {
+                      "hack": true
+                     }
+                    }
+                   ],
+                   "endOfSessionCommands": [
+                    {
+                     "loggingUrls": [
+                      {
+                       "baseUrl": "https://www.youtube.com/pcs/activeview?xai=AKAOjstZzfG9pb-z4L_BQEwaIpjtuwwKze-_aCYMJ2LwEGinLba1SZOKUvRFFa4HOYiyD_am1E1yrKR5RIuaskKFJUugqxyfFmzESNg-BREhw8NY5bWwfRVMwRaz9YspXnbgEapa8_ViNYaZp8bPftseh76h7aoN8xY&sig=Cg0ArKJSzKHJ-c7O9tUSEAE&ad_cpn=%5BAD_CPN%5D&acvw=%5BVIEWABILITY%5D"
+                      }
+                     ],
+                     "pingingEndpoint": {
+                      "hack": true
+                     }
+                    }
+                   ],
+                   "regexUriMacroValidator": {
+                    "emptyMap": true
+                   },
+                   "identifier": "7039c074-0000-2dab-b20a-d4f547fdb144"
+                  }
+                 }
+                },
+                "onLongPressCommand": {},
+                "onFirstVisibleCommand": {}
+               }
+              }
+             }
+            }
+           }
+          }
+         }
+        ]
+       }
+      }
+     }
+    },
+    {
+     "shelfRenderer": {
+      "title": {
+       "simpleText": "Songs"
+      },
+      "content": {
+       "horizontalListRenderer": {
+        "items": [
+         {
+          "lockupViewModel": {
+           "contentImage": {
+            "thumbnailViewModel": {
+             "image": {
+              "sources": [
+               {
+                "url": "https://i.ytimg.com/vi/TSA6GD9MioM/hq720.jpg?sqp=-oaymwEVCIAFEOgCSFDyq4qpAwcVAACIQhgB&rs=AOn4CLBTOiWGlZYqz5RjMKkXRoobHBgORg",
+                "width": 640,
+                "height": 360
+               }
+              ]
+             },
+             "overlays": [
+              {
+               "thumbnailBottomOverlayViewModel": {
+                "badges": [
+                 {
+                  "thumbnailBadgeViewModel": {
+                   "icon": {
+                    "sources": [
+                     {
+                      "clientResource": {
+                       "imageName": "AUDIO"
+                      }
+                     }
+                    ]
+                   },
+                   "text": "1:43:55",
+                   "badgeStyle": "THUMBNAIL_OVERLAY_BADGE_STYLE_DEFAULT",
+                   "rendererContext": {
+                    "accessibilityContext": {
+                     "label": "1 hour, 43 minutes, 55 seconds"
+                    }
+                   }
+                  }
+                 }
+                ]
+               }
+              }
+             ],
+             "styling": {
+              "effects": {
+               "focusAppearance": "FOCUS_APPEARANCE_RING",
+               "hoverAppearance": "HOVER_APPEARANCE_RING"
+              }
+             }
+            }
+           },
+           "metadata": {
+            "lockupMetadataViewModel": {
+             "title": {
+              "content": "90's Chill Lofi ☕️ Chill Music Lofi Rain Hip Hop Beats ☔️ Lofi Rain Playlist"
+             },
+             "metadata": {
+              "contentMetadataViewModel": {
+               "metadataRows": [
+                {
+                 "metadataParts": [
+                  {
+                   "text": {
+                    "content": "Retro-Rhythm"
+                   }
+                  }
+                 ]
+                },
+                {
+                 "metadataParts": [
+                  {
+                   "text": {
+                    "content": "1.8M views"
+                   }
+                  },
+                  {
+                   "text": {
+                    "content": "1 year ago"
+                   },
+                   "accessibilityLabel": "1 year ago"
+                  }
+                 ],
+                 "badges": [
+                  {
+                   "badgeViewModel": {
+                    "badgeText": "4K",
+                    "badgeStyle": "BADGE_DEFAULT"
+                   }
+                  }
+                 ]
+                }
+               ],
+               "delimiter": " • "
+              }
+             },
+             "metadataStyling": {
+              "titleStyling": {
+               "fontColor": {
+                "ytSysColorBaselineReference": "YT_SYS_COLOR_BASELINE_REFERENCE_TEXT_SECONDARY"
+               }
+              },
+              "contentMetadataStyling": {
+               "fontSize": {
+                "ytSysTypographyTypestackReference": "YT_SYS_TYPOGRAPHY_TYPESTACK_REFERENCE_BODY_S_DEFAULT"
+               },
+               "fontColor": {
+                "ytSysColorBaselineReference": "YT_SYS_COLOR_BASELINE_REFERENCE_TEXT_SECONDARY"
+               }
+              }
+             }
+            }
+           },
+           "contentId": "TSA6GD9MioM",
+           "contentType": "LOCKUP_CONTENT_TYPE_MUSIC",
+           "styling": {
+            "layout": "LOCKUP_LAYOUT_VERTICAL",
+            "contentImageAspectRatio": "LOCKUP_CONTENT_IMAGE_ASPECT_RATIO_WIDESCREEN"
+           },
+           "rendererContext": {
+            "commandContext": {
+             "onTap": {
+              "innertubeCommand": {
+               "watchEndpoint": {
+                "videoId": "TSA6GD9MioM",
+                "playlistId": "RDTSA6GD9MioM",
+                "params": "qgMMbG9maSBoaXAgaG9wugMLCNDB99nW3Pf2rAG6AwoImuiPkIi55tsIugMKCKTC85qA1KueZ7oDCwjbk_TggsvJ2NkBugMKCLSIw5WalcquYroDCgjouKqOsa_Fh3O6AwsIt7WriNX1wJzUAboDCgiYhN_sja3S7Hm6AwoIodTTr-zDxZdJugMLCMys2qfc3obP1AG6AwsIkZG755uYpPjxAboDCwiE3NaxyZSct80BugMLCKHI4u2s977JkQG6AwsIqe2h94PP1raYAboDCwiSpZm1mdu3_5cBugMLCOXS3MP_nIr1sgG6AwkI1pLAs9u9xRi6AwoIoLnE_MTz5pBDugMLCI6XuNfC2NmqqQHyAwUNYqHoPrgFAQ%3D%3D",
+                "playerParams": "ygUMbG9maSBoaXAgaG9woAcB"
+               }
+              }
+             },
+             "onLongPress": {
+              "innertubeCommand": {
+               "showMenuCommand": {
+                "contentId": "TSA6GD9MioM",
+                "thumbnail": {
+                 "thumbnails": [
+                  {
+                   "url": "https://i.ytimg.com/vi/TSA6GD9MioM/hq720.jpg?sqp=-oaymwEVCIAFEOgCSFDyq4qpAwcVAACIQhgB&rs=AOn4CLBTOiWGlZYqz5RjMKkXRoobHBgORg",
+                   "width": 640,
+                   "height": 360
+                  }
+                 ]
+                },
+                "title": {
+                 "simpleText": "90's Chill Lofi ☕️ Chill Music Lofi Rain Hip Hop Beats ☔️ Lofi Rain Playlist"
+                },
+                "subtitle": {
+                 "simpleText": "Retro-Rhythm"
+                },
+                "menu": {
+                 "menuRenderer": {
+                  "items": [
+                   {
+                    "menuNavigationItemRenderer": {
+                     "text": {
+                      "runs": [
+                       {
+                        "text": "Play"
+                       }
+                      ]
+                     },
+                     "navigationEndpoint": {
+                      "watchEndpoint": {
+                       "videoId": "TSA6GD9MioM",
+                       "playlistId": "RDTSA6GD9MioM",
+                       "params": "qgMMbG9maSBoaXAgaG9wugMLCNDB99nW3Pf2rAG6AwoImuiPkIi55tsIugMKCKTC85qA1KueZ7oDCwjbk_TggsvJ2NkBugMKCLSIw5WalcquYroDCgjouKqOsa_Fh3O6AwsIt7WriNX1wJzUAboDCgiYhN_sja3S7Hm6AwoIodTTr-zDxZdJugMLCMys2qfc3obP1AG6AwsIkZG755uYpPjxAboDCwiE3NaxyZSct80BugMLCKHI4u2s977JkQG6AwsIqe2h94PP1raYAboDCwiSpZm1mdu3_5cBugMLCOXS3MP_nIr1sgG6AwkI1pLAs9u9xRi6AwoIoLnE_MTz5pBDugMLCI6XuNfC2NmqqQHyAwUNYqHoPrgFAQ%3D%3D",
+                       "playerParams": "ygUMbG9maSBoaXAgaG9woAcB"
+                      }
+                     }
+                    }
+                   },
+                   {
+                    "menuNavigationItemRenderer": {
+                     "text": {
+                      "runs": [
+                       {
+                        "text": "Go to channel"
+                       }
+                      ]
+                     },
+                     "navigationEndpoint": {
+                      "browseEndpoint": {
+                       "browseId": "UC0eMHSuZ-3ssTCs4dDPwAnQ"
+                      }
+                     }
+                    }
+                   }
+                  ]
+                 }
+                }
+               }
+              }
+             }
+            }
+           }
+          }
+         },
+         {
+          "lockupViewModel": {
+           "contentImage": {
+            "thumbnailViewModel": {
+             "image": {
+              "sources": [
+               {
+                "url": "https://i.ytimg.com/vi/rO3e5Ws94NA/hq720.jpg?sqp=-oaymwEVCIAFEOgCSFDyq4qpAwcVAACIQhgB&rs=AOn4CLDuJDpi5Qwuqu_uzPbKSZ0rgseKgg",
+                "width": 640,
+                "height": 360
+               }
+              ]
+             },
+             "overlays": [
+              {
+               "thumbnailBottomOverlayViewModel": {
+                "badges": [
+                 {
+                  "thumbnailBadgeViewModel": {
+                   "icon": {
+                    "sources": [
+                     {
+                      "clientResource": {
+                       "imageName": "AUDIO"
+                      }
+                     }
+                    ]
+                   },
+                   "text": "11:54:59",
+                   "badgeStyle": "THUMBNAIL_OVERLAY_BADGE_STYLE_DEFAULT",
+                   "rendererContext": {
+                    "accessibilityContext": {
+                     "label": "11 hours, 54 minutes, 59 seconds"
+                    }
+                   }
+                  }
+                 }
+                ]
+               }
+              }
+             ],
+             "styling": {
+              "effects": {
+               "focusAppearance": "FOCUS_APPEARANCE_RING",
+               "hoverAppearance": "HOVER_APPEARANCE_RING"
+              }
+             }
+            }
+           },
+           "metadata": {
+            "lockupMetadataViewModel": {
+             "title": {
+              "content": "Happy Morning 🌻  [ Lofi Hip Hop - Lofi Song ] for Study/Relax/Work || with Lofi Coffee ☕"
+             },
+             "metadata": {
+              "contentMetadataViewModel": {
+               "metadataRows": [
+                {
+                 "metadataParts": [
+                  {
+                   "text": {
+                    "content": "Lofi Coffee"
+                   }
+                  }
+                 ]
+                },
+                {
+                 "metadataParts": [
+                  {
+                   "text": {
+                    "content": "277K views"
+                   }
+                  },
+                  {
+                   "text": {
+                    "content": "Streamed 1 year ago"
+                   },
+                   "accessibilityLabel": "Streamed 1 year ago"
+                  }
+                 ]
+                }
+               ],
+               "delimiter": " • "
+              }
+             },
+             "metadataStyling": {
+              "titleStyling": {
+               "fontColor": {
+                "ytSysColorBaselineReference": "YT_SYS_COLOR_BASELINE_REFERENCE_TEXT_SECONDARY"
+               }
+              },
+              "contentMetadataStyling": {
+               "fontSize": {
+                "ytSysTypographyTypestackReference": "YT_SYS_TYPOGRAPHY_TYPESTACK_REFERENCE_BODY_S_DEFAULT"
+               },
+               "fontColor": {
+                "ytSysColorBaselineReference": "YT_SYS_COLOR_BASELINE_REFERENCE_TEXT_SECONDARY"
+               }
+              }
+             }
+            }
+           },
+           "contentId": "rO3e5Ws94NA",
+           "contentType": "LOCKUP_CONTENT_TYPE_MUSIC",
+           "styling": {
+            "layout": "LOCKUP_LAYOUT_VERTICAL",
+            "contentImageAspectRatio": "LOCKUP_CONTENT_IMAGE_ASPECT_RATIO_WIDESCREEN"
+           },
+           "rendererContext": {
+            "commandContext": {
+             "onTap": {
+              "innertubeCommand": {
+               "watchEndpoint": {
+                "videoId": "rO3e5Ws94NA",
+                "playlistId": "RDrO3e5Ws94NA",
+                "params": "qgMMbG9maSBoaXAgaG9wugMKCIOVsvqDw46QTboDCgia6I-QiLnm2wi6AwoIpMLzmoDUq55nugMLCNuT9OCCy8nY2QG6AwoItIjDlZqVyq5iugMKCOi4qo6xr8WHc7oDCwi3tauI1fXAnNQBugMKCJiE3-yNrdLseboDCgih1NOv7MPFl0m6AwsIzKzap9zehs_UAboDCwiRkbvnm5ik-PEBugMLCITc1rHJlJy3zQG6AwsIocji7az3vsmRAboDCwip7aH3g8_WtpgBugMLCJKlmbWZ27f_lwG6AwsI5dLcw_-civWyAboDCQjWksCz273FGLoDCgigucT8xPPmkEO6AwsIjpe418LY2aqpAfIDBQ1ioeg-uAUB",
+                "playerParams": "ygUMbG9maSBoaXAgaG9woAcB"
+               }
+              }
+             },
+             "onLongPress": {
+              "innertubeCommand": {
+               "showMenuCommand": {
+                "contentId": "rO3e5Ws94NA",
+                "thumbnail": {
+                 "thumbnails": [
+                  {
+                   "url": "https://i.ytimg.com/vi/rO3e5Ws94NA/hq720.jpg?sqp=-oaymwEVCIAFEOgCSFDyq4qpAwcVAACIQhgB&rs=AOn4CLDuJDpi5Qwuqu_uzPbKSZ0rgseKgg",
+                   "width": 640,
+                   "height": 360
+                  }
+                 ]
+                },
+                "title": {
+                 "simpleText": "Happy Morning 🌻  [ Lofi Hip Hop - Lofi Song ] for Study/Relax/Work || with Lofi Coffee ☕"
+                },
+                "subtitle": {
+                 "simpleText": "Lofi Coffee"
+                },
+                "menu": {
+                 "menuRenderer": {
+                  "items": [
+                   {
+                    "menuNavigationItemRenderer": {
+                     "text": {
+                      "runs": [
+                       {
+                        "text": "Play"
+                       }
+                      ]
+                     },
+                     "navigationEndpoint": {
+                      "watchEndpoint": {
+                       "videoId": "rO3e5Ws94NA",
+                       "playlistId": "RDrO3e5Ws94NA",
+                       "params": "qgMMbG9maSBoaXAgaG9wugMKCIOVsvqDw46QTboDCgia6I-QiLnm2wi6AwoIpMLzmoDUq55nugMLCNuT9OCCy8nY2QG6AwoItIjDlZqVyq5iugMKCOi4qo6xr8WHc7oDCwi3tauI1fXAnNQBugMKCJiE3-yNrdLseboDCgih1NOv7MPFl0m6AwsIzKzap9zehs_UAboDCwiRkbvnm5ik-PEBugMLCITc1rHJlJy3zQG6AwsIocji7az3vsmRAboDCwip7aH3g8_WtpgBugMLCJKlmbWZ27f_lwG6AwsI5dLcw_-civWyAboDCQjWksCz273FGLoDCgigucT8xPPmkEO6AwsIjpe418LY2aqpAfIDBQ1ioeg-uAUB",
+                       "playerParams": "ygUMbG9maSBoaXAgaG9woAcB"
+                      }
+                     }
+                    }
+                   },
+                   {
+                    "menuNavigationItemRenderer": {
+                     "text": {
+                      "runs": [
+                       {
+                        "text": "Go to channel"
+                       }
+                      ]
+                     },
+                     "navigationEndpoint": {
+                      "browseEndpoint": {
+                       "browseId": "UCFHHuuy5uE3S-wJaWoY10mQ"
+                      }
+                     }
+                    }
+                   }
+                  ]
+                 }
+                }
+               }
+              }
+             }
+            }
+           }
+          }
+         }
+        ],
+        "continuations": [
+         {
+          "nextContinuationData": {
+           "continuation": "SEARCH-SHELF-2"
+          }
+         }
+        ]
+       }
+      }
+     }
+    }
+   ]
+  }
+ }
+}

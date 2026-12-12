@@ -1,0 +1,120 @@
+{
+ "playabilityStatus": {
+  "status": "OK"
+ },
+ "videoDetails": {
+  "videoId": "aaaaaaaaaa1",
+  "title": "A perfectly ordinary video",
+  "lengthSeconds": "181",
+  "channelId": "UCaaaaaaaaa1",
+  "author": "Some Channel",
+  "shortDescription": "A description with a newline.\nSecond line.",
+  "isLiveContent": false,
+  "thumbnail": {
+   "thumbnails": [
+    {
+     "url": "https://i.ytimg.com/vi/aaaaaaaaaa1/hq.jpg",
+     "width": 320
+    }
+   ]
+  }
+ },
+ "captions": {
+  "playerCaptionsTracklistRenderer": {
+   "captionTracks": [
+    {
+     "baseUrl": "https://example.invalid/captions/en?sig=1",
+     "name": {
+      "simpleText": "English"
+     },
+     "vssId": ".en",
+     "languageCode": "en"
+    },
+    {
+     "baseUrl": "https://example.invalid/captions/asr?sig=2",
+     "name": {
+      "simpleText": "English (auto-generated)"
+     },
+     "vssId": "a.en",
+     "languageCode": "en",
+     "kind": "asr"
+    }
+   ],
+   "audioTracks": [
+    {
+     "captionTrackIndices": [
+      0,
+      1
+     ],
+     "defaultCaptionTrackIndex": 0,
+     "visibility": "ON"
+    }
+   ]
+  }
+ },
+ "streamingData": {
+  "expiresInSeconds": "21540",
+  "formats": [
+   {
+    "itag": 18,
+    "mimeType": "video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"",
+    "bitrate": 444226,
+    "width": 640,
+    "height": 360,
+    "qualityLabel": "360p",
+    "quality": "medium",
+    "fps": 25,
+    "audioQuality": "AUDIO_QUALITY_LOW",
+    "approxDurationMs": "181213",
+    "audioSampleRate": "44100",
+    "audioChannels": 2,
+    "lastModified": "1766960953317159",
+    "projectionType": "RECTANGULAR",
+    "qualityOrdinal": "QUALITY_ORDINAL_360P",
+    "url": "https://stream.example.invalid/progressive?itag=18&n=abc",
+    "n": "abc"
+   }
+  ],
+  "adaptiveFormats": [
+   {
+    "itag": 137,
+    "mimeType": "video/mp4; codecs=\"avc1.640028\"",
+    "bitrate": 4334157,
+    "width": 1920,
+    "height": 1080,
+    "initRange": {
+     "start": "0",
+     "end": "739"
+    },
+    "indexRange": {
+     "start": "740",
+     "end": "1387"
+    },
+    "lastModified": "1766961246255689",
+    "contentLength": "80911999",
+    "quality": "hd1080",
+    "fps": 25,
+    "qualityLabel": "1080p",
+    "projectionType": "RECTANGULAR",
+    "averageBitrate": 3588139,
+    "approxDurationMs": "1809600",
+    "qualityOrdinal": "QUALITY_ORDINAL_1080P",
+    "url": "https://stream.example.invalid/video?itag=137"
+   },
+   {
+    "itag": 140,
+    "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+    "bitrate": 130708,
+    "lastModified": "1",
+    "contentLength": "2959805",
+    "quality": "tiny",
+    "audioQuality": "AUDIO_QUALITY_MEDIUM",
+    "approxDurationMs": "181212",
+    "audioSampleRate": "44100",
+    "audioChannels": 2,
+    "loudnessDb": -0.22,
+    "url": "https://stream.example.invalid/audio?itag=140"
+   }
+  ]
+ }
+}

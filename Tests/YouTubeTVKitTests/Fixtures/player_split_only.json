@@ -1,0 +1,21 @@
+{
+ "playabilityStatus": {"status": "OK"},
+ "videoDetails": {"videoId": "v1", "lengthSeconds": "600"},
+ "streamingData": {
+  "expiresInSeconds": "21540",
+  "adaptiveFormats": [
+   {
+    "itag": 140,
+    "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+    "url": "https://stream.example.invalid/audio"
+   },
+   {
+    "itag": 137,
+    "mimeType": "video/mp4; codecs=\"avc1.640028\"",
+    "width": 1920,
+    "height": 1080,
+    "url": "https://stream.example.invalid/video"
+   }
+  ]
+ }
+}

@@ -1,0 +1,21 @@
+{
+  "name": "youtube-tv-solver",
+  "version": "1.0.0",
+  "hostABI": 1,
+  "files": {
+    "solver": [
+      "polyfill.js",
+      "meriyah-6.1.4.min.js",
+      "astring-1.9.0.min.js",
+      "yt.solver.core.js"
+    ],
+    "playback": "youtube-playback.js"
+  },
+  "sha256": {
+    "polyfill.js": "7706abe83d277f829ab12ed140ed1ebcab7e8dc9a8bc0092444552647fde46be",
+    "meriyah-6.1.4.min.js": "0509f5307fbb6edb7ce04bc9aa3be019146a5f294b3b995dcdd73c6b629c2ec8",
+    "astring-1.9.0.min.js": "3ea8e630d050d570c8f712f30957383268c449b2a2a10bf189d5e6f8a14fd464",
+    "yt.solver.core.js": "5ceebbacc1fb761f02f7d62267a57930ad201fdfd75c1f4941ecd779e67cd6d2",
+    "youtube-playback.js": "829d81304e385496ddcb1a12b232cd39a3d56af33b52537b63d4a0d5b5ae6088"
+  }
+}

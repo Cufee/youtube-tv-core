@@ -1,0 +1,392 @@
+{
+ "contents": {
+  "tvBrowseRenderer": {
+   "content": {
+    "tvSurfaceContentRenderer": {
+     "content": {
+      "sectionListRenderer": {
+       "contents": [
+        {
+         "shelfRenderer": {
+          "content": {
+           "horizontalListRenderer": {
+            "items": [
+             {
+              "tileRenderer": {
+               "style": "TILE_STYLE_YTLR_DEFAULT",
+               "contentType": "TILE_CONTENT_TYPE_VIDEO",
+               "contentId": "aaaaaaaaaa1",
+               "header": {
+                "tileHeaderRenderer": {
+                 "thumbnail": {
+                  "thumbnails": [
+                   {
+                    "url": "https://i.ytimg.com/vi/aaaaaaaaaa1/hq720.jpg",
+                    "width": 640,
+                    "height": 360
+                   }
+                  ]
+                 },
+                 "thumbnailOverlays": [
+                  {
+                   "thumbnailOverlayTimeStatusRenderer": {
+                    "text": {
+                     "simpleText": "12:05"
+                    },
+                    "style": "DEFAULT"
+                   }
+                  }
+                 ]
+                }
+               },
+               "metadata": {
+                "tileMetadataRenderer": {
+                 "title": {
+                  "simpleText": "First recommended video"
+                 },
+                 "lines": [
+                  {
+                   "lineRenderer": {
+                    "items": [
+                     {
+                      "lineItemRenderer": {
+                       "text": {
+                        "runs": [
+                         {
+                          "text": "Rick Astley",
+                          "navigationEndpoint": {
+                           "browseEndpoint": {
+                            "browseId": "UCuAXFkgsw1L7xaCfnd5JJOw"
+                           }
+                          }
+                         }
+                        ]
+                       }
+                      }
+                     }
+                    ]
+                   }
+                  },
+                  {
+                   "lineRenderer": {
+                    "items": [
+                     {
+                      "lineItemRenderer": {
+                       "text": {
+                        "simpleText": "1.2M views"
+                       }
+                      }
+                     },
+                     {
+                      "lineItemRenderer": {
+                       "text": {
+                        "simpleText": "•"
+                       }
+                      }
+                     },
+                     {
+                      "lineItemRenderer": {
+                       "text": {
+                        "simpleText": "2 weeks ago"
+                       }
+                      }
+                     }
+                    ]
+                   }
+                  }
+                 ]
+                }
+               },
+               "onSelectCommand": {
+                "watchEndpoint": {
+                 "videoId": "aaaaaaaaaa1"
+                }
+               }
+              }
+             },
+             {
+              "lockupViewModel": {
+               "contentId": "bbbbbbbbbb2",
+               "contentType": "LOCKUP_CONTENT_TYPE_SHORT",
+               "contentImage": {
+                "thumbnailViewModel": {
+                 "image": {
+                  "sources": [
+                   {
+                    "url": "https://i.ytimg.com/vi/bbbbbbbbbb2/hq720.jpg",
+                    "width": 640,
+                    "height": 360
+                   }
+                  ]
+                 },
+                 "overlays": [
+                  {
+                   "thumbnailBottomOverlayViewModel": {
+                    "badges": [
+                     {
+                      "thumbnailBadgeViewModel": {
+                       "text": "0:45",
+                       "badgeStyle": "THUMBNAIL_OVERLAY_BADGE_STYLE_DEFAULT"
+                      }
+                     }
+                    ]
+                   }
+                  }
+                 ]
+                }
+               },
+               "metadata": {
+                "lockupMetadataViewModel": {
+                 "title": {
+                  "content": "A short from your subscriptions"
+                 },
+                 "metadata": {
+                  "contentMetadataViewModel": {
+                   "metadataRows": [
+                    {
+                     "metadataParts": [
+                      {
+                       "text": {
+                        "content": "Lofi Girl"
+                       }
+                      }
+                     ]
+                    },
+                    {
+                     "metadataParts": [
+                      {
+                       "text": {
+                        "content": "7.6K watching"
+                       }
+                      }
+                     ]
+                    }
+                   ]
+                  }
+                 }
+                }
+               },
+               "rendererContext": {
+                "commandContext": {
+                 "onTap": {
+                  "innertubeCommand": {
+                   "watchEndpoint": {
+                    "videoId": "bbbbbbbbbb2"
+                   }
+                  }
+                 }
+                }
+               }
+              }
+             }
+            ]
+           }
+          },
+          "title": {
+           "simpleText": "Recommended for you"
+          }
+         }
+        },
+        {
+         "shelfRenderer": {
+          "content": {
+           "horizontalListRenderer": {
+            "items": [
+             {
+              "tileRenderer": {
+               "style": "TILE_STYLE_YTLR_DEFAULT",
+               "contentType": "TILE_CONTENT_TYPE_VIDEO",
+               "contentId": "cccccccccc3",
+               "header": {
+                "tileHeaderRenderer": {
+                 "thumbnail": {
+                  "thumbnails": [
+                   {
+                    "url": "https://i.ytimg.com/vi/cccccccccc3/hq720.jpg",
+                    "width": 640,
+                    "height": 360
+                   }
+                  ]
+                 },
+                 "thumbnailOverlays": [
+                  {
+                   "thumbnailOverlayTimeStatusRenderer": {
+                    "text": {
+                     "simpleText": "3:21"
+                    },
+                    "style": "LIVE"
+                   }
+                  }
+                 ]
+                }
+               },
+               "metadata": {
+                "tileMetadataRenderer": {
+                 "title": {
+                  "simpleText": "Live now from a subscription"
+                 },
+                 "lines": [
+                  {
+                   "lineRenderer": {
+                    "items": [
+                     {
+                      "lineItemRenderer": {
+                       "text": {
+                        "runs": [
+                         {
+                          "text": "Rick Astley",
+                          "navigationEndpoint": {
+                           "browseEndpoint": {
+                            "browseId": "UCuAXFkgsw1L7xaCfnd5JJOw"
+                           }
+                          }
+                         }
+                        ]
+                       }
+                      }
+                     }
+                    ]
+                   }
+                  },
+                  {
+                   "lineRenderer": {
+                    "items": [
+                     {
+                      "lineItemRenderer": {
+                       "text": {
+                        "simpleText": "1.2M views"
+                       }
+                      }
+                     },
+                     {
+                      "lineItemRenderer": {
+                       "text": {
+                        "simpleText": "•"
+                       }
+                      }
+                     },
+                     {
+                      "lineItemRenderer": {
+                       "text": {
+                        "simpleText": "2 weeks ago"
+                       }
+                      }
+                     }
+                    ]
+                   }
+                  }
+                 ]
+                }
+               },
+               "onSelectCommand": {
+                "watchEndpoint": {
+                 "videoId": "cccccccccc3"
+                }
+               }
+              }
+             },
+             {
+              "lockupViewModel": {
+               "contentId": "dddddddddd4",
+               "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+               "contentImage": {
+                "thumbnailViewModel": {
+                 "image": {
+                  "sources": [
+                   {
+                    "url": "https://i.ytimg.com/vi/dddddddddd4/hq720.jpg",
+                    "width": 640,
+                    "height": 360
+                   }
+                  ]
+                 },
+                 "overlays": [
+                  {
+                   "thumbnailBottomOverlayViewModel": {
+                    "badges": [
+                     {
+                      "thumbnailBadgeViewModel": {
+                       "text": "0:45",
+                       "badgeStyle": "THUMBNAIL_OVERLAY_BADGE_STYLE_DEFAULT"
+                      }
+                     }
+                    ]
+                   }
+                  }
+                 ]
+                }
+               },
+               "metadata": {
+                "lockupMetadataViewModel": {
+                 "title": {
+                  "content": "Upload from a subscribed channel"
+                 },
+                 "metadata": {
+                  "contentMetadataViewModel": {
+                   "metadataRows": [
+                    {
+                     "metadataParts": [
+                      {
+                       "text": {
+                        "content": "Some Channel"
+                       }
+                      }
+                     ]
+                    },
+                    {
+                     "metadataParts": [
+                      {
+                       "text": {
+                        "content": "21K views"
+                       }
+                      },
+                      {
+                       "text": {
+                        "content": "1 day ago"
+                       }
+                      }
+                     ]
+                    }
+                   ]
+                  }
+                 }
+                }
+               },
+               "rendererContext": {
+                "commandContext": {
+                 "onTap": {
+                  "innertubeCommand": {
+                   "watchEndpoint": {
+                    "videoId": "dddddddddd4"
+                   }
+                  }
+                 }
+                }
+               }
+              }
+             }
+            ]
+           }
+          },
+          "title": {
+           "simpleText": "Subscriptions"
+          }
+         }
+        },
+        {
+         "continuationItemRenderer": {
+          "continuationEndpoint": {
+           "continuationCommand": {
+            "token": "HOME-PAGE-2"
+           }
+          }
+         }
+        }
+       ]
+      }
+     }
+    }
+   }
+  }
+ }
+}

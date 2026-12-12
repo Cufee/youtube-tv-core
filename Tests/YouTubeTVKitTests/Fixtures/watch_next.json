@@ -1,0 +1,784 @@
+{
+ "responseContext": {
+  "visitorData": "CgtZT1VUVUJWAi81dbYBjIKCgJVUxIEGgAgZA"
+ },
+ "contents": {
+  "singleColumnWatchNextResults": {
+   "results": {
+    "results": {
+     "contents": [
+      {
+       "itemSectionRenderer": {
+        "contents": [
+         {
+          "videoMetadataRenderer": {
+           "title": {
+            "runs": [
+             {
+              "text": "Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster)"
+             }
+            ]
+           },
+           "dateText": {
+            "simpleText": "17y ago"
+           },
+           "videoId": "dQw4w9WgXcQ",
+           "owner": {
+            "videoOwnerRenderer": {
+             "thumbnail": {
+              "thumbnails": [
+               {
+                "url": "https://yt3.ggpht.com/_ShEGOdg-t5YGJse14Ooq6FYBZqX_QSlhaTNjG06miYusm5lWm1UroLyVxnYtahADfRTVLtuVQ=s48-c-k-c0x00ffffff-no-rj",
+                "width": 48,
+                "height": 48
+               },
+               {
+                "url": "https://yt3.ggpht.com/_ShEGOdg-t5YGJse14Ooq6FYBZqX_QSlhaTNjG06miYusm5lWm1UroLyVxnYtahADfRTVLtuVQ=s88-c-k-c0x00ffffff-no-rj",
+                "width": 88,
+                "height": 88
+               },
+               {
+                "url": "https://yt3.ggpht.com/_ShEGOdg-t5YGJse14Ooq6FYBZqX_QSlhaTNjG06miYusm5lWm1UroLyVxnYtahADfRTVLtuVQ=s176-c-k-c0x00ffffff-no-rj",
+                "width": 176,
+                "height": 176
+               }
+              ]
+             },
+             "title": {
+              "simpleText": "Rick Astley"
+             },
+             "navigationEndpoint": {
+              "browseEndpoint": {
+               "browseId": "UCuAXFkgsw1L7xaCfnd5JJOw",
+               "canonicalBaseUrl": "/@RickAstleyYT"
+              }
+             },
+             "subscriberCountText": {
+              "simpleText": "4.56M subscribers"
+             },
+             "subscribeButton": {
+              "subscribeButtonRenderer": {
+               "buttonText": {
+                "runs": [
+                 {
+                  "text": "Subscribe"
+                 }
+                ]
+               },
+               "subscribed": false,
+               "enabled": true,
+               "type": "FREE",
+               "channelId": "UCuAXFkgsw1L7xaCfnd5JJOw",
+               "showPreferences": true,
+               "unsubscribedButtonText": {
+                "runs": [
+                 {
+                  "text": "Subscribe"
+                 }
+                ]
+               },
+               "unsubscribeButtonText": {
+                "runs": [
+                 {
+                  "text": "Unsubscribe"
+                 }
+                ]
+               },
+               "serviceEndpoints": [
+                {
+                 "authDeterminedCommand": {
+                  "authenticatedCommand": {
+                   "subscribeEndpoint": {
+                    "channelIds": [
+                     "UCuAXFkgsw1L7xaCfnd5JJOw"
+                    ],
+                    "params": "EgIIAxgAIgtkUXc0dzlXZ1hjUQ%3D%3D"
+                   }
+                  },
+                  "unauthenticatedCommand": {
+                   "authRequiredCommand": {
+                    "identityActionContext": {
+                     "eventTrigger": "ACCOUNT_EVENT_TRIGGER_SUBSCRIBE",
+                     "nextEndpoint": {}
+                    }
+                   }
+                  }
+                 }
+                }
+               ],
+               "notificationPreferenceButton": {
+                "subscriptionNotificationToggleButtonRenderer": {
+                 "states": [
+                  {
+                   "stateId": 3,
+                   "nextStateId": 3,
+                   "state": {
+                    "buttonRenderer": {
+                     "style": "STYLE_TEXT",
+                     "size": "SIZE_DEFAULT",
+                     "isDisabled": false,
+                     "icon": {
+                      "iconType": "NOTIFICATIONS_NONE"
+                     },
+                     "accessibilityData": {
+                      "accessibilityData": {
+                       "label": "Current setting is personalized notifications. Tap to change your notification setting for Rick Astley"
+                      }
+                     }
+                    }
+                   },
+                   "inlineMenuButton": {
+                    "buttonRenderer": {
+                     "style": "STYLE_TEXT",
+                     "size": "SIZE_DEFAULT",
+                     "isDisabled": false,
+                     "text": {
+                      "simpleText": "Personalized"
+                     },
+                     "serviceEndpoint": {
+                      "modifyChannelNotificationPreferenceEndpoint": {
+                       "params": "ChhVQ3VBWEZrZ3N3MUw3eGFDZm5kNUpKT3cSAggBGAAgBA%3D%3D"
+                      }
+                     },
+                     "icon": {
+                      "iconType": "NOTIFICATIONS_NONE"
+                     }
+                    }
+                   },
+                   "notificationState": "SUBSCRIPTION_NOTIFICATION_STATE_OCCASIONAL"
+                  },
+                  {
+                   "stateId": 0,
+                   "nextStateId": 0,
+                   "state": {
+                    "buttonRenderer": {
+                     "style": "STYLE_TEXT",
+                     "size": "SIZE_DEFAULT",
+                     "isDisabled": false,
+                     "icon": {
+                      "iconType": "NOTIFICATIONS_OFF"
+                     },
+                     "accessibilityData": {
+                      "accessibilityData": {
+                       "label": "Current setting is receive no notifications. Tap to change your notification setting for Rick Astley"
+                      }
+                     }
+                    }
+                   },
+                   "inlineMenuButton": {
+                    "buttonRenderer": {
+                     "style": "STYLE_TEXT",
+                     "size": "SIZE_DEFAULT",
+                     "isDisabled": false,
+                     "text": {
+                      "simpleText": "None"
+                     },
+                     "serviceEndpoint": {
+                      "modifyChannelNotificationPreferenceEndpoint": {
+                       "params": "ChhVQ3VBWEZrZ3N3MUw3eGFDZm5kNUpKT3cSAggDGAAgBA%3D%3D"
+                      }
+                     },
+                     "icon": {
+                      "iconType": "NOTIFICATIONS_OFF"
+                     }
+                    }
+                   },
+                   "notificationState": "SUBSCRIPTION_NOTIFICATION_STATE_OFF"
+                  },
+                  {
+                   "state": {
+                    "buttonRenderer": {
+                     "style": "STYLE_TEXT",
+                     "size": "SIZE_DEFAULT",
+                     "isDisabled": false,
+                     "text": {
+                      "runs": [
+                       {
+                        "text": "Unsubscribe"
+                       }
+                      ]
+                     },
+                     "icon": {
+                      "iconType": "PERSON_MINUS"
+                     },
+                     "accessibilityData": {
+                      "accessibilityData": {
+                       "label": "Unsubscribe"
+                      }
+                     },
+                     "command": {}
+                    }
+                   }
+                  }
+                 ],
+                 "currentStateId": 3,
+                 "onTapBehavior": "ON_TAP_BEHAVIOR_TOGGLE_ICON_WITH_INLINE_MENU",
+                 "targetId": "notification-bell",
+                 "notificationStateEntityKey": "EhhVQ3VBWEZrZ3N3MUw3eGFDZm5kNUpKT3cgjAEoAQ%3D%3D"
+                }
+               },
+               "targetId": "watch-subscribe",
+               "subscribedEntityKey": "EhhVQ3VBWEZrZ3N3MUw3eGFDZm5kNUpKT3cgMygB"
+              }
+             },
+             "badges": [
+              {
+               "metadataBadgeRenderer": {
+                "icon": {
+                 "iconType": "OFFICIAL_ARTIST_BADGE"
+                },
+                "style": "BADGE_STYLE_TYPE_VERIFIED_ARTIST",
+                "tooltip": "Official Artist Channel"
+               }
+              }
+             ]
+            }
+           },
+           "viewCount": {
+            "videoViewCountRenderer": {
+             "viewCount": {
+              "simpleText": "1,844,348,141 views"
+             },
+             "shortViewCount": {
+              "simpleText": "1.8B views"
+             },
+             "originalViewCount": "0"
+            }
+           },
+           "underTitleStandaloneBadge": {
+            "standaloneCollectionBadgeRenderer": {
+             "label": {
+              "runs": [
+               {
+                "text": "#RickAstley",
+                "navigationEndpoint": {
+                 "searchEndpoint": {
+                  "query": "#rickastley"
+                 }
+                },
+                "loggingDirectives": {}
+               },
+               {
+                "text": " "
+               },
+               {
+                "text": "#NeverGonnaGiveYouUp",
+                "navigationEndpoint": {
+                 "searchEndpoint": {
+                  "query": "#nevergonnagiveyouup"
+                 }
+                },
+                "loggingDirectives": {}
+               },
+               {
+                "text": " "
+               },
+               {
+                "text": "#OfficialMusicVideo",
+                "navigationEndpoint": {
+                 "searchEndpoint": {
+                  "query": "#officialmusicvideo"
+                 }
+                },
+                "loggingDirectives": {}
+               }
+              ]
+             },
+             "style": {
+              "badgeStyle": "STYLE_PLAIN"
+             }
+            }
+           },
+           "isLimitedState": false,
+           "publishedTimeText": {
+            "simpleText": "Published on Oct 24, 2009"
+           },
+           "mayTruncateChannelName": true
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   "pivot": {
+    "sectionListRenderer": {
+     "contents": [
+      {
+       "shelfRenderer": {
+        "content": {
+         "horizontalListRenderer": {
+          "items": [
+           {
+            "tileRenderer": {
+             "style": "TILE_STYLE_YTLR_DEFAULT",
+             "header": {
+              "tileHeaderRenderer": {
+               "thumbnail": {
+                "thumbnails": [
+                 {
+                  "url": "https://i.ytimg.com/vi/P_PWMpowYeA/hq720.jpg?sqp=-oaymwEVCIAFEOgCSFDyq4qpAwcVAACIQhgB&rs=AOn4CLBSuc4Ly30EMx7l3LqVZrME5ElXyg",
+                  "width": 640,
+                  "height": 360
+                 }
+                ]
+               },
+               "thumbnailOverlays": [
+                {
+                 "thumbnailOverlayTimeStatusRenderer": {
+                  "text": {
+                   "simpleText": "1:25:13"
+                  },
+                  "style": "DEFAULT"
+                 }
+                }
+               ]
+              }
+             },
+             "metadata": {
+              "tileMetadataRenderer": {
+               "title": {
+                "simpleText": "Trying The CREEPIEST Roblox Myths!"
+               },
+               "lines": [
+                {
+                 "lineRenderer": {
+                  "items": [
+                   {
+                    "lineItemRenderer": {
+                     "text": {
+                      "runs": [
+                       {
+                        "text": "CaylusBlox Movies",
+                        "navigationEndpoint": {
+                         "browseEndpoint": {
+                          "browseId": "UCiftdyOKy5eqcMO5NDLoMVQ",
+                          "canonicalBaseUrl": "/@CaylusBloxMovies"
+                         }
+                        }
+                       }
+                      ]
+                     }
+                    }
+                   }
+                  ]
+                 }
+                },
+                {
+                 "lineRenderer": {
+                  "items": [
+                   {
+                    "lineItemRenderer": {
+                     "badge": {
+                      "metadataBadgeRenderer": {
+                       "style": "BADGE_STYLE_TYPE_SIMPLE",
+                       "label": "4K"
+                      }
+                     }
+                    }
+                   },
+                   {
+                    "lineItemRenderer": {
+                     "text": {
+                      "simpleText": "803K views"
+                     }
+                    }
+                   },
+                   {
+                    "lineItemRenderer": {
+                     "text": {
+                      "simpleText": "•"
+                     }
+                    }
+                   },
+                   {
+                    "lineItemRenderer": {
+                     "text": {
+                      "simpleText": "2 weeks ago"
+                     }
+                    }
+                   }
+                  ]
+                 }
+                }
+               ]
+              }
+             },
+             "onSelectCommand": {
+              "watchEndpoint": {
+               "videoId": "P_PWMpowYeA",
+               "params": "0gYiCgYKAmVuEAQSGBoGCgJlbhABIgYKAmVuEAEqBgoCZW4QAQ%3D%3D",
+               "playerParams": "ugUEEgJlbg%3D%3D"
+              }
+             },
+             "contentId": "P_PWMpowYeA",
+             "contentType": "TILE_CONTENT_TYPE_VIDEO",
+             "onLongPressCommand": {
+              "showEngagementPanelEndpoint": {
+               "identifier": {
+                "tag": "PAcontext_menu"
+               },
+               "globalConfiguration": {
+                "params": "-goUCgtQX1BXTXBvd1llQSCeAUICCAE%3D"
+               }
+              }
+             }
+            }
+           },
+           {
+            "tileRenderer": {
+             "style": "TILE_STYLE_YTLR_DEFAULT",
+             "header": {
+              "tileHeaderRenderer": {
+               "thumbnail": {
+                "thumbnails": [
+                 {
+                  "url": "https://i.ytimg.com/vi/2fQZV_WhR7g/hq720.jpg?sqp=-oaymwEvCIAFEOgCSFDyq4qpAyEVAACIQhgB8AEB-AH-CYAC0AWKAgwIABABGH8gOygaMA8=&rs=AOn4CLC2gevWY9zT_CakIifbqKfBJyxR-g",
+                  "width": 640,
+                  "height": 360
+                 }
+                ]
+               },
+               "thumbnailOverlays": [
+                {
+                 "thumbnailOverlayTimeStatusRenderer": {
+                  "text": {
+                   "simpleText": "2:12:27"
+                  },
+                  "style": "DEFAULT",
+                  "icon": {
+                   "iconType": "AUDIO"
+                  }
+                 }
+                }
+               ]
+              }
+             },
+             "metadata": {
+              "tileMetadataRenderer": {
+               "title": {
+                "simpleText": "Top 50 Christmas Songs Of All Time🎄 Best Christmas Music Playlist 2027 🎅"
+               },
+               "lines": [
+                {
+                 "lineRenderer": {
+                  "items": [
+                   {
+                    "lineItemRenderer": {
+                     "text": {
+                      "runs": [
+                       {
+                        "text": "Cozy Christmas Song",
+                        "navigationEndpoint": {
+                         "browseEndpoint": {
+                          "browseId": "UCoq_7D5JWXrLxnTQ2d6r8rw",
+                          "canonicalBaseUrl": "/@CozyChristmasSong-n2z"
+                         }
+                        }
+                       }
+                      ]
+                     }
+                    }
+                   }
+                  ]
+                 }
+                },
+                {
+                 "lineRenderer": {
+                  "items": [
+                   {
+                    "lineItemRenderer": {
+                     "badge": {
+                      "metadataBadgeRenderer": {
+                       "style": "BADGE_STYLE_TYPE_SIMPLE",
+                       "label": "4K"
+                      }
+                     }
+                    }
+                   },
+                   {
+                    "lineItemRenderer": {
+                     "text": {
+                      "simpleText": "15K views"
+                     }
+                    }
+                   },
+                   {
+                    "lineItemRenderer": {
+                     "text": {
+                      "simpleText": "•"
+                     }
+                    }
+                   },
+                   {
+                    "lineItemRenderer": {
+                     "text": {
+                      "simpleText": "3 weeks ago"
+                     }
+                    }
+                   }
+                  ]
+                 }
+                }
+               ]
+              }
+             },
+             "onSelectCommand": {
+              "watchEndpoint": {
+               "videoId": "2fQZV_WhR7g",
+               "playlistId": "RD2fQZV_WhR7g",
+               "params": "wAEBuAUB",
+               "playerParams": "oAcB"
+              }
+             },
+             "onFocusCommand": {
+              "showHintCommand": {
+               "shouldShowHint": true
+              }
+             },
+             "contentId": "2fQZV_WhR7g",
+             "contentType": "TILE_CONTENT_TYPE_VIDEO",
+             "onLongPressCommand": {
+              "showEngagementPanelEndpoint": {
+               "identifier": {
+                "tag": "PAcontext_menu"
+               },
+               "globalConfiguration": {
+                "params": "-goUCgsyZlFaVl9XaFI3ZyCeAUICCAE%3D"
+               }
+              }
+             }
+            }
+           },
+           {
+            "tileRenderer": {
+             "style": "TILE_STYLE_YTLR_DEFAULT",
+             "header": {
+              "tileHeaderRenderer": {
+               "thumbnail": {
+                "thumbnails": [
+                 {
+                  "url": "https://i.ytimg.com/vi/H--1l5sUgM4/hq720.jpg?sqp=-oaymwEVCIAFEOgCSFDyq4qpAwcVAACIQhgB&rs=AOn4CLBKU1avc8kvZbLEKjLeBG6Zzpq_zA",
+                  "width": 640,
+                  "height": 360
+                 }
+                ]
+               },
+               "thumbnailOverlays": [
+                {
+                 "thumbnailOverlayTimeStatusRenderer": {
+                  "text": {
+                   "simpleText": "18:16"
+                  },
+                  "style": "DEFAULT"
+                 }
+                }
+               ]
+              }
+             },
+             "metadata": {
+              "tileMetadataRenderer": {
+               "title": {
+                "simpleText": "Exploring a Mysterious UFO on Google Maps!"
+               },
+               "lines": [
+                {
+                 "lineRenderer": {
+                  "items": [
+                   {
+                    "lineItemRenderer": {
+                     "text": {
+                      "runs": [
+                       {
+                        "text": "Brent Rivera",
+                        "navigationEndpoint": {
+                         "browseEndpoint": {
+                          "browseId": "UC56D-IHcUvLVFTX_8NpQMXg",
+                          "canonicalBaseUrl": "/@brentrivera"
+                         }
+                        }
+                       }
+                      ]
+                     }
+                    }
+                   }
+                  ]
+                 }
+                },
+                {
+                 "lineRenderer": {
+                  "items": [
+                   {
+                    "lineItemRenderer": {
+                     "badge": {
+                      "metadataBadgeRenderer": {
+                       "style": "BADGE_STYLE_TYPE_SIMPLE",
+                       "label": "New"
+                      }
+                     }
+                    }
+                   },
+                   {
+                    "lineItemRenderer": {
+                     "badge": {
+                      "metadataBadgeRenderer": {
+                       "style": "BADGE_STYLE_TYPE_SIMPLE",
+                       "label": "4K"
+                      }
+                     }
+                    }
+                   },
+                   {
+                    "lineItemRenderer": {
+                     "text": {
+                      "simpleText": "5.4M views"
+                     }
+                    }
+                   },
+                   {
+                    "lineItemRenderer": {
+                     "text": {
+                      "simpleText": "•"
+                     }
+                    }
+                   },
+                   {
+                    "lineItemRenderer": {
+                     "text": {
+                      "simpleText": "1 day ago"
+                     }
+                    }
+                   }
+                  ]
+                 }
+                }
+               ]
+              }
+             },
+             "onSelectCommand": {
+              "watchEndpoint": {
+               "videoId": "H--1l5sUgM4",
+               "params": "0gYiCgYKAmVuEAQSGBoGCgJlbhABIgYKAmVuEAEqBgoCZW4QAQ%3D%3D",
+               "playerParams": "ugUEEgJlbg%3D%3D"
+              }
+             },
+             "contentId": "H--1l5sUgM4",
+             "contentType": "TILE_CONTENT_TYPE_VIDEO",
+             "onLongPressCommand": {
+              "showEngagementPanelEndpoint": {
+               "identifier": {
+                "tag": "PAcontext_menu"
+               },
+               "globalConfiguration": {
+                "params": "-goUCgtILS0xbDVzVWdNNCCeAUICCAE%3D"
+               }
+              }
+             }
+            }
+           }
+          ],
+          "visibleItemCount": 3
+         }
+        },
+        "headerRenderer": {
+         "shelfHeaderRenderer": {
+          "title": {
+           "simpleText": " "
+          }
+         }
+        },
+        "tvhtml5ShelfRendererType": "TVHTML5_SHELF_RENDERER_TYPE_GRID",
+        "tvhtml5Metadata": {
+         "retainShelfIndex": true
+        }
+       }
+      }
+     ]
+    }
+   }
+  }
+ },
+ "transportControls": {
+  "transportControlsRenderer": {
+   "buttons": [
+    {
+     "type": "TRANSPORT_CONTROLS_BUTTON_TYPE_LIKE_BUTTON",
+     "button": {
+      "likeButtonRenderer": {
+       "target": {
+        "videoId": "dQw4w9WgXcQ"
+       },
+       "likeStatus": "INDIFFERENT",
+       "likeCount": 19530964,
+       "likeCountText": {
+        "simpleText": "19M"
+       },
+       "likeCountWithLikeText": {
+        "simpleText": "19M"
+       },
+       "likeCountWithUnlikeText": {
+        "simpleText": "Like"
+       },
+       "dislikeCountText": {
+        "simpleText": "Dislike"
+       },
+       "dislikeCountWithDislikeText": {
+        "simpleText": "Dislike"
+       },
+       "dislikeCountWithUndislikeText": {
+        "simpleText": "Dislike"
+       },
+       "likesAllowed": true,
+       "dislikeNavigationEndpoint": {
+        "authDeterminedCommand": {
+         "authenticatedCommand": {
+          "likeEndpoint": {
+           "status": "DISLIKE",
+           "target": {
+            "videoId": "dQw4w9WgXcQ"
+           },
+           "dislikeParams": "Cg0KC2RRdzR3OVdnWGNREAAYASIMCOjV1tgGEM3jm58BKAI%3D"
+          }
+         },
+         "unauthenticatedCommand": {
+          "authRequiredCommand": {
+           "identityActionContext": {
+            "eventTrigger": "ACCOUNT_EVENT_TRIGGER_LIKE_DISLIKE",
+            "nextEndpoint": {}
+           }
+          }
+         }
+        }
+       },
+       "likeCommand": {
+        "authDeterminedCommand": {
+         "authenticatedCommand": {
+          "likeEndpoint": {
+           "status": "LIKE",
+           "target": {
+            "videoId": "dQw4w9WgXcQ"
+           },
+           "likeParams": "Cg0KC2RRdzR3OVdnWGNRIAAoATIMCOjV1tgGEPu-m58BOAI%3D"
+          }
+         },
+         "unauthenticatedCommand": {
+          "authRequiredCommand": {
+           "identityActionContext": {
+            "eventTrigger": "ACCOUNT_EVENT_TRIGGER_LIKE_DISLIKE",
+            "nextEndpoint": {}
+           }
+          }
+         }
+        }
+       },
+       "targetId": "watch-like",
+       "likeStatusEntityKey": "EgtkUXc0dzlXZ1hjUSA-KAE%3D",
+       "hideDislikeButton": false
+      }
+     }
+    }
+   ]
+  }
+ }
+}

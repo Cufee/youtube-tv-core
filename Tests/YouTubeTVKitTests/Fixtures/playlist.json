@@ -1,0 +1,450 @@
+{
+ "responseContext": {
+  "visitorData": "CgtZT1VUVUJWAi81dbYBjIKCgJVUxIEGgAgZA"
+ },
+ "contents": {
+  "tvBrowseRenderer": {
+   "content": {
+    "tvSurfaceContentRenderer": {
+     "content": {
+      "twoColumnRenderer": {
+       "leftColumn": {
+        "entityMetadataRenderer": {
+         "title": {
+          "simpleText": "Uploads from Rick Astley"
+         },
+         "buttons": [
+          {
+           "buttonRenderer": {
+            "isDisabled": false,
+            "text": {
+             "simpleText": "Repeat"
+            },
+            "icon": {
+             "iconType": "LOOP"
+            },
+            "navigationEndpoint": {
+             "watchEndpoint": {
+              "videoId": "685V77JiHCg",
+              "playlistId": "UUuAXFkgsw1L7xaCfnd5JJOw",
+              "params": "GAM%3D"
+             }
+            },
+            "accessibilityData": {
+             "accessibilityData": {
+              "label": "Repeat"
+             }
+            }
+           }
+          }
+         ],
+         "buttonLayout": "ENTITY_METADATA_BUTTON_LAYOUT_HORIZONTAL",
+         "bylines": [
+          {
+           "lineRenderer": {
+            "items": [
+             {
+              "lineItemRenderer": {
+               "badge": {
+                "metadataBadgeRenderer": {
+                 "icon": {
+                  "iconType": "PRIVACY_PUBLIC"
+                 },
+                 "style": "BADGE_STYLE_TYPE_VERIFIED"
+                }
+               }
+              }
+             },
+             {
+              "lineItemRenderer": {
+               "text": {
+                "simpleText": "Rick Astley"
+               }
+              }
+             },
+             {
+              "lineItemRenderer": {
+               "text": {
+                "simpleText": "•"
+               }
+              }
+             },
+             {
+              "lineItemRenderer": {
+               "text": {
+                "runs": [
+                 {
+                  "text": "446"
+                 },
+                 {
+                  "text": " videos"
+                 }
+                ]
+               }
+              }
+             },
+             {
+              "lineItemRenderer": {
+               "text": {
+                "simpleText": "•"
+               }
+              }
+             },
+             {
+              "lineItemRenderer": {
+               "text": {
+                "simpleText": "283K views"
+               }
+              }
+             }
+            ]
+           }
+          }
+         ]
+        }
+       },
+       "rightColumn": {
+        "playlistVideoListRenderer": {
+         "contents": [
+          {
+           "tileRenderer": {
+            "style": "TILE_STYLE_YTLR_VERTICAL_LIST",
+            "header": {
+             "tileHeaderRenderer": {
+              "thumbnail": {
+               "thumbnails": [
+                {
+                 "url": "https://i.ytimg.com/vi/685V77JiHCg/sddefault.jpg?sqp=-oaymwEmCIAFEOAD8quKqQMa8AEB-AG2CIACgA-KAgwIABABGB8gFyh_MA8=&rs=AOn4CLBR8VgB2FJtrIixhVOxs31FMUJocg",
+                 "width": 640,
+                 "height": 480
+                }
+               ]
+              },
+              "thumbnailOverlays": [
+               {
+                "thumbnailOverlayTimeStatusRenderer": {
+                 "text": {
+                  "simpleText": "0:41"
+                 },
+                 "style": "DEFAULT"
+                }
+               }
+              ]
+             }
+            },
+            "metadata": {
+             "tileMetadataRenderer": {
+              "title": {
+               "simpleText": "It's beginning to swing a lot like Christmas… ✨ - Team Rick"
+              },
+              "lines": [
+               {
+                "lineRenderer": {
+                 "items": [
+                  {
+                   "lineItemRenderer": {
+                    "text": {
+                     "runs": [
+                      {
+                       "text": "Rick Astley",
+                       "navigationEndpoint": {
+                        "browseEndpoint": {
+                         "browseId": "UCuAXFkgsw1L7xaCfnd5JJOw",
+                         "canonicalBaseUrl": "/channel/UCuAXFkgsw1L7xaCfnd5JJOw"
+                        }
+                       }
+                      }
+                     ]
+                    }
+                   }
+                  }
+                 ]
+                }
+               },
+               {
+                "lineRenderer": {
+                 "items": [
+                  {
+                   "lineItemRenderer": {
+                    "text": {
+                     "simpleText": "11K views"
+                    }
+                   }
+                  },
+                  {
+                   "lineItemRenderer": {
+                    "text": {
+                     "simpleText": "•"
+                    }
+                   }
+                  },
+                  {
+                   "lineItemRenderer": {
+                    "text": {
+                     "simpleText": "3 days ago"
+                    }
+                   }
+                  }
+                 ]
+                }
+               }
+              ]
+             }
+            },
+            "onSelectCommand": {
+             "watchEndpoint": {
+              "videoId": "685V77JiHCg",
+              "playlistId": "UUuAXFkgsw1L7xaCfnd5JJOw",
+              "playerParams": "iAQB"
+             }
+            },
+            "contentId": "685V77JiHCg",
+            "contentType": "TILE_CONTENT_TYPE_VIDEO",
+            "customData": {
+             "playlistPageTileData": {
+              "setThumbnailAsAppBackground": true
+             }
+            },
+            "onLongPressCommand": {
+             "showMenuCommand": {
+              "contentId": "685V77JiHCg",
+              "thumbnail": {
+               "thumbnails": [
+                {
+                 "url": "https://i.ytimg.com/vi/685V77JiHCg/sddefault.jpg?sqp=-oaymwEmCIAFEOAD8quKqQMa8AEB-AG2CIACgA-KAgwIABABGB8gFyh_MA8=&rs=AOn4CLBR8VgB2FJtrIixhVOxs31FMUJocg",
+                 "width": 640,
+                 "height": 480
+                }
+               ]
+              },
+              "title": {
+               "simpleText": "It's beginning to swing a lot like Christmas… ✨ - Team Rick"
+              },
+              "subtitle": {
+               "simpleText": "Rick Astley • @RickAstleyYT"
+              },
+              "menu": {
+               "menuRenderer": {
+                "items": [
+                 {
+                  "menuNavigationItemRenderer": {
+                   "text": {
+                    "runs": [
+                     {
+                      "text": "Play"
+                     }
+                    ]
+                   },
+                   "navigationEndpoint": {
+                    "watchEndpoint": {
+                     "videoId": "685V77JiHCg",
+                     "playlistId": "UUuAXFkgsw1L7xaCfnd5JJOw",
+                     "playerParams": "iAQB"
+                    }
+                   }
+                  }
+                 },
+                 {
+                  "menuNavigationItemRenderer": {
+                   "text": {
+                    "runs": [
+                     {
+                      "text": "Go to channel"
+                     }
+                    ]
+                   },
+                   "navigationEndpoint": {
+                    "browseEndpoint": {
+                     "browseId": "UCuAXFkgsw1L7xaCfnd5JJOw"
+                    }
+                   }
+                  }
+                 }
+                ]
+               }
+              }
+             }
+            }
+           }
+          },
+          {
+           "tileRenderer": {
+            "style": "TILE_STYLE_YTLR_VERTICAL_LIST",
+            "header": {
+             "tileHeaderRenderer": {
+              "thumbnail": {
+               "thumbnails": [
+                {
+                 "url": "https://i.ytimg.com/vi/VymT2cV2Z0M/sddefault.jpg?sqp=-oaymwEmCIAFEOAD8quKqQMa8AEB-AG2CIACgA-KAgwIABABGGUgWyhVMA8=&rs=AOn4CLBVTEnkyYzOTOxUaU_so3KIbu2wmA",
+                 "width": 640,
+                 "height": 480
+                }
+               ]
+              },
+              "thumbnailOverlays": [
+               {
+                "thumbnailOverlayTimeStatusRenderer": {
+                 "text": {
+                  "simpleText": "0:45"
+                 },
+                 "style": "DEFAULT"
+                }
+               }
+              ]
+             }
+            },
+            "metadata": {
+             "tileMetadataRenderer": {
+              "title": {
+               "simpleText": "The countdown to Christmas is officially on!! 🎅🏼🎄❤️ Team Rick. #christmas #christmasmusic"
+              },
+              "lines": [
+               {
+                "lineRenderer": {
+                 "items": [
+                  {
+                   "lineItemRenderer": {
+                    "text": {
+                     "runs": [
+                      {
+                       "text": "Rick Astley",
+                       "navigationEndpoint": {
+                        "browseEndpoint": {
+                         "browseId": "UCuAXFkgsw1L7xaCfnd5JJOw",
+                         "canonicalBaseUrl": "/channel/UCuAXFkgsw1L7xaCfnd5JJOw"
+                        }
+                       }
+                      }
+                     ]
+                    }
+                   }
+                  }
+                 ]
+                }
+               },
+               {
+                "lineRenderer": {
+                 "items": [
+                  {
+                   "lineItemRenderer": {
+                    "text": {
+                     "simpleText": "10K views"
+                    }
+                   }
+                  },
+                  {
+                   "lineItemRenderer": {
+                    "text": {
+                     "simpleText": "•"
+                    }
+                   }
+                  },
+                  {
+                   "lineItemRenderer": {
+                    "text": {
+                     "simpleText": "4 days ago"
+                    }
+                   }
+                  }
+                 ]
+                }
+               }
+              ]
+             }
+            },
+            "onSelectCommand": {
+             "watchEndpoint": {
+              "videoId": "VymT2cV2Z0M",
+              "playlistId": "UUuAXFkgsw1L7xaCfnd5JJOw",
+              "playerParams": "iAQB"
+             }
+            },
+            "contentId": "VymT2cV2Z0M",
+            "contentType": "TILE_CONTENT_TYPE_VIDEO",
+            "customData": {
+             "playlistPageTileData": {
+              "setThumbnailAsAppBackground": true
+             }
+            },
+            "onLongPressCommand": {
+             "showMenuCommand": {
+              "contentId": "VymT2cV2Z0M",
+              "thumbnail": {
+               "thumbnails": [
+                {
+                 "url": "https://i.ytimg.com/vi/VymT2cV2Z0M/sddefault.jpg?sqp=-oaymwEmCIAFEOAD8quKqQMa8AEB-AG2CIACgA-KAgwIABABGGUgWyhVMA8=&rs=AOn4CLBVTEnkyYzOTOxUaU_so3KIbu2wmA",
+                 "width": 640,
+                 "height": 480
+                }
+               ]
+              },
+              "title": {
+               "simpleText": "The countdown to Christmas is officially on!! 🎅🏼🎄❤️ Team Rick. #christmas #christmasmusic"
+              },
+              "subtitle": {
+               "simpleText": "Rick Astley • @RickAstleyYT"
+              },
+              "menu": {
+               "menuRenderer": {
+                "items": [
+                 {
+                  "menuNavigationItemRenderer": {
+                   "text": {
+                    "runs": [
+                     {
+                      "text": "Play"
+                     }
+                    ]
+                   },
+                   "navigationEndpoint": {
+                    "watchEndpoint": {
+                     "videoId": "VymT2cV2Z0M",
+                     "playlistId": "UUuAXFkgsw1L7xaCfnd5JJOw",
+                     "playerParams": "iAQB"
+                    }
+                   }
+                  }
+                 },
+                 {
+                  "menuNavigationItemRenderer": {
+                   "text": {
+                    "runs": [
+                     {
+                      "text": "Go to channel"
+                     }
+                    ]
+                   },
+                   "navigationEndpoint": {
+                    "browseEndpoint": {
+                     "browseId": "UCuAXFkgsw1L7xaCfnd5JJOw"
+                    }
+                   }
+                  }
+                 }
+                ]
+               }
+              }
+             }
+            }
+           }
+          }
+         ],
+         "playlistId": "UUuAXFkgsw1L7xaCfnd5JJOw",
+         "isEditable": false,
+         "continuations": [
+          {
+           "nextContinuationData": {
+            "continuation": "4qmFsgJSEhpWTFVVdUFYRmtnc3cxTDd4YUNmbmQ1SkpPdxo0Q0FGNkhsQlVPa05CT0dsRlJFRTFVbFJzUjFGcWJFZE5NRWw2VFVSVmVWRjZVUSUzRCUzRA%3D%3D"
+           }
+          }
+         ],
+         "targetId": "UUuAXFkgsw1L7xaCfnd5JJOw"
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ }
+}

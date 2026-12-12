@@ -1,0 +1,95 @@
+import Foundation
+
+/// Builds an HLS master playlist from the separate video and audio streams YouTube gives the TV
+/// client, so a player that plays one address can still play the full range of qualities.
+enum HLSPlaylistGenerator {
+    struct Playlist {
+        let url: URL
+        let maxHeight: Int
+        let maxFPS: Double
+    }
+
+    static func master(for playback: YouTubeTVPlayback) throws -> Playlist {
+        guard !playback.isLive else { throw YouTubeTVError.streamsUnavailable }
+        let videoFormats = playback.formats.filter { format in
+            format.content == .videoOnly
+                && ((format.mimeType ?? "").hasPrefix("video/mp4")
+                    || (format.mimeType ?? "").hasPrefix("video/webm"))
+                && format.initRange != nil
+                && format.indexRange != nil
+                && format.contentLength != nil
+        }.sorted { lhs, rhs in
+            (lhs.height ?? 0, lhs.fps ?? 0) < (rhs.height ?? 0, rhs.fps ?? 0)
+        }
+        let audioFormats = playback.formats.filter { format in
+            format.content == .audioOnly
+                && (format.mimeType ?? "").hasPrefix("audio/mp4")
+                && format.initRange != nil
+                && format.indexRange != nil
+                && format.contentLength != nil
+        }.sorted { ($0.bitrate ?? 0) < ($1.bitrate ?? 0) }
+        guard !videoFormats.isEmpty, let audio = audioFormats.last else {
+            throw YouTubeTVError.streamsUnavailable
+        }
+
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("YouTubeTVKit-HLS", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let duration = playback.durationSeconds ?? 0
+        _ = try mediaPlaylist(for: audio, in: directory, name: "audio.m3u8", duration: duration)
+
+        var master = """
+        #EXTM3U
+        #EXT-X-VERSION:7
+        #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Audio",DEFAULT=YES,AUTOSELECT=YES,URI="audio.m3u8"
+        """
+        for video in videoFormats {
+            let name = "video-\(video.id).m3u8"
+            _ = try mediaPlaylist(for: video, in: directory, name: name, duration: duration)
+            let codecs = [video.codecs, audio.codecs].compactMap { $0 }.joined(separator: ",")
+            let bandwidth = max(1, (video.bitrate ?? 0) + (audio.bitrate ?? 0))
+            master += "\n#EXT-X-STREAM-INF:BANDWIDTH=\(bandwidth),"
+            master += "RESOLUTION=\(video.width ?? 0)x\(video.height ?? 0),"
+            master += "CODECS=\"\(codecs)\",AUDIO=\"audio\"\n\(name)"
+        }
+        let url = directory.appendingPathComponent("master.m3u8")
+        try master.write(to: url, atomically: true, encoding: .utf8)
+        let best = videoFormats.last
+        return Playlist(url: url, maxHeight: best?.height ?? 0, maxFPS: best?.fps ?? 0)
+    }
+
+    /// One segment, the whole stream after its index, as HLS byte ranges of the same address.
+    private static func mediaPlaylist(
+        for format: YouTubeTVStreamFormat,
+        in directory: URL,
+        name: String,
+        duration: Double
+    ) throws -> URL {
+        guard let initRange = format.initRange,
+              let indexRange = format.indexRange,
+              let contentLength = format.contentLength else {
+            throw YouTubeTVError.streamsUnavailable
+        }
+        let indexEnd = Int(indexRange.split(separator: "-").last ?? "") ?? 0
+        let mediaStart = indexEnd + 1
+        let mediaLength = max(0, contentLength - mediaStart)
+        let target = max(1, Int(duration.rounded(.up)))
+        let seconds = String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), duration)
+        let playlist = """
+        #EXTM3U
+        #EXT-X-VERSION:7
+        #EXT-X-TARGETDURATION:\(target)
+        #EXT-X-MEDIA-SEQUENCE:0
+        #EXT-X-PLAYLIST-TYPE:VOD
+        #EXT-X-MAP:URI="\(format.url.absoluteString)",BYTERANGE="\(initRange)"
+        #EXTINF:\(seconds),
+        #EXT-X-BYTERANGE:\(mediaLength)@\(mediaStart)
+        \(format.url.absoluteString)
+        #EXT-X-ENDLIST
+        """
+        let url = directory.appendingPathComponent(name)
+        try playlist.write(to: url, atomically: true, encoding: .utf8)
+        return url
+    }
+}

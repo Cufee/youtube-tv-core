@@ -1,0 +1,98 @@
+{
+ "responseContext": {
+  "visitorData": "CgtZT1VUVUJWAi81dbYBjIKCgJVUxIEGgAgZA",
+  "webResponseContextExtensionData": {
+   "webResponseContextPreloadData": {
+    "preloadMessageNames": [
+     "tvBrowseRenderer",
+     "tvSurfaceContentRenderer",
+     "sectionListRenderer",
+     "searchBarRenderer",
+     "feedNudgeRenderer",
+     "buttonRenderer"
+    ]
+   },
+   "hasDecorated": true
+  }
+ },
+ "contents": {
+  "tvBrowseRenderer": {
+   "content": {
+    "tvSurfaceContentRenderer": {
+     "content": {
+      "sectionListRenderer": {
+       "contents": [
+        {
+         "searchBarRenderer": {
+          "hack": true
+         }
+        },
+        {
+         "feedNudgeRenderer": {
+          "title": {
+           "runs": [
+            {
+             "text": "Make YouTube your own"
+            }
+           ]
+          },
+          "subtitle": {
+           "runs": [
+            {
+             "text": "Sign in to see the latest videos tailored to your interests, or search to find videos while signed-out."
+            }
+           ]
+          },
+          "primaryButton": {
+           "buttonRenderer": {
+            "isDisabled": false,
+            "text": {
+             "runs": [
+              {
+               "text": "Sign in"
+              }
+             ]
+            },
+            "command": {}
+           }
+          },
+          "impressionEndpoint": {
+           "feedbackEndpoint": {
+            "feedbackToken": "AB9zfpLe3_zrLGYIVceR-w_3mIe7bTFhBndSsvfflBaOuBraj6uOHvzrDEkAnBLXYtaFypTukaO_NJJsVgPREdpRv_BRn8wMwVItoIoP5Jj9BLcEbJneSlDd0c25aIl6PbxOdBMZvjn_MYwgkom7p198sBr9IXz1pGit4YJk63oUA8sqi_zGISiM0fPwNG2GtIOtTByWYKitd_f8Py_1unwaU-0kjhYBgg"
+           }
+          },
+          "style": "FEED_NUDGE_STYLE_BUTTONS",
+          "applyModernizedStyle": true,
+          "enableHorizontalButtons": false,
+          "contentsLocation": "FEED_NUDGE_CONTENTS_LOCATION_LEFT",
+          "trimStyle": "FEED_NUDGE_TRIM_STYLE_NO_TRIM",
+          "backgroundStyle": "FEED_NUDGE_BACKGROUND_STYLE_ACCENT_GRADIENT",
+          "disableDropShadow": false
+         }
+        }
+       ]
+      }
+     },
+     "targetId": "browse-feedFEtopics"
+    }
+   }
+  }
+ },
+ "frameworkUpdates": {
+  "entityBatchUpdate": {
+   "mutations": [
+    {
+     "entityKey": "EgZ0b3BiYXIg9QEoAQ%3D%3D",
+     "type": "ENTITY_MUTATION_TYPE_DELETE",
+     "options": {
+      "persistenceOption": "ENTITY_PERSISTENCE_OPTION_INMEMORY_AND_PERSIST"
+     }
+    }
+   ],
+   "timestamp": {
+    "seconds": "1796582084",
+    "nanos": 114385384
+   }
+  }
+ }
+}

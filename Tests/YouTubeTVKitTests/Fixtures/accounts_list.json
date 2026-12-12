@@ -1,0 +1,8 @@
+{"contents": [{"accountSectionListRenderer": {"contents": [{"accountItemSectionRenderer": {"contents": [
+  {"accountItem": {"accountName": {"simpleText": "Jane Doe"}, "accountByline": {"simpleText": "jane.doe@example.com"}, "channelHandle": {"simpleText": "@janedoe"}, "isSelected": false, "hasChannel": true,
+   "accountPhoto": {"thumbnails": [{"url": "https://example.invalid/jane-s.png", "width": 48}, {"url": "https://example.invalid/jane-l.png", "width": 176}]},
+   "serviceEndpoint": {"selectActiveIdentityEndpoint": {"supportedTokens": [{"pageIdToken": {"pageId": "PAGE-JANE"}}]}}}},
+  {"accountItem": {"accountName": {"runs": [{"text": "Acme Studio"}]}, "accountByline": {"runs": [{"text": "jane.doe@example.com"}]}, "channelHandle": {"runs": [{"text": "@acmestudio"}]}, "isSelected": true, "hasChannel": true,
+   "accountPhoto": {"thumbnails": [{"url": "https://example.invalid/acme.png", "width": 176}]},
+   "serviceEndpoint": {"selectActiveIdentityEndpoint": {"supportedTokens": [{"pageIdToken": {"pageId": "PAGE-ACME"}}]}}}}
+]}}]}}]}

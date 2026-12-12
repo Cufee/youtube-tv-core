@@ -1,0 +1,161 @@
+{
+ "contents": {
+  "tvBrowseRenderer": {
+   "content": {
+    "tvSurfaceContentRenderer": {
+     "content": {
+      "twoColumnRenderer": {
+       "leftColumn": {
+        "entityMetadataRenderer": {
+         "title": {
+          "simpleText": "Watch later"
+         }
+        }
+       },
+       "rightColumn": {
+        "playlistVideoListRenderer": {
+         "playlistId": "WL",
+         "contents": [
+          {
+           "playlistVideoRenderer": {
+            "videoId": "wwwwwwwwww1",
+            "title": {
+             "simpleText": "Saved for later"
+            },
+            "shortBylineText": {
+             "runs": [
+              {
+               "text": "Channel One",
+               "navigationEndpoint": {
+                "browseEndpoint": {
+                 "browseId": "UCwwwwwwwww1"
+                }
+               }
+              }
+             ]
+            },
+            "lengthText": {
+             "simpleText": "5:30"
+            },
+            "setVideoId": "SET-1",
+            "thumbnail": {
+             "thumbnails": [
+              {
+               "url": "https://i.ytimg.com/vi/wwwwwwwwww1/hq.jpg"
+              }
+             ]
+            }
+           }
+          },
+          {
+           "tileRenderer": {
+            "style": "TILE_STYLE_YTLR_DEFAULT",
+            "contentType": "TILE_CONTENT_TYPE_VIDEO",
+            "contentId": "wwwwwwwwww2",
+            "header": {
+             "tileHeaderRenderer": {
+              "thumbnail": {
+               "thumbnails": [
+                {
+                 "url": "https://i.ytimg.com/vi/wwwwwwwwww2/hq720.jpg",
+                 "width": 640,
+                 "height": 360
+                }
+               ]
+              },
+              "thumbnailOverlays": [
+               {
+                "thumbnailOverlayTimeStatusRenderer": {
+                 "text": {
+                  "simpleText": "2:15"
+                 },
+                 "style": "DEFAULT"
+                }
+               }
+              ]
+             }
+            },
+            "metadata": {
+             "tileMetadataRenderer": {
+              "title": {
+               "simpleText": "Another saved video"
+              },
+              "lines": [
+               {
+                "lineRenderer": {
+                 "items": [
+                  {
+                   "lineItemRenderer": {
+                    "text": {
+                     "runs": [
+                      {
+                       "text": "Rick Astley",
+                       "navigationEndpoint": {
+                        "browseEndpoint": {
+                         "browseId": "UCuAXFkgsw1L7xaCfnd5JJOw"
+                        }
+                       }
+                      }
+                     ]
+                    }
+                   }
+                  }
+                 ]
+                }
+               },
+               {
+                "lineRenderer": {
+                 "items": [
+                  {
+                   "lineItemRenderer": {
+                    "text": {
+                     "simpleText": "1.2M views"
+                    }
+                   }
+                  },
+                  {
+                   "lineItemRenderer": {
+                    "text": {
+                     "simpleText": "•"
+                    }
+                   }
+                  },
+                  {
+                   "lineItemRenderer": {
+                    "text": {
+                     "simpleText": "2 weeks ago"
+                    }
+                   }
+                  }
+                 ]
+                }
+               }
+              ]
+             }
+            },
+            "onSelectCommand": {
+             "watchEndpoint": {
+              "videoId": "wwwwwwwwww2"
+             }
+            }
+           }
+          },
+          {
+           "continuationItemRenderer": {
+            "continuationEndpoint": {
+             "continuationCommand": {
+              "token": "WL-PAGE-2"
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ }
+}

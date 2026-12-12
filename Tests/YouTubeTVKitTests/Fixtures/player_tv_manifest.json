@@ -1,0 +1,18 @@
+{
+ "playabilityStatus": {
+  "status": "OK"
+ },
+ "videoDetails": {
+  "videoId": "v1",
+  "lengthSeconds": "600"
+ },
+ "streamingData": {
+  "expiresInSeconds": "21540",
+  "hlsManifestUrl": "https://manifest.example.invalid/live.m3u8"
+ },
+ "playbackTracking": {
+  "videostatsWatchtimeUrl": {
+   "baseUrl": "https://s.youtube.com/api/stats/watchtime?cl=842&docid=v1&ei=Event-1&of=Origin-1&vm=Monitor-1&plid=AAZic&el=leanback"
+  }
+ }
+}
