@@ -15,7 +15,13 @@ final class RustHTTPServer: @unchecked Sendable {
         let answer = [
             "playabilityStatus": ["status": "OK"],
             "videoDetails": ["videoId": "v1", "lengthSeconds": "600"],
-            "streamingData": ["hlsManifestUrl": "https://manifest.example.invalid/live.m3u8?n=challenge"],
+            "streamingData": [
+                "hlsManifestUrl": "https://manifest.example.invalid/live.m3u8?n=challenge",
+                "formats": [[
+                    "itag": 18, "url": "https://stream.example.invalid/360.mp4",
+                    "mimeType": "video/mp4", "height": 360,
+                ]],
+            ],
             "playbackTracking": ["videostatsWatchtimeUrl": ["baseUrl": "https://s.youtube.com/api/stats/watchtime?ei=e&vm=v&of=o"]],
         ]
         let script = #"""

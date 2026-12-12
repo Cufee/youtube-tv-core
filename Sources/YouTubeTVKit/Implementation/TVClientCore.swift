@@ -482,11 +482,10 @@ actor TVClientCore: YouTubeTVClient {
             if let playback = try await attempted({
                 try await rustPlayback(videoID: videoID, session: session, accountID: accountID)
             }, recording: &failures) {
-                // The Rust core returns a local manifest only when YouTube serves its streams,
-                // so a manifest here is one the player can start.
                 if let served = try await servedManifest(in: [playback]) { return served }
+                // Keep the account's progressive stream as a fallback, not ahead of an HLS
+                // manifest: it is usually 360p, while HLS carries the whole quality range.
                 found.append(playback)
-                if let served = try await servedCombinedStream(in: [playback]) { return served }
             }
         }
         let extensionAnswers = try await askExtensions(videoID: videoID)

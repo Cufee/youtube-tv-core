@@ -93,6 +93,29 @@ extension RustCoreTests {
         XCTAssertEqual(server.authorizations, ["Bearer Access-1"])
     }
 
+    func testAccountProgressiveDoesNotBeatTheExtensionsHLS() async throws {
+        let world = World()
+        world.seed()
+        let server = try RustHTTPServer(answers: [200])
+        defer { withExtendedLifetime(server) {} }
+        var environment = rejectingCore()
+        environment.transport = world.transport
+        environment.rustAuthBaseURL = "http://127.0.0.1:\(server.port)"
+        world.transport.stub("GET", path: "/tv") { _ in Data(#"<html><script src="/s/player/abc12345/tv-player-ias.vflset/tv-player-ias.js"></script></html>"#.utf8) }
+        world.transport.stub("GET", path: "tv-player-ias.js") { _ in Data("signatureTimestamp:20788".utf8) }
+        world.stubShippedExtension(player: { _ in jsonData([
+            "playabilityStatus": ["status": "OK"],
+            "videoDetails": ["videoId": "v1", "lengthSeconds": "600"],
+            "streamingData": ["hlsManifestUrl": World.manifestURL],
+        ]) })
+        let client = TVClientCore(configuration: world.configuration, store: world.store, environment: environment)
+
+        let playback = try await client.playback(videoID: "v1")
+        XCTAssertEqual(playback.hlsManifest?.url.absoluteString, World.manifestURL)
+        XCTAssertEqual(playback.resolvedBy?.id, "youtube-hls-4k")
+        server.waitForRequests()
+    }
+
     func testPlaybackAsksTheAccountBeforeTheExtension() async throws {
         let world = World()
         world.seed(expiresIn: 48 * 3600)
