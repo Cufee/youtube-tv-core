@@ -11,8 +11,6 @@ enum MP4Index {
         let start: Int
         let length: Int
         let duration: Double
-
-        var end: Int { start + length }
     }
 
     /// One entry in a `sidx` reference table.
@@ -136,7 +134,8 @@ enum MP4Index {
     ) throws -> [Fragment] {
         let range = try validatedRange(indexRange, dataLength: data.count)
         let parsed = try parse(data)
-        let contentStart = range.start + parsed.boxEnd
+        let (contentStart, overflow) = range.start.addingReportingOverflow(parsed.boxEnd)
+        guard !overflow else { throw ParseError.offsetOverflow }
         return try fragments(from: parsed, contentStart: contentStart, contentLength: contentLength)
     }
 
@@ -342,7 +341,10 @@ enum MP4Index {
         dataLength: Int
     ) throws -> (start: Int, end: Int) {
         let range = try byteRange(text)
-        let expectedLength = range.end - range.start + 1
+        // `end - start` cannot overflow because both values are nonnegative and end >= start.
+        let distance = range.end - range.start
+        guard distance < Int.max else { throw ParseError.offsetOverflow }
+        let expectedLength = distance + 1
         guard expectedLength == dataLength else {
             throw ParseError.indexLengthMismatch(expected: expectedLength, actual: dataLength)
         }

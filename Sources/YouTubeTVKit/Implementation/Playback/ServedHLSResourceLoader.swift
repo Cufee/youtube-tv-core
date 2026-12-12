@@ -12,9 +12,12 @@ final class ServedHLSResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @u
     private let video: [YouTubeTVStreamFormat]
     private let audio: [YouTubeTVStreamFormat]
 
-    init(playback: YouTubeTVPlayback, transport: any HTTPTransport) throws {
+    init(playback: YouTubeTVPlayback, transport: any HTTPTransport, diagnostic: (@Sendable (String) -> Void)? = nil) throws {
         let playlist = try HLSPlaylistGenerator.master(for: playback)
         master = playlist.media["master.m3u8"] ?? ""
+        let fourK = playback.formats.filter { ($0.height ?? 0) >= 2160 }
+        diagnostic?("4K formats: \(fourK.map { "\($0.id):\($0.codecs ?? "unknown")" }.joined(separator: " | "))")
+        diagnostic?("HLS master: \(master.replacingOccurrences(of: "\n", with: " ; "))")
         self.playback = playback
         self.transport = transport
         video = playback.formats.filter { $0.content == .videoOnly }

@@ -838,7 +838,7 @@ actor TVClientCore: YouTubeTVClient {
             // Serve the separate streams over loopback HTTP, not a file URL with HTTP headers.
             if servesHLS, playback.hlsManifest == nil {
                 do {
-                    let loader = try ServedHLSResourceLoader(playback: playback, transport: transport)
+                    let loader = try ServedHLSResourceLoader(playback: playback, transport: transport, diagnostic: diagnostic)
                     hlsLoaders[videoID] = loader
                     let asset = loader.makeAsset()
                     Self.assetsLock.withLock { Self.assets[videoID] = asset }
@@ -929,7 +929,7 @@ actor TVClientCore: YouTubeTVClient {
             )
             if servesHLS, playback.hlsManifest == nil {
                 do {
-                    let loader = try ServedHLSResourceLoader(playback: playback, transport: transport)
+                    let loader = try ServedHLSResourceLoader(playback: playback, transport: transport, diagnostic: diagnostic)
                     hlsLoaders[videoID] = loader
                     let asset = loader.makeAsset()
                     Self.assetsLock.withLock { Self.assets[videoID] = asset }

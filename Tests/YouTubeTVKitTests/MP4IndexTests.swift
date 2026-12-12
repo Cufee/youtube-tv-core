@@ -119,6 +119,28 @@ final class MP4IndexTests: XCTestCase {
         ])
     }
 
+    func testExplicitContentStartIsUsedInsteadOfTheIndexRangeEnd() throws {
+        let sidx = makeSidx(
+            version: 0,
+            flags: 0,
+            referenceID: 1,
+            timescale: 1_000,
+            earliestPresentationTime: 0,
+            firstOffset: 10,
+            references: [(size: 100, duration: 1_000, type: 0, sap: true, sapType: 1)]
+        )
+
+        let fragments = try MP4Index.fragments(
+            from: sidx,
+            indexRange: "100-\(100 + sidx.count - 1)",
+            contentStart: 5_000
+        )
+
+        XCTAssertEqual(fragments, [
+            .init(start: 5_010, length: 100, duration: 1),
+        ])
+    }
+
     func testContentLengthRejectsFragmentsPastTheStream() throws {
         let sidx = makeSidx(
             version: 0,
