@@ -10,7 +10,7 @@ final class ServedHLSResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @u
     private let playback: YouTubeTVPlayback
     private let transport: any HTTPTransport
     private let video: [YouTubeTVStreamFormat]
-    private let audio: YouTubeTVStreamFormat?
+    private let audio: [YouTubeTVStreamFormat]
 
     init(playback: YouTubeTVPlayback, transport: any HTTPTransport) throws {
         let playlist = try HLSPlaylistGenerator.master(for: playback)
@@ -19,7 +19,6 @@ final class ServedHLSResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @u
         self.transport = transport
         video = playback.formats.filter { $0.content == .videoOnly }
         audio = playback.formats.filter { $0.content == .audioOnly && ($0.mimeType ?? "").hasPrefix("audio/mp4") }
-            .max { ($0.bitrate ?? 0) < ($1.bitrate ?? 0) }
         super.init()
     }
 
@@ -38,16 +37,18 @@ final class ServedHLSResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @u
         }
         if path.hasSuffix(".m3u8"), !path.hasPrefix("/stream/") {
             let name = String(path.dropFirst())
-            guard let format = format(name: name),
-                  let text = try? HLSPlaylistGenerator.mediaPlaylistText(
-                    for: format,
-                    duration: playback.durationSeconds ?? 0,
-                    streamURL: URL(string: "yttv-hls://local/stream/\(name)")!
-                  ) else {
+            guard let format = format(name: name) else {
                 loadingRequest.finishLoading(with: YouTubeTVError.streamsUnavailable)
                 return true
             }
-            finish(loadingRequest, data: Data(text.utf8), mimeType: "application/vnd.apple.mpegurl")
+            Task {
+                do {
+                    let text = try await mediaPlaylist(for: format, name: name)
+                    finish(loadingRequest, data: Data(text.utf8), mimeType: "application/vnd.apple.mpegurl")
+                } catch {
+                    loadingRequest.finishLoading(with: error)
+                }
+            }
             return true
         }
         guard path.hasPrefix("/stream/"), let format = format(name: String(path.dropFirst(8))) else {
@@ -72,6 +73,27 @@ final class ServedHLSResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @u
         return true
     }
 
+    private func mediaPlaylist(for format: YouTubeTVStreamFormat, name: String) async throws -> String {
+        guard let indexRange = format.indexRange, let contentLength = format.contentLength else {
+            throw YouTubeTVError.streamsUnavailable
+        }
+        var request = URLRequest(url: format.url)
+        request.setValue("bytes=\(indexRange)", forHTTPHeaderField: "Range")
+        for (key, value) in playback.requestHeaders { request.setValue(value, forHTTPHeaderField: key) }
+        let response = try await transport.send(request)
+        guard (200..<300).contains(response.statusCode) else { throw YouTubeTVError.streamsUnavailable }
+        let fragments = try MP4Index.fragments(from: response.body, indexRange: indexRange, contentLength: contentLength)
+        let initParts = format.initRange?.split(separator: "-") ?? []
+        let initStart = Int(initParts.first ?? "") ?? 0
+        let initEnd = Int(initParts.last ?? "") ?? 0
+        return MP4Index.mediaPlaylistText(
+            fragments: fragments,
+            initStart: initStart,
+            initLength: initEnd - initStart + 1,
+            streamURL: "yttv-hls://local/stream/\(name)"
+        )
+    }
+
     func makeAsset() -> AVURLAsset {
         let asset = AVURLAsset(url: URL(string: "yttv-hls://local/master.m3u8")!, options: [
             AVURLAssetHTTPUserAgentKey: playback.requestHeaders["User-Agent"] ?? HTTP.tvUserAgent,
@@ -82,7 +104,7 @@ final class ServedHLSResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @u
     }
 
     private func format(name: String) -> YouTubeTVStreamFormat? {
-        if name == "audio.m3u8" { return audio }
+        if name.hasPrefix("audio-"), let track = audio.first(where: { name == "audio-\($0.id).m3u8" }) { return track }
         return video.first { name == "video-\($0.id).m3u8" }
     }
 

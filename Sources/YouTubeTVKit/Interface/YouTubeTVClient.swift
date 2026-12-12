@@ -741,6 +741,28 @@ public struct YouTubeTVStreamFormat: Identifiable, Hashable, Sendable {
     public let bitrate: Int?
     /// For example `"AUDIO_QUALITY_MEDIUM"`.
     public let audioQuality: String?
+    /// YouTube's audio-track metadata, when this is an audio-only format.
+    public let audioTrack: AudioTrack?
+
+    public struct AudioTrack: Hashable, Sendable {
+        public let displayName: String?
+        public let languageCode: String?
+        public let isOriginal: Bool
+        public let isDefault: Bool
+        public let isDubbed: Bool
+        public let isAutoDubbed: Bool
+        public let isDescriptive: Bool
+
+        public init(displayName: String? = nil, languageCode: String? = nil, isOriginal: Bool = false, isDefault: Bool = false, isDubbed: Bool = false, isAutoDubbed: Bool = false, isDescriptive: Bool = false) {
+            self.displayName = displayName
+            self.languageCode = languageCode
+            self.isOriginal = isOriginal
+            self.isDefault = isDefault
+            self.isDubbed = isDubbed
+            self.isAutoDubbed = isAutoDubbed
+            self.isDescriptive = isDescriptive
+        }
+    }
     /// For example `"1080p"`.
     public let qualityLabel: String?
     /// The byte range of the stream's initialization segment, as YouTube gives it.
@@ -762,6 +784,7 @@ public struct YouTubeTVStreamFormat: Identifiable, Hashable, Sendable {
         fps: Double? = nil,
         bitrate: Int? = nil,
         audioQuality: String? = nil,
+        audioTrack: AudioTrack? = nil,
         qualityLabel: String? = nil,
         initRange: String? = nil,
         indexRange: String? = nil,
@@ -777,6 +800,7 @@ public struct YouTubeTVStreamFormat: Identifiable, Hashable, Sendable {
         self.fps = fps
         self.bitrate = bitrate
         self.audioQuality = audioQuality
+        self.audioTrack = audioTrack
         self.qualityLabel = qualityLabel
         self.initRange = initRange
         self.indexRange = indexRange

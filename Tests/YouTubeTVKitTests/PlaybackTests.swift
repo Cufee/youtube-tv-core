@@ -569,19 +569,18 @@ final class PlaybackTests: XCTestCase {
         // VP9 comes as WebM, which HLS byte ranges cannot describe, so 4K is left to YouTube's
         // own manifest; the H.264 stream is the one this generator names.
         XCTAssertEqual(playlist.maxHeight, 1080)
-        let master = try String(contentsOf: playlist.url, encoding: .utf8)
+        let master = playlist.media["master.m3u8"] ?? ""
         XCTAssertTrue(master.contains("#EXT-X-MEDIA:TYPE=AUDIO"))
         XCTAssertTrue(master.contains(
             "#EXT-X-STREAM-INF:BANDWIDTH=5128000,RESOLUTION=1920x1080,CODECS=\"avc1.640028,mp4a.40.2\",AUDIO=\"audio\""
         ))
-        let directory = playlist.url.deletingLastPathComponent()
         XCTAssertFalse(master.contains("RESOLUTION=3840x2160"))
-        let videoPlaylist = try String(contentsOf: directory.appendingPathComponent("video-137.m3u8"), encoding: .utf8)
+        let videoPlaylist = playlist.media["video-137.m3u8"] ?? ""
         XCTAssertTrue(videoPlaylist.contains(
             "#EXT-X-MAP:URI=\"https://stream.example.invalid/video.mp4?n=solved\",BYTERANGE=\"701@0\""
         ))
         XCTAssertTrue(videoPlaylist.contains("#EXT-X-BYTERANGE:49998799@1201"))
-        let audioPlaylist = try String(contentsOf: directory.appendingPathComponent("audio.m3u8"), encoding: .utf8)
+        let audioPlaylist = playlist.media["audio-140.m3u8"] ?? ""
         XCTAssertTrue(audioPlaylist.contains("#EXT-X-MAP:URI=\"https://stream.example.invalid/audio.mp4?n=solved\",BYTERANGE=\"601@0\""))
     }
 

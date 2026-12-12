@@ -222,6 +222,15 @@ enum PlayerParser {
                 fps: format["fps"].double,
                 bitrate: format["bitrate"].int,
                 audioQuality: format["audioQuality"].string,
+                audioTrack: format.hasKey("audioTrack") ? YouTubeTVStreamFormat.AudioTrack(
+                    displayName: format["audioTrack"]["displayName"].string,
+                    languageCode: format["audioTrack"]["id"].string?.split(separator: ".").first.map(String.init),
+                    isOriginal: format["audioTrack"]["audioIsDefault"].bool == true,
+                    isDefault: format["audioTrack"]["isDefault"].bool == true,
+                    isDubbed: format["audioTrack"]["isDubbed"].bool == true,
+                    isAutoDubbed: format["audioTrack"]["isAutoDubbed"].bool == true,
+                    isDescriptive: format["audioTrack"]["isDescriptive"].bool == true
+                ) : nil,
                 qualityLabel: format["qualityLabel"].string,
                 initRange: Self.byteRange(format["initRange"]),
                 indexRange: Self.byteRange(format["indexRange"]),

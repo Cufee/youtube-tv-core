@@ -24,44 +24,51 @@ enum HLSPlaylistGenerator {
         }.sorted { lhs, rhs in
             (lhs.height ?? 0, lhs.fps ?? 0) < (rhs.height ?? 0, rhs.fps ?? 0)
         }
+        // One entry per distinct audio track, not just the highest-bitrate track. Language and
+        // originality are what lets AVPlayer follow the viewer and lets the host offer a switch.
         let audioFormats = playback.formats.filter { format in
             format.content == .audioOnly
                 && (format.mimeType ?? "").hasPrefix("audio/mp4")
                 && format.initRange != nil
                 && format.indexRange != nil
                 && format.contentLength != nil
-        }.sorted { ($0.bitrate ?? 0) < ($1.bitrate ?? 0) }
-        guard !videoFormats.isEmpty, let audio = audioFormats.last else {
+        }
+        guard !videoFormats.isEmpty, let fallbackAudio = audioFormats.max(by: { ($0.bitrate ?? 0) < ($1.bitrate ?? 0) }) else {
             throw YouTubeTVError.streamsUnavailable
         }
+        let preferredLanguages = Locale.preferredLanguages.map { $0.lowercased() }
+        func languageRank(_ format: YouTubeTVStreamFormat) -> Int {
+            guard let language = format.audioTrack?.languageCode?.lowercased() else { return preferredLanguages.count + 1 }
+            return preferredLanguages.firstIndex(where: { $0 == language || $0.hasPrefix(language + "-") || language.hasPrefix($0 + "-") })
+                ?? preferredLanguages.count
+        }
+        let defaultAudio = audioFormats.min {
+            (languageRank($0), $0.audioTrack?.isOriginal == true ? 0 : 1, -($0.bitrate ?? 0))
+                < (languageRank($1), $1.audioTrack?.isOriginal == true ? 0 : 1, -($1.bitrate ?? 0))
+        } ?? fallbackAudio
 
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("YouTubeTVKit-HLS", isDirectory: true)
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let duration = playback.durationSeconds ?? 0
-        var media = ["audio.m3u8": try mediaPlaylistText(for: audio, duration: duration)]
-        _ = try mediaPlaylist(for: audio, in: directory, name: "audio.m3u8", duration: duration)
-
-        var master = """
-        #EXTM3U
-        #EXT-X-VERSION:7
-        #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Audio",DEFAULT=YES,AUTOSELECT=YES,URI="audio.m3u8"
-        """
+        var media: [String: String] = [:]
+        var master = "#EXTM3U\n#EXT-X-VERSION:7\n"
+        for audio in audioFormats {
+            let name = "audio-\(audio.id).m3u8"
+            media[name] = try mediaPlaylistText(for: audio, duration: duration)
+            let language = audio.audioTrack?.languageCode ?? "und"
+            let title = (audio.audioTrack?.displayName ?? language).replacingOccurrences(of: "\"", with: "'")
+            let isDefault = audio.id == defaultAudio.id ? "YES" : "NO"
+            master += "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"\(title)\",LANGUAGE=\"\(language)\",DEFAULT=\(isDefault),AUTOSELECT=YES,URI=\"\(name)\"\n"
+        }
         for video in videoFormats {
             let name = "video-\(video.id).m3u8"
             media[name] = try mediaPlaylistText(for: video, duration: duration)
-            _ = try mediaPlaylist(for: video, in: directory, name: name, duration: duration)
-            let codecs = [video.codecs, audio.codecs].compactMap { $0 }.joined(separator: ",")
-            let bandwidth = max(1, (video.bitrate ?? 0) + (audio.bitrate ?? 0))
+            let codecs = [video.codecs, defaultAudio.codecs].compactMap { $0 }.joined(separator: ",")
+            let bandwidth = max(1, (video.bitrate ?? 0) + (defaultAudio.bitrate ?? 0))
             master += "\n#EXT-X-STREAM-INF:BANDWIDTH=\(bandwidth),"
             master += "RESOLUTION=\(video.width ?? 0)x\(video.height ?? 0),"
             master += "CODECS=\"\(codecs)\",AUDIO=\"audio\"\n\(name)"
         }
-        let url = directory.appendingPathComponent("master.m3u8")
-        try master.write(to: url, atomically: true, encoding: .utf8)
         let best = videoFormats.last
-        return Playlist(url: url, maxHeight: best?.height ?? 0, maxFPS: best?.fps ?? 0,
+        return Playlist(url: URL(string: "yttv-hls://local/master.m3u8")!, maxHeight: best?.height ?? 0, maxFPS: best?.fps ?? 0,
                         media: media.merging(["master.m3u8": master]) { _, new in new })
     }
 

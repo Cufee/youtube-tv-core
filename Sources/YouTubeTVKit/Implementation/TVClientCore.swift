@@ -813,6 +813,10 @@ actor TVClientCore: YouTubeTVClient {
             if let visitor = json["responseContext"]["visitorData"].string, !visitor.isEmpty {
                 visitorData = visitor
             }
+            let formats = (json["streamingData"]["formats"].array + json["streamingData"]["adaptiveFormats"].array)
+            let heights = formats.compactMap { $0["height"].int }
+            let codecs = Set(formats.filter { ($0["height"].int ?? 0) >= 2160 }.compactMap { $0["mimeType"].string })
+            diagnostic?("rust formats: max=\(heights.max() ?? 0) 4k=\(codecs.sorted().joined(separator: " | "))")
             let challenges = PlayerParser.nParameters(in: json)
             let solved = challenges.isEmpty ? [:] : try await solveNSig(challenges, playerScript)
             let missing = challenges.filter { solved[$0]?.isEmpty != false }
