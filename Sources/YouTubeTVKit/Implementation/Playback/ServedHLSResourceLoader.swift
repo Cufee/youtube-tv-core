@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import UniformTypeIdentifiers
+import VideoToolbox
 
 /// AVFoundation's socket-free transport for generated HLS. The custom scheme is handled by the
 /// player's resource loader, which serves playlists and forwards byte ranges to YouTube.
@@ -18,6 +19,7 @@ final class ServedHLSResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @u
         master = playlist.media["master.m3u8"] ?? ""
         manifest = YouTubeTVHLSManifest(url: URL(string: "yttv-hls://local/master.m3u8")!, maxHeight: playlist.maxHeight, maxFPS: playlist.maxFPS)
         let fourK = playback.formats.filter { ($0.height ?? 0) >= 2160 }
+        diagnostic?("AV1 hardware decode: \(VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1))")
         diagnostic?("4K formats: \(fourK.map { "\($0.id):\($0.codecs ?? "unknown")" }.joined(separator: " | "))")
         diagnostic?("HLS master: \(master.replacingOccurrences(of: "\n", with: " ; "))")
         self.playback = playback

@@ -14,6 +14,7 @@ enum HLSPlaylistGenerator {
 
     static func master(for playback: YouTubeTVPlayback) throws -> Playlist {
         guard !playback.isLive else { throw YouTubeTVError.streamsUnavailable }
+        let av1Supported = VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)
         let videoFormats = playback.formats.filter { format in
             format.content == .videoOnly
                 && (format.mimeType ?? "").hasPrefix("video/mp4")
