@@ -242,8 +242,9 @@ enum PlaybackExtensionOutput {
     static func playback(
         from output: JSON,
         resolvedBy: YouTubeTVPlaybackExtension,
-        now: Date
-    ) throws -> YouTubeTVPlayback {
+        now: Date,
+        transport: (any HTTPTransport)? = nil
+    ) async throws -> YouTubeTVPlayback {
         if output.hasKey("error") {
             throw failure(code: output["error"]["code"].string ?? "format_unavailable", message: output["error"]["message"].string)
         }
@@ -264,6 +265,21 @@ enum PlaybackExtensionOutput {
             let fps = entry["fps"].double
             if isHLS {
                 if manifest == nil {
+                    // The extension reports a manifest even when its own probe failed. Verify it
+                    // as the host will open it, rather than trusting the reported URL alone.
+                    if let transport, height == nil {
+                        var request = URLRequest(url: url)
+                        request.httpMethod = "GET"
+                        request.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
+                        for (name, value) in entry["headers"].object.compactMapValues(\.string) {
+                            request.setValue(value, forHTTPHeaderField: name)
+                        }
+                        guard let response = try? await transport.send(request),
+                              (200..<300).contains(response.statusCode),
+                              String(decoding: response.body, as: UTF8.self).contains("#EXTM3U") else {
+                            continue
+                        }
+                    }
                     manifest = YouTubeTVHLSManifest(url: url, maxHeight: height, maxFPS: fps)
                 }
                 continue

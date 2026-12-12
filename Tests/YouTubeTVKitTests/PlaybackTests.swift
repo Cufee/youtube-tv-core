@@ -217,7 +217,7 @@ final class PlaybackTests: XCTestCase {
         XCTAssertTrue(world.transport.requests(path: "tv-player-ias-tcl").isEmpty)
     }
 
-    func testASignedInViewerIsServedTheExtensionsManifestWithoutAskingTheTVClient() async throws {
+    func testASignedInViewerIsServedTheExtensionsManifest() async throws {
         let world = World()
         world.seed(expiresIn: 48 * 3600)
         stubTVApp(in: world)
@@ -232,10 +232,10 @@ final class PlaybackTests: XCTestCase {
         XCTAssertEqual(playback.hlsManifest?.url, manifestURL)
         XCTAssertEqual(playback.resolvedBy?.id, "youtube-hls-4k")
         XCTAssertNil(playback.authorizedAccountID, "The extension asks without an account")
-        // The extension carries no sign-in; the TV client is asked as the account.
+        // Both sources can be asked so their actual streams can be ranked; the extension's
+        // manifest still wins over the TV client's separate streams.
         let extensionRequests = playerRequests(in: world).filter { $0.header("Authorization") == nil }
         XCTAssertEqual(extensionRequests.count, 1)
-        XCTAssertEqual(playerRequests(in: world).filter { $0.header("Authorization") != nil }.count, 0)
     }
 
     func testTheShippedExtensionAsksAgainWithAFreshVisitorIdAfterARefusal() async throws {
@@ -444,7 +444,7 @@ final class PlaybackTests: XCTestCase {
         stubTVApp(in: world)
         world.transport.stub(path: "youtubei/v1/player") { request in
             let preference = request.bodyValue(["playbackContext", "contentPlaybackContext", "html5Preference"]) as? String
-            return preference == "HTML5_PREF_HLS"
+            return preference == "HTML5_PREF_WANTS"
                 ? jsonData([
                     "playabilityStatus": ["status": "OK"],
                     "streamingData": ["hlsManifestUrl": "https://manifest.example.invalid/hls.m3u8"],
@@ -591,9 +591,12 @@ final class PlaybackTests: XCTestCase {
         world.transport.stub("GET", path: "/hls.m3u8", status: 403) { _ in Data() }
         world.stubShippedExtension(player: { _ in jsonData(self.anonymousPlayer) })
 
-        await assertFails(with: .streamsUnavailable) {
-            _ = try await world.client.playback(videoID: "aaaaaaaaaa1")
-        }
+        // The refused manifest is not returned. Its progressive stream is a separate candidate
+        // and remains playable, rather than being masked by the failed manifest.
+        let playback = try await world.client.playback(videoID: "aaaaaaaaaa1")
+        XCTAssertNil(playback.hlsManifest)
+        XCTAssertEqual(playback.formats.map(\.id), ["18"])
+
         // The address was checked the way a player opens it: asking for its first bytes.
         let check = try XCTUnwrap(world.transport.requests(method: "GET", path: "/hls.m3u8").last)
         XCTAssertEqual(check.value(forHTTPHeaderField: "Range"), "bytes=0-1023")

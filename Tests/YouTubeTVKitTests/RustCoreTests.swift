@@ -88,7 +88,7 @@ extension RustCoreTests {
         XCTAssertEqual(playback.hlsManifest?.url.absoluteString, "https://manifest.example.invalid/live.m3u8?n=solved")
         let context = server.bodies.first?["playbackContext"] as? [String: Any]
         let playbackContext = context?["contentPlaybackContext"] as? [String: Any]
-        XCTAssertEqual(playbackContext?["html5Preference"] as? String, "HTML5_PREF_HLS")
+        XCTAssertEqual(playbackContext?["html5Preference"] as? String, "HTML5_PREF_WANTS")
         XCTAssertEqual(playbackContext?["signatureTimestamp"] as? Int, 20788)
         XCTAssertEqual(server.authorizations, ["Bearer Access-1"])
     }

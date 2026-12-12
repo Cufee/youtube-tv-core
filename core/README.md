@@ -29,8 +29,8 @@ Request types:
 
 `session` is `{access_token, page_id?}`; `browse`, `search` and `next` also work without one.
 `config` defaults to the TV app's OAuth client, `https://www.youtube.com` and the TV client's
-version and user agent. `html5_preference` defaults to `HTML5_PREF_WANTS`; `HTML5_PREF_HLS` asks
-for YouTube's own manifest.
+version and user agent. `html5_preference` defaults to `HTML5_PREF_WANTS`, the value YouTube's
+player accepts. A manifest is used when the answer carries one.
 
 `watch_report` carries `{kind: "started" | "watched", video_id, playback_nonce, event_id,
 visitor_monitoring, origin, duration_seconds, is_final, at_seconds?, from_seconds?, to_seconds?}`;

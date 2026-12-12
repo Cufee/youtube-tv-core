@@ -33,6 +33,8 @@ actor TVClientCore: YouTubeTVClient {
     private let store: any SessionStore
     private let oauth: OAuthClient
     private let transport: any HTTPTransport
+    /// Network for credential-free JavaScript. It never shares the account session's cookies.
+    private let extensionTransport: any HTTPTransport
     private let api: InnerTubeAPI
     private let tvAppPageURL: URL
     private let tvAppSiteURL: URL
@@ -93,6 +95,9 @@ actor TVClientCore: YouTubeTVClient {
         let transport = environment.transport ?? URLSessionTransport(session: configuration.urlSession)
         self.store = store
         self.transport = transport
+        self.extensionTransport = environment.transport ?? URLSessionTransport(
+            session: URLSession(configuration: .ephemeral)
+        )
         self.oauth = OAuthClient(
             transport: transport,
             baseURL: configuration.authBaseURL,
@@ -468,35 +473,29 @@ actor TVClientCore: YouTubeTVClient {
 
     // MARK: - Playback
 
-    /// Signed in, the account's streams come first: only an account may watch some videos, and
-    /// YouTube credits the watch to it. The portable Rust core asks as the account and prefers
-    /// YouTube's own HLS manifest, which carries the whole range of qualities. The playback
-    /// extension follows for what the account's answer could not play; it asks as a device
-    /// without an account, so its answer plays what YouTube serves anyone. An HLS manifest is
-    /// preferred over separate streams, whichever source offers it.
+    /// The Rust account request is primary. A served HLS manifest always outranks a progressive
+    /// stream, because the latter is usually 360p and HLS carries the full quality range. The
+    /// credential-free extension is the next source, then the Swift TV client. Candidates are
+    /// retained until their actual served quality is known, so a low-quality account stream never
+    /// hides a 4K extension manifest.
     func playback(videoID: String) async throws -> YouTubeTVPlayback {
         let accountID = store.loadActiveAccountID()
         var failures: [YouTubeTVError] = []
-        var found: [YouTubeTVPlayback] = []
+        var candidates: [YouTubeTVPlayback] = []
+
         if usesRustPlayer, let session = try? await signedInSession() {
             if let playback = try await attempted({
                 try await rustPlayback(videoID: videoID, session: session, accountID: accountID)
             }, recording: &failures) {
-                if let served = try await servedManifest(in: [playback]) { return served }
-                // Keep the account's progressive stream as a fallback, not ahead of an HLS
-                // manifest: it is usually 360p, while HLS carries the whole quality range.
-                found.append(playback)
+                candidates.append(playback)
             }
         }
         let extensionAnswers = try await askExtensions(videoID: videoID)
         failures.append(contentsOf: extensionAnswers.failures)
-        found.append(contentsOf: extensionAnswers.found)
-        // The extension's manifest first: YouTube's own HLS playlist is the reliable full range.
-        if let playback = try await servedManifest(in: found) { return playback }
-        // The account's answer next, when YouTube serves one: its streams are authorized by the
-        // account, and carry the values YouTube credits the watch by.
+        candidates.append(contentsOf: extensionAnswers.found)
+
         if let session = try? await signedInSession() {
-            if let fromTVClient = try await attempted({
+            if let playback = try await attempted({
                 try await tvClientPlayback(
                     videoID: videoID,
                     session: session,
@@ -504,21 +503,53 @@ actor TVClientCore: YouTubeTVClient {
                     retriesWithFreshTimestamp: true
                 )
             }, recording: &failures) {
-                if let tracking = fromTVClient.watchTracking {
+                if let tracking = playback.watchTracking {
                     remember(tracking, videoID: videoID)
                 }
-                found.append(fromTVClient)
-                if let playback = try await servedManifest(in: [fromTVClient]) { return playback }
-                if let playback = try await servedCombinedStream(in: [fromTVClient]) { return playback }
+                candidates.append(playback)
             }
         }
-        // Signed out, or when the account's answer serves nothing, a stream YouTube serves anyone
-        // still plays.
-        if let playback = try await servedManifest(in: found) { return playback }
-        if let playback = try await servedCombinedStream(in: found) { return playback }
-        // When YouTube issued streams but serves none of them, that is the failure to report.
-        // Otherwise it is whatever stopped the sources from finding any.
+
+        if let playback = try await bestServedManifest(in: candidates) { return playback }
+        if let playback = try await bestServedCombinedStream(in: candidates) { return playback }
         throw Self.mostSignificant(failure: failures.isEmpty ? [.streamsUnavailable] : failures)
+    }
+
+    /// The best served HLS answer. YouTube's manifest is preferred; among manifests with a known
+    /// height, the highest resolution and frame rate win. Ties preserve source order (Rust first).
+    private func bestServedManifest(in candidates: [YouTubeTVPlayback]) async throws -> YouTubeTVPlayback? {
+        var best: (playback: YouTubeTVPlayback, height: Int, fps: Double)?
+        for candidate in candidates {
+            guard let manifest = candidate.hlsManifest else { continue }
+            guard try await isServed(candidate) else { continue }
+            let height = manifest.maxHeight ?? 0
+            let fps = manifest.maxFPS ?? 0
+            if let best {
+                if height > best.height || (height == best.height && fps > best.fps) {
+                    // Replace the current best below.
+                } else {
+                    continue
+                }
+            }
+            best = (candidate, height, fps)
+        }
+        return best?.playback
+    }
+
+    /// The best stream with picture and sound, for a video with no usable HLS answer.
+    private func bestServedCombinedStream(in candidates: [YouTubeTVPlayback]) async throws -> YouTubeTVPlayback? {
+        var best: (playback: YouTubeTVPlayback, height: Int, bitrate: Int)?
+        for candidate in candidates {
+            guard let format = candidate.formats.last(where: { $0.content == .progressive }),
+                  try await isServed(format.url, headers: candidate.requestHeaders) else { continue }
+            let height = format.height ?? 0
+            let bitrate = format.bitrate ?? 0
+            if let best, height < best.height || (height == best.height && bitrate <= best.bitrate) {
+                continue
+            }
+            best = (candidate, height, bitrate)
+        }
+        return best?.playback
     }
 
     private func askExtensions(videoID: String) async throws -> (found: [YouTubeTVPlayback], failures: [YouTubeTVError]) {
@@ -615,13 +646,14 @@ actor TVClientCore: YouTubeTVClient {
             script,
             videoID: videoID,
             maxHeight: Self.maxVideoHeight,
-            transport: transport,
+            transport: extensionTransport,
             timeout: Self.playbackExtensionTimeout
         )
-        let playback = try PlaybackExtensionOutput.playback(
+        let playback = try await PlaybackExtensionOutput.playback(
             from: output,
             resolvedBy: await extensionInfo(for: script),
-            now: clock.now()
+            now: clock.now(),
+            transport: extensionTransport
         )
         if let tracking = playback.watchTracking {
             remember(tracking, videoID: videoID)
@@ -676,7 +708,8 @@ actor TVClientCore: YouTubeTVClient {
         videoID: String,
         session: StoredSession,
         accountID: String?,
-        retriesWithFreshTimestamp: Bool = true
+        retriesWithFreshTimestamp: Bool = true,
+        retriesWithRenewedSession: Bool = true
     ) async throws -> YouTubeTVPlayback {
         let playerScript = try await downgradedPlayerScript()
         let timestamp = try await downgradedSignatureTimestamp()
@@ -689,7 +722,9 @@ actor TVClientCore: YouTubeTVClient {
             "video_id": videoID,
             "visitor_data": visitorData ?? "",
             "signature_timestamp": timestamp,
-            "html5_preference": "HTML5_PREF_HLS",
+            // YouTube rejects HTML5_PREF_HLS with HTTP 400. WANTS is what the TV player sends;
+            // its answer can still carry hlsManifestUrl.
+            "html5_preference": "HTML5_PREF_WANTS",
         ]
         if let rustAuthBaseURL {
             request["config"] = ["auth_base_url": rustAuthBaseURL]
@@ -702,6 +737,12 @@ actor TVClientCore: YouTubeTVClient {
             }
             let challenges = PlayerParser.nParameters(in: json)
             let solved = challenges.isEmpty ? [:] : try await solveNSig(challenges, playerScript)
+            let missing = challenges.filter { solved[$0]?.isEmpty != false }
+            guard missing.isEmpty else {
+                throw YouTubeTVError.playbackExtensionFailed(
+                    "The player script did not solve \(missing.count) stream challenge(s)."
+                )
+            }
             let playback = try PlayerParser.playback(
                 from: json,
                 now: clock.now(),
@@ -723,7 +764,19 @@ actor TVClientCore: YouTubeTVClient {
                 videoID: videoID,
                 session: session,
                 accountID: accountID,
-                retriesWithFreshTimestamp: false
+                retriesWithFreshTimestamp: false,
+                retriesWithRenewedSession: retriesWithRenewedSession
+            )
+        } catch YouTubeTVError.requestFailed(let statusCode, _) where statusCode == 401 && retriesWithRenewedSession {
+            guard let accountID, store.loadActiveAccountID() == accountID else {
+                throw YouTubeTVError.notSignedIn
+            }
+            return try await rustPlayback(
+                videoID: videoID,
+                session: renewSession(accountID: accountID),
+                accountID: accountID,
+                retriesWithFreshTimestamp: retriesWithFreshTimestamp,
+                retriesWithRenewedSession: false
             )
         }
     }
@@ -809,7 +862,7 @@ actor TVClientCore: YouTubeTVClient {
         let body = Self.playerBody(
             videoID: videoID,
             signatureTimestamp: timestamp,
-            html5Preference: "HTML5_PREF_HLS"
+            html5Preference: "HTML5_PREF_WANTS"
         )
         do {
             let json = try await authorizedCall(

@@ -162,13 +162,13 @@ final class PlaybackExtensionTests: XCTestCase {
 
     // MARK: - What an extension reports
 
-    private func playback(from output: [String: Any]) throws -> YouTubeTVPlayback {
-        try PlaybackExtensionOutput.playback(from: JSON(data: jsonData(output)), resolvedBy: resolver, now: Date(timeIntervalSince1970: 1_800_000_000))
+    private func playback(from output: [String: Any]) async throws -> YouTubeTVPlayback {
+        try await PlaybackExtensionOutput.playback(from: JSON(data: jsonData(output)), resolvedBy: resolver, now: Date(timeIntervalSince1970: 1_800_000_000))
     }
 
-    func testReadsTheStreamsAnExtensionFound() throws {
+    func testReadsTheStreamsAnExtensionFound() async throws {
         let manifest = "https://manifest.example.invalid/master.m3u8"
-        let playback = try playback(from: [
+        let playback = try await playback(from: [
             "videoId": "v1",
             "title": "A video",
             "durationSeconds": 321,
@@ -203,8 +203,8 @@ final class PlaybackExtensionTests: XCTestCase {
         XCTAssertEqual(playback.resolvedBy, resolver)
     }
 
-    func testProgressiveStreamIsRecognisedWithoutCodecs() throws {
-        let playback = try playback(from: [
+    func testProgressiveStreamIsRecognisedWithoutCodecs() async throws {
+        let playback = try await playback(from: [
             "primaryFormat": ["url": "https://stream.example.invalid/clip.m3u8"],
             "alternateFormats": [["url": "https://stream.example.invalid/one.m4a", "mimeType": "audio/mp4"]],
         ])
@@ -214,7 +214,7 @@ final class PlaybackExtensionTests: XCTestCase {
         XCTAssertEqual(playback.formats.map(\.content), [.audioOnly])
     }
 
-    func testReportsWhyAnExtensionFoundNoStreams() {
+    func testReportsWhyAnExtensionFoundNoStreams() async {
         let cases: [([String: Any], YouTubeTVError)] = [
             (["error": ["code": "age_restricted", "message": "aged"]], .playbackBlocked(.ageRestricted)),
             (["error": ["code": "geo_blocked", "message": "geo"]], .playbackBlocked(.regionBlocked)),
@@ -226,14 +226,14 @@ final class PlaybackExtensionTests: XCTestCase {
             (["primaryFormat": ["mimeType": "video/mp4"]], .streamsUnavailable),
         ]
         for (output, expected) in cases {
-            XCTAssertThrowsError(try playback(from: output)) { error in
+            await XCTAssertThrowsErrorAsync(try await playback(from: output)) { error in
                 XCTAssertEqual(error as? YouTubeTVError, expected, "\(output)")
             }
         }
     }
 
-    func testNothingToPlayIsReportedWhenTheScriptReportsNothing() {
-        XCTAssertThrowsError(try playback(from: [String: Any]())) { error in
+    func testNothingToPlayIsReportedWhenTheScriptReportsNothing() async {
+        await XCTAssertThrowsErrorAsync(try await playback(from: [String: Any]())) { error in
             XCTAssertEqual(error as? YouTubeTVError, .invalidResponse)
         }
     }
@@ -244,7 +244,7 @@ final class PlaybackExtensionTests: XCTestCase {
         let world = World()
         let refusing = extensionScript("refusing", body: #"return JSON.stringify({ error: { code: "format_unavailable", message: "nothing" } });"#)
         let working = extensionScript("working", body: """
-            return JSON.stringify({ primaryFormat: { url: "https://stream.example.invalid/live.m3u8", isHLS: true } });
+            return JSON.stringify({ primaryFormat: { url: "https://stream.example.invalid/live.m3u8", isHLS: true, height: 2160 } });
             """)
 
         let playback = try await world.clientWith(playbackExtensions: [refusing, working]).playback(videoID: "v1")
@@ -264,5 +264,21 @@ final class PlaybackExtensionTests: XCTestCase {
         await assertFails(with: .playbackExtensionFailed("resolver exploded")) {
             _ = try await world.clientWith(playbackExtensions: [extensionScript("throws", body: #"throw new Error("resolver exploded");"#)]).playback(videoID: "v1")
         }
+    }
+}
+
+
+private func XCTAssertThrowsErrorAsync<T>(
+    _ expression: @autoclosure () async throws -> T,
+    _ message: @autoclosure () -> String = "",
+    file: StaticString = #filePath,
+    line: UInt = #line,
+    _ errorHandler: (Error) -> Void = { _ in }
+) async {
+    do {
+        _ = try await expression()
+        XCTFail(message(), file: file, line: line)
+    } catch {
+        errorHandler(error)
     }
 }
