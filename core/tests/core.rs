@@ -56,7 +56,7 @@ fn builds_a_full_quality_hls_master() {
     assert!(playlist.master.contains("CODECS=\"av01.0.12M.08,mp4a.40.2\""));
     assert_eq!(playlist.media.len(), 2);
     let video = playlist.media.iter().find(|media| media.name == "video-401.m3u8").unwrap();
-    assert!(video.content.contains("#EXT-X-MAP:URI=\"https://stream.example.invalid/2160.mp4?n=challenge&sig=abc\",BYTERANGE=\"0-700\""));
+    assert!(video.content.contains("#EXT-X-MAP:URI=\"https://stream.example.invalid/2160.mp4?n=challenge&sig=abc\",BYTERANGE=\"701@0\""));
     assert!(video.content.contains("#EXT-X-BYTERANGE:49998799@1201"));
 }
 
@@ -69,4 +69,45 @@ fn replaces_the_n_value_of_every_address() {
         format.url = innertube::replace_n(&format.url, &solved);
     }
     assert!(playback.formats.iter().all(|format| format.url.contains("n=solved")));
+}
+
+#[test]
+fn builds_the_watch_report_address_the_tv_clients_send() {
+    let report = youtube_tv_core::innertube::WatchReport {
+        kind: youtube_tv_core::innertube::WatchKind::Watched,
+        video_id: "v1".into(),
+        playback_nonce: "nonce".into(),
+        event_id: "ei".into(),
+        visitor_monitoring: "vm".into(),
+        origin: "of".into(),
+        duration_seconds: 600.0,
+        is_final: false,
+        at_seconds: None,
+        from_seconds: Some(10.0),
+        to_seconds: Some(35.5),
+    };
+    let url = youtube_tv_core::innertube::watch_report_url("https://www.youtube.com/", &report);
+    assert_eq!(
+        url,
+        "https://www.youtube.com/api/stats/watchtime?ns=yt&ver=2&docid=v1&len=600.000&st=10.000&et=35.500&cmt=35.500&cpn=nonce&ei=ei&vm=vm&of=of"
+    );
+
+    let started = youtube_tv_core::innertube::WatchReport {
+        kind: youtube_tv_core::innertube::WatchKind::Started,
+        is_final: true,
+        at_seconds: Some(12.5),
+        ..report.clone()
+    };
+    let url = youtube_tv_core::innertube::watch_report_url("https://www.youtube.com", &started);
+    assert_eq!(url, "https://www.youtube.com/api/stats/playback?ns=yt&ver=2&final=1&docid=v1&cpn=nonce&ei=ei&vm=vm&of=of");
+}
+
+#[test]
+fn puts_the_call_beside_the_client_context() {
+    let body = serde_json::json!({"videoId": "v1"});
+    let merged = youtube_tv_core::innertube::request_body_for_test(&body, "visitor", "5.20260901", "agent");
+    assert_eq!(merged["context"]["client"]["clientName"], "TVHTML5");
+    assert_eq!(merged["context"]["client"]["clientVersion"], "5.20260901");
+    assert_eq!(merged["context"]["client"]["visitorData"], "visitor");
+    assert_eq!(merged["videoId"], "v1");
 }

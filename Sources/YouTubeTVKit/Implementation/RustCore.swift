@@ -20,7 +20,7 @@ enum RustCore {
         let json = JSON(data: data)
         guard json["ok"].bool == true else {
             throw YouTubeTVError.requestFailed(
-                statusCode: nil,
+                statusCode: json["error"]["status"].int,
                 message: json["error"]["message"].string ?? "The Rust core refused the request."
             )
         }

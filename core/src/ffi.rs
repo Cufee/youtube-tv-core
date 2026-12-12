@@ -9,6 +9,7 @@ use crate::Session;
 use crate::error::{Error, Result};
 use crate::hls;
 use crate::innertube;
+use crate::{CLIENT_VERSION, USER_AGENT};
 
 /// Calls one of the crate's functions. `request_json` is a JSON object with a `type`; the answer
 /// is a JSON object with `ok` and either `result` or `error`.
@@ -42,7 +43,13 @@ pub unsafe extern "C" fn yttv_string_free(string: *mut c_char) {
 fn response(result: Result<Value>) -> *mut c_char {
     let text = match result {
         Ok(result) => json!({"ok": true, "result": result}).to_string(),
-        Err(error) => json!({"ok": false, "error": {"message": error.to_string()}}).to_string(),
+        Err(error) => {
+            let status = match &error {
+                Error::Api { status, .. } => *status,
+                _ => None,
+            };
+            json!({"ok": false, "error": {"message": error.to_string(), "status": status}}).to_string()
+        }
     };
     CString::new(text).map(CString::into_raw).unwrap_or(ptr::null_mut())
 }
@@ -77,7 +84,19 @@ fn handle(request: &str) -> Result<Value> {
             let video_id = request["video_id"].as_str().ok_or_else(|| missing("video_id"))?;
             let visitor_data = request["visitor_data"].as_str().unwrap_or("");
             let timestamp = request["signature_timestamp"].as_i64().unwrap_or(0);
-            innertube::player(&config, &session, video_id, visitor_data, timestamp)
+            let preference = request["html5_preference"].as_str().unwrap_or("HTML5_PREF_WANTS");
+            innertube::player(&config, &session, video_id, visitor_data, timestamp, preference)
+        }
+        Some("browse") => catalog(&config, &request, innertube::browse),
+        Some("search") => catalog(&config, &request, innertube::search),
+        Some("next") => catalog(&config, &request, innertube::next),
+        Some("watch_report") => {
+            let session = session(&request)?;
+            let report: innertube::WatchReport =
+                serde_json::from_value(request["report"].clone())?;
+            let visitor_data = request["visitor_data"].as_str().unwrap_or("");
+            let status = innertube::watch_report(&config, &session, visitor_data, &report)?;
+            Ok(json!({"status": status}))
         }
         Some("parse_player") => {
             let playback = innertube::parse_player(&request["json"])?;
@@ -117,6 +136,28 @@ fn session(request: &Value) -> Result<Session> {
             .to_string(),
         page_id: request["session"]["page_id"].as_str().map(str::to_string),
     })
+}
+
+fn optional_session(request: &Value) -> Result<Option<Session>> {
+    if request["session"].is_null() || request["session"]["access_token"].as_str().is_none() {
+        return Ok(None);
+    }
+    session(request).map(Some)
+}
+
+/// One of the catalog calls, which take the same request shape: a body, the client version the
+/// host presents, and an optional session.
+fn catalog(
+    config: &Config,
+    request: &Value,
+    call: fn(&Config, Option<&Session>, &Value, &str, &str, &str) -> Result<Value>,
+) -> Result<Value> {
+    let session = optional_session(request)?;
+    let body = request["body"].clone();
+    let visitor_data = request["visitor_data"].as_str().unwrap_or("");
+    let client_version = request["client_version"].as_str().unwrap_or(CLIENT_VERSION);
+    let user_agent = request["user_agent"].as_str().unwrap_or(USER_AGENT);
+    call(config, session.as_ref(), &body, visitor_data, client_version, user_agent)
 }
 
 fn missing(field: &str) -> Error {

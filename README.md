@@ -9,8 +9,8 @@ The repository has three layers:
   generation. It has no platform dependencies and exposes a JSON-over-C ABI in
   `core/include/youtube_tv_core.h`.
 - `Sources/YouTubeTVKit/` — a Swift package for Apple platforms. It keeps sessions in the
-  Keychain, uses `URLSession`, runs the JavaScript solver in JavaScriptCore, and turns playback
-  into the app's models. The public interface is `Interface/YouTubeTVClient.swift`.
+  Keychain, uses `URLSession`, runs the JavaScript solver in JavaScriptCore, and returns the
+  library's playback values. The public interface is `Interface/YouTubeTVClient.swift`.
 - `solver-js/` — the canonical, remotely updatable JavaScript: the yt-dlp EJS `n`-solver
   (`yt.solver.core.js`, `meriyah`, `astring`, `polyfill.js`) and the playback extension.
 
@@ -43,20 +43,22 @@ char *answer = yttv_call("{\"type\":\"device_code\",\"device_id\":\"device-1\"}"
 ```
 
 Requests carry a `type`: `device_code`, `exchange`, `refresh`, `accounts_list`, `player`,
-`parse_player`, `n_parameters`, `replace_n` or `hls_master`. Every answer is
-`{"ok":true,"result":...}` or `{"ok":false,"error":{"message":"..."}}`.
+`browse`, `search`, `next`, `watch_report`, `parse_player`, `n_parameters`, `replace_n` or
+`hls_master`. Every answer is `{"ok":true,"result":...}` or
+`{"ok":false,"error":{"message":"...","status":...}}`.
 
 ## Solver updates
 
 `solver-js/manifest.json` names the bundle, its version, its host ABI and the SHA-256 of each
-file. A host downloads a signed manifest, verifies the signature and hashes before loading, and
-runs each version in a fresh JavaScript context. The JavaScript only receives the video ID and
-the player script; it never receives an access token or a session. Authentication headers are
-added by the native host per request.
+file. The Swift package ships the bundle as a resource; a host that updates it over the air
+verifies the signature and every hash before loading, keeps the last bundle that worked, and runs
+each version in a fresh JavaScript context. The JavaScript only receives the video ID and the
+player script; it never receives an access token or a session. The playback extension is
+credential-free: the host adds authentication to its own API and watch-report requests.
 
 ## Quality
 
-The player answer is read for every video and audio stream. The HLS master includes H.264, VP9
-and AV1 renditions, so a player that decodes VP9 or AV1 can select 1440p and 2160p; YouTube's own
-HLS answer is preferred when it carries the full range. The host filters codecs the device cannot
-decode.
+The player answer is read for every video and audio stream. `hls_master` names each separate
+video stream the answer gives, including VP9 and AV1; a host filters the renditions its player can
+decode. The Swift client prefers YouTube's own HLS answer, which carries the whole range of
+qualities, and does not hand AVPlayer a local playlist with per-request headers.

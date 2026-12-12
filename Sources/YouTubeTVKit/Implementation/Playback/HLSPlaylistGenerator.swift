@@ -85,6 +85,10 @@ enum HLSPlaylistGenerator {
               let contentLength = format.contentLength else {
             throw YouTubeTVError.streamsUnavailable
         }
+        let initParts = initRange.split(separator: "-")
+        let initStart = Int(initParts.first ?? "") ?? 0
+        let initEnd = Int(initParts.last ?? "") ?? 0
+        let initLength = max(0, initEnd - initStart + 1)
         let indexEnd = Int(indexRange.split(separator: "-").last ?? "") ?? 0
         let mediaStart = indexEnd + 1
         let mediaLength = max(0, contentLength - mediaStart)
@@ -96,7 +100,7 @@ enum HLSPlaylistGenerator {
         #EXT-X-TARGETDURATION:\(target)
         #EXT-X-MEDIA-SEQUENCE:0
         #EXT-X-PLAYLIST-TYPE:VOD
-        #EXT-X-MAP:URI="\(format.url.absoluteString)",BYTERANGE="\(initRange)"
+        #EXT-X-MAP:URI="\(format.url.absoluteString)",BYTERANGE="\(initLength)@\(initStart)"
         #EXTINF:\(seconds),
         #EXT-X-BYTERANGE:\(mediaLength)@\(mediaStart)
         \(format.url.absoluteString)

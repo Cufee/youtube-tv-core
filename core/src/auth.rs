@@ -19,6 +19,9 @@ pub struct Config {
     pub device_model: String,
     #[serde(default = "default_auth_base")]
     pub auth_base_url: String,
+    /// The site that serves watch reports and the public TV page.
+    #[serde(default = "default_site_base")]
+    pub site_base_url: String,
 }
 
 impl Default for Config {
@@ -29,6 +32,7 @@ impl Default for Config {
             scope: default_scope(),
             device_model: default_device_model(),
             auth_base_url: default_auth_base(),
+            site_base_url: default_site_base(),
         }
     }
 }
@@ -38,6 +42,7 @@ fn default_client_secret() -> String { OAUTH_CLIENT_SECRET.to_string() }
 fn default_scope() -> String { OAUTH_SCOPE.to_string() }
 fn default_device_model() -> String { DEVICE_MODEL.to_string() }
 fn default_auth_base() -> String { "https://www.youtube.com".to_string() }
+fn default_site_base() -> String { "https://www.youtube.com".to_string() }
 
 /// A sign-in code the user enters on another device.
 #[derive(Debug, Clone, Serialize, Deserialize)]

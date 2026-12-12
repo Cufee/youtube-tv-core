@@ -297,10 +297,12 @@ final class PlaybackTests: XCTestCase {
     /// Watch pages describe generated chapters only in the list beside the video, with each time
     /// wrapped in accessibility data, and repeat the list in more than one place.
     func testShippedExtensionReadsGeneratedChaptersAndTheStoryboard() async throws {
-        let item: (String, String, String) -> String = { title, time, spoken in
-            #"{"macroMarkersListItemRenderer":{"title":{"simpleText":"\#(title)"},"timeDescription":{"accessibility":{"accessibilityData":{"label":"\#(spoken)"}},"simpleText":"\#(time)"},"thumbnail":{"thumbnails":[]}}}"#
+        let item: (String, String, String, String) -> String = { title, time, spoken, thumbnails in
+            #"{"macroMarkersListItemRenderer":{"title":{"simpleText":"\#(title)"},"timeDescription":{"accessibility":{"accessibilityData":{"label":"\#(spoken)"}},"simpleText":"\#(time)"},"thumbnail":{"thumbnails":[\#(thumbnails)]}}}"#
         }
-        let items = [item("Why \\\"chapters\\\"", "0:05", "5 seconds"), item("Setup & tools", "1:37", "1 minute, 37 seconds"), item("Wrap-up", "2:10", "2 minutes, 10 seconds")]
+        // YouTube lists each chapter's frame small first; the larger one is the sharper.
+        let frames = #"{"url":"https://i.ytimg.com/vi/aaaaaaaaaa1/hqdefault_97000.jpg?sqp=small","width":168,"height":94},{"url":"https://i.ytimg.com/vi/aaaaaaaaaa1/hqdefault_97000.jpg?sqp=large","width":336,"height":188}"#
+        let items = [item("Why \\\"chapters\\\"", "0:05", "5 seconds", ""), item("Setup & tools", "1:37", "1 minute, 37 seconds", frames), item("Wrap-up", "2:10", "2 minutes, 10 seconds", "")]
             .joined(separator: ",")
         let panel = #"{"engagementPanelSectionListRenderer":{"panelIdentifier":"engagement-panel-macro-markers-auto-chapters","content":{"macroMarkersListRenderer":{"contents":[\#(items)]}}}}"#
         let watchPage = """
@@ -318,7 +320,8 @@ final class PlaybackTests: XCTestCase {
 
         XCTAssertEqual(playback.chapters, [
             YouTubeTVChapter(title: "Why \"chapters\"", startSeconds: 5, endSeconds: 97),
-            YouTubeTVChapter(title: "Setup & tools", startSeconds: 97, endSeconds: 130),
+            YouTubeTVChapter(title: "Setup & tools", startSeconds: 97, endSeconds: 130,
+                             thumbnailURL: URL(string: "https://i.ytimg.com/vi/aaaaaaaaaa1/hqdefault_97000.jpg?sqp=large")),
             YouTubeTVChapter(title: "Wrap-up", startSeconds: 130, endSeconds: 200),
         ])
         XCTAssertEqual(playback.storyboardSpec, spec)
@@ -563,21 +566,23 @@ final class PlaybackTests: XCTestCase {
 
         let playlist = try HLSPlaylistGenerator.master(for: playback)
 
-        XCTAssertEqual(playlist.maxHeight, 2160)
+        // VP9 comes as WebM, which HLS byte ranges cannot describe, so 4K is left to YouTube's
+        // own manifest; the H.264 stream is the one this generator names.
+        XCTAssertEqual(playlist.maxHeight, 1080)
         let master = try String(contentsOf: playlist.url, encoding: .utf8)
         XCTAssertTrue(master.contains("#EXT-X-MEDIA:TYPE=AUDIO"))
         XCTAssertTrue(master.contains(
             "#EXT-X-STREAM-INF:BANDWIDTH=5128000,RESOLUTION=1920x1080,CODECS=\"avc1.640028,mp4a.40.2\",AUDIO=\"audio\""
         ))
         let directory = playlist.url.deletingLastPathComponent()
-        XCTAssertTrue(master.contains("RESOLUTION=3840x2160"))
+        XCTAssertFalse(master.contains("RESOLUTION=3840x2160"))
         let videoPlaylist = try String(contentsOf: directory.appendingPathComponent("video-137.m3u8"), encoding: .utf8)
         XCTAssertTrue(videoPlaylist.contains(
-            "#EXT-X-MAP:URI=\"https://stream.example.invalid/video.mp4?n=solved\",BYTERANGE=\"0-700\""
+            "#EXT-X-MAP:URI=\"https://stream.example.invalid/video.mp4?n=solved\",BYTERANGE=\"701@0\""
         ))
         XCTAssertTrue(videoPlaylist.contains("#EXT-X-BYTERANGE:49998799@1201"))
         let audioPlaylist = try String(contentsOf: directory.appendingPathComponent("audio.m3u8"), encoding: .utf8)
-        XCTAssertTrue(audioPlaylist.contains("#EXT-X-MAP:URI=\"https://stream.example.invalid/audio.mp4?n=solved\",BYTERANGE=\"0-600\""))
+        XCTAssertTrue(audioPlaylist.contains("#EXT-X-MAP:URI=\"https://stream.example.invalid/audio.mp4?n=solved\",BYTERANGE=\"601@0\""))
     }
 
     func testStreamYouTubeRefusesIsNotReturned() async throws {

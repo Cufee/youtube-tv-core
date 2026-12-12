@@ -324,7 +324,7 @@ enum PlaybackExtensionOutput {
                 guard let title = chapter["title"].string,
                       let start = chapter["startSeconds"].double,
                       let end = chapter["endSeconds"].double else { return nil }
-                return YouTubeTVChapter(title: title, startSeconds: start, endSeconds: end)
+                return YouTubeTVChapter(title: title, startSeconds: start, endSeconds: end, thumbnailURL: chapter["thumbnailURL"].url)
             },
             storyboardSpec: output["storyboardSpec"].string,
             requestHeaders: requestHeaders,

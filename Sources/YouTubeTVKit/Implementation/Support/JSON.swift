@@ -16,6 +16,9 @@ struct JSON {
         raw == nil || raw is NSNull
     }
 
+    /// The value as `JSONSerialization` produced it, for a host that forwards it unchanged.
+    var rawValue: Any? { raw }
+
     subscript(key: String) -> JSON {
         JSON((raw as? [String: Any])?[key])
     }

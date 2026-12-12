@@ -96,6 +96,19 @@
     return null;
   }
 
+  // YouTube's own frame for a chapter, at the largest size it lists (336×188 in Dec 2026): sharper
+  // than the 320×180 storyboard cell, which shares a 35 KB sheet with eight others.
+  function largestThumbnail(thumbnail) {
+    var list = (thumbnail && thumbnail.thumbnails) || [];
+    var best = null;
+    for (var i = 0; i < list.length; i++) {
+      var t = list[i];
+      if (t && typeof t.url === "string" && (!best || (t.width || 0) > (best.width || 0))) best = t;
+    }
+    if (!best) return null;
+    return best.url.indexOf("//") === 0 ? "https:" + best.url : best.url;
+  }
+
   function extractChaptersFromHTML(html) {
     var found = [];
     var data = extractInitialData(html);
@@ -110,7 +123,7 @@
           for (var j = 0; j < list.length; j++) {
             var ch = list[j] && list[j].chapterRenderer;
             if (!ch || typeof ch.timeRangeStartMillis !== "number") continue;
-            found.push({ title: textOf(ch.title), startSeconds: ch.timeRangeStartMillis / 1000 });
+            found.push({ title: textOf(ch.title), startSeconds: ch.timeRangeStartMillis / 1000, thumbnailURL: largestThumbnail(ch.thumbnail) });
           }
         }
       });
@@ -120,7 +133,7 @@
           if (!/chapters$/.test(String(panel.panelIdentifier || panel.targetId || ""))) return;
           collectRenderers(panel, "macroMarkersListItemRenderer", function (item) {
             var secs = parseTimestamp(textOf(item.timeDescription));
-            if (secs !== null) found.push({ title: textOf(item.title), startSeconds: secs });
+            if (secs !== null) found.push({ title: textOf(item.title), startSeconds: secs, thumbnailURL: largestThumbnail(item.thumbnail) });
           });
         });
       }
@@ -141,7 +154,7 @@
       var c = found[k];
       if (!c.title || byStart[c.startSeconds]) continue;
       byStart[c.startSeconds] = true;
-      chapters.push({ title: c.title, startSeconds: c.startSeconds, endSeconds: c.startSeconds });
+      chapters.push({ title: c.title, startSeconds: c.startSeconds, endSeconds: c.startSeconds, thumbnailURL: c.thumbnailURL || null });
     }
     chapters.sort(function (a, b) {
       return a.startSeconds - b.startSeconds;

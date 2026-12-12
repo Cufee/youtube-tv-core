@@ -628,11 +628,14 @@ public struct YouTubeTVChapter: Identifiable, Hashable, Sendable {
     public let title: String
     public let startSeconds: Double
     public let endSeconds: Double
+    /// YouTube's own frame for the chapter, where the watch page lists one.
+    public let thumbnailURL: URL?
 
-    public init(title: String, startSeconds: Double, endSeconds: Double) {
+    public init(title: String, startSeconds: Double, endSeconds: Double, thumbnailURL: URL? = nil) {
         self.title = title
         self.startSeconds = startSeconds
         self.endSeconds = endSeconds
+        self.thumbnailURL = thumbnailURL
     }
 }
 

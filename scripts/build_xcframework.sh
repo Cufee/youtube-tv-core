@@ -8,6 +8,9 @@ ART="$ROOT/Artifacts"
 mkdir -p "$ART"
 cd "$CORE"
 CARGO="${CARGO:-$HOME/.cargo/bin/cargo}"
+# Deployment targets match Package.swift; the default is the current SDK's version.
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}"
+export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-16.0}"
 "$CARGO" build --release
 "$CARGO" build --release --target aarch64-apple-ios
 "$CARGO" build --release --target aarch64-apple-ios-sim

@@ -17,11 +17,24 @@ Request types:
 - `exchange`: `{type, config?, device_code}`
 - `refresh`: `{type, config?, refresh_token}`
 - `accounts_list`: `{type, config?, session}`
-- `player`: `{type, config?, session, video_id, visitor_data?, signature_timestamp?}`
+- `player`: `{type, config?, session, video_id, visitor_data?, signature_timestamp?, html5_preference?}`
+- `browse`: `{type, config?, session?, body, visitor_data?, client_version?, user_agent?}`
+- `search`: `{type, config?, session?, body, visitor_data?, client_version?, user_agent?}`
+- `next`: `{type, config?, session?, body, visitor_data?, client_version?, user_agent?}`
+- `watch_report`: `{type, config?, session, report, visitor_data?}`
 - `parse_player`: `{type, json}`
 - `n_parameters`: `{type, playback}`
 - `replace_n`: `{type, playback, solved}`
 - `hls_master`: `{type, playback}`
 
-`session` is `{access_token, page_id?}`. `config` defaults to the TV app's OAuth client and
-`https://www.youtube.com`.
+`session` is `{access_token, page_id?}`; `browse`, `search` and `next` also work without one.
+`config` defaults to the TV app's OAuth client, `https://www.youtube.com` and the TV client's
+version and user agent. `html5_preference` defaults to `HTML5_PREF_WANTS`; `HTML5_PREF_HLS` asks
+for YouTube's own manifest.
+
+`watch_report` carries `{kind: "started" | "watched", video_id, playback_nonce, event_id,
+visitor_monitoring, origin, duration_seconds, is_final, at_seconds?, from_seconds?, to_seconds?}`;
+the core builds the query YouTube's stats server reads and sends it with the session's sign-in.
+
+Every answer is `{"ok":true,"result":...}` or `{"ok":false,"error":{"message":"...","status":...}}`,
+where `status` is YouTube's HTTP status when it refused the request.

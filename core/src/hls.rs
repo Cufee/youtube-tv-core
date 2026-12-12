@@ -83,6 +83,10 @@ fn media_playlist(format: &StreamFormat, duration: f64) -> Result<String> {
     let content_length = format
         .content_length
         .ok_or_else(|| Error::InvalidInput("The stream has no length.".into()))?;
+    let mut init_parts = init_range.split('-');
+    let init_start = init_parts.next().and_then(|value| value.parse::<i64>().ok()).unwrap_or(0);
+    let init_end = init_parts.next().and_then(|value| value.parse::<i64>().ok()).unwrap_or(0);
+    let init_length = (init_end - init_start + 1).max(0);
     let index_end = index_range
         .rsplit('-')
         .next()
@@ -97,7 +101,7 @@ fn media_playlist(format: &StreamFormat, duration: f64) -> Result<String> {
          #EXT-X-TARGETDURATION:{target}\n\
          #EXT-X-MEDIA-SEQUENCE:0\n\
          #EXT-X-PLAYLIST-TYPE:VOD\n\
-         #EXT-X-MAP:URI=\"{url}\",BYTERANGE=\"{init_range}\"\n\
+         #EXT-X-MAP:URI=\"{url}\",BYTERANGE=\"{init_length}@{init_start}\"\n\
          #EXTINF:{duration:.3},\n\
          #EXT-X-BYTERANGE:{media_length}@{media_start}\n\
          {url}\n\
