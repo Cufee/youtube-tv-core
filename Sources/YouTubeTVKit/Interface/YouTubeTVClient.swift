@@ -869,3 +869,15 @@ extension YouTubeTVItem {
         return nil
     }
 }
+
+#if canImport(AVFoundation)
+import AVFoundation
+
+extension YouTubeTV {
+    /// An asset for a playback returned by `client.playback(videoID:)`, with any custom HLS
+    /// transport attached. Falls back to the ordinary URL asset for YouTube-hosted streams.
+    public static func asset(for playback: YouTubeTVPlayback) -> AVURLAsset {
+        TVClientCore.asset(for: playback)
+    }
+}
+#endif

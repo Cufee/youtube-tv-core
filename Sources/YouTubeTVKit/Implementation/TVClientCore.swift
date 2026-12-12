@@ -1,4 +1,5 @@
 import Foundation
+import AVFoundation
 
 /// Endpoints a client needs besides the ones in `YouTubeTVConfiguration`.
 struct ClientEnvironment: Sendable {
@@ -73,6 +74,7 @@ actor TVClientCore: YouTubeTVClient {
     private var playbackTracking: [String: (tracking: YouTubeTVWatchTracking, turn: Int, at: Date)] = [:]
     /// Retains the loopback origin of the selected account HLS for as long as the client lives.
     private var servedHLS: [String: ServedHLS] = [:]
+    private var hlsLoaders: [String: ServedHLSResourceLoader] = [:]
 
     private static let signatureTimestampLifetime: TimeInterval = 6 * 60 * 60
     private static let playbackExtensionTimeout: TimeInterval = 45
@@ -96,6 +98,19 @@ actor TVClientCore: YouTubeTVClient {
         statusCode: nil,
         message: "The sign-in session could not be stored."
     )
+
+    nonisolated(unsafe) private static var assets: [String: AVURLAsset] = [:]
+    private static let assetsLock = NSLock()
+
+    static func asset(for playback: YouTubeTVPlayback) -> AVURLAsset {
+        if let manifest = playback.hlsManifest, manifest.url.scheme == "yttv-hls" {
+            if let asset = assetsLock.withLock({ assets[playback.videoID] }) { return asset }
+        }
+        let url = playback.hlsManifest?.url ?? playback.formats.last(where: { $0.content == .progressive })!.url
+        return AVURLAsset(url: url, options: playback.requestHeaders.isEmpty ? nil : [
+            "AVURLAssetHTTPHeaderFieldsKey": playback.requestHeaders,
+        ])
+    }
 
     static func live(_ configuration: YouTubeTVConfiguration) -> TVClientCore {
         TVClientCore(
@@ -545,6 +560,10 @@ actor TVClientCore: YouTubeTVClient {
         var best: (playback: YouTubeTVPlayback, height: Int, fps: Double)?
         for candidate in candidates {
             guard let manifest = candidate.hlsManifest else { continue }
+            if candidate.hlsManifest?.url.scheme == "yttv-hls" {
+                best = best ?? (candidate, candidate.hlsManifest?.maxHeight ?? 0, candidate.hlsManifest?.maxFPS ?? 0)
+                continue
+            }
             guard try await isServed(candidate) else {
                 diagnostic?("playback probe rejected: source=\(sourceName(candidate)) kind=hls")
                 continue
@@ -815,9 +834,15 @@ actor TVClientCore: YouTubeTVClient {
             // Serve the separate streams over loopback HTTP, not a file URL with HTTP headers.
             if servesHLS, playback.hlsManifest == nil {
                 do {
-                    let served = try ServedHLS(playback: playback, transport: transport, diagnostic: diagnostic)
-                    servedHLS[videoID] = served
-                    return playback.replacingHLSManifest(served.manifest)
+                    let loader = try ServedHLSResourceLoader(playback: playback, transport: transport)
+                    hlsLoaders[videoID] = loader
+                    let asset = loader.makeAsset()
+                    Self.assetsLock.withLock { Self.assets[videoID] = asset }
+                    return playback.replacingHLSManifest(YouTubeTVHLSManifest(
+                        url: URL(string: "yttv-hls://master.m3u8")!,
+                        maxHeight: playback.formats.compactMap(\.height).max(),
+                        maxFPS: playback.formats.compactMap(\.fps).max()
+                    ))
                 } catch {
                     noteFailure("loopback HLS", error)
                     return playback
@@ -900,9 +925,15 @@ actor TVClientCore: YouTubeTVClient {
             )
             if servesHLS, playback.hlsManifest == nil {
                 do {
-                    let served = try ServedHLS(playback: playback, transport: transport, diagnostic: diagnostic)
-                    servedHLS[videoID] = served
-                    return playback.replacingHLSManifest(served.manifest)
+                    let loader = try ServedHLSResourceLoader(playback: playback, transport: transport)
+                    hlsLoaders[videoID] = loader
+                    let asset = loader.makeAsset()
+                    Self.assetsLock.withLock { Self.assets[videoID] = asset }
+                    return playback.replacingHLSManifest(YouTubeTVHLSManifest(
+                        url: URL(string: "yttv-hls://master.m3u8")!,
+                        maxHeight: playback.formats.compactMap(\.height).max(),
+                        maxFPS: playback.formats.compactMap(\.fps).max()
+                    ))
                 } catch {
                     noteFailure("loopback HLS", error)
                     return playback

@@ -10,7 +10,6 @@ final class ServedHLS {
         let playlist = try HLSPlaylistGenerator.master(for: playback)
         diagnostic?("loopback HLS created: \(playlist.media.count) playlists height=\(playlist.maxHeight)")
         let stateDiagnostic = diagnostic
-        LoopbackHTTPServer.diagnostic = diagnostic
         let video = playback.formats.filter { $0.content == .videoOnly }
         let audio = playback.formats.filter { $0.content == .audioOnly }
         // The generator chooses the highest-bitrate MP4 audio; use that same stream in the proxy.
