@@ -22,8 +22,16 @@ struct ClientEnvironment: Sendable {
     var usesRustCore = true
     /// Overrides the Rust core's YouTube base URL, for hosts testing the C ABI directly.
     var rustAuthBaseURL: String?
+    /// Receives sanitized playback-source decisions. No tokens or signed URLs are included.
+    var diagnostic: (@Sendable (String) -> Void)?
 
     static let live = ClientEnvironment()
+
+    func diagnostic(_ diagnostic: (@Sendable (String) -> Void)?) -> ClientEnvironment {
+        var environment = self
+        environment.diagnostic = diagnostic
+        return environment
+    }
 }
 
 /// The implementation of `YouTubeTVClient`.
@@ -55,6 +63,7 @@ actor TVClientCore: YouTubeTVClient {
     private let usesRustPlayer: Bool
     private let usesRustCore: Bool
     private let rustAuthBaseURL: String?
+    private let diagnostic: (@Sendable (String) -> Void)?
     private var cachedPlaybackExtensions: [PlaybackExtensionScript]?
     private var playbackExtensionInfo: [String: YouTubeTVPlaybackExtension] = [:]
     /// The tracking values of the last playback answer for each video, by account turn.
@@ -87,7 +96,7 @@ actor TVClientCore: YouTubeTVClient {
         TVClientCore(
             configuration: configuration,
             store: KeychainSessionStore(service: configuration.keychainServiceName),
-            environment: .live
+            environment: .live.diagnostic(configuration.diagnostic)
         )
     }
 
@@ -115,6 +124,7 @@ actor TVClientCore: YouTubeTVClient {
         self.usesRustPlayer = environment.usesRustPlayer
         self.usesRustCore = environment.usesRustCore
         self.rustAuthBaseURL = environment.rustAuthBaseURL
+        self.diagnostic = environment.diagnostic
     }
 
     // MARK: - Accounts
@@ -484,15 +494,19 @@ actor TVClientCore: YouTubeTVClient {
         var candidates: [YouTubeTVPlayback] = []
 
         if usesRustPlayer, let session = try? await signedInSession() {
-            if let playback = try await attempted({
-                try await rustPlayback(videoID: videoID, session: session, accountID: accountID)
-            }, recording: &failures) {
+            do {
+                let playback = try await rustPlayback(videoID: videoID, session: session, accountID: accountID)
+                note("rust", playback)
                 candidates.append(playback)
+            } catch {
+                noteFailure("rust", error)
+                failures.append(Self.playbackFailure(error))
             }
         }
         let extensionAnswers = try await askExtensions(videoID: videoID)
         failures.append(contentsOf: extensionAnswers.failures)
         candidates.append(contentsOf: extensionAnswers.found)
+        for playback in extensionAnswers.found { note("extension", playback) }
 
         if let session = try? await signedInSession() {
             if let playback = try await attempted({
@@ -503,6 +517,7 @@ actor TVClientCore: YouTubeTVClient {
                     retriesWithFreshTimestamp: true
                 )
             }, recording: &failures) {
+                note("swift", playback)
                 if let tracking = playback.watchTracking {
                     remember(tracking, videoID: videoID)
                 }
@@ -521,7 +536,10 @@ actor TVClientCore: YouTubeTVClient {
         var best: (playback: YouTubeTVPlayback, height: Int, fps: Double)?
         for candidate in candidates {
             guard let manifest = candidate.hlsManifest else { continue }
-            guard try await isServed(candidate) else { continue }
+            guard try await isServed(candidate) else {
+                diagnostic?("playback probe rejected: source=\(sourceName(candidate)) kind=hls")
+                continue
+            }
             let height = manifest.maxHeight ?? 0
             let fps = manifest.maxFPS ?? 0
             if let best {
@@ -550,6 +568,37 @@ actor TVClientCore: YouTubeTVClient {
             best = (candidate, height, bitrate)
         }
         return best?.playback
+    }
+
+    private func sourceName(_ playback: YouTubeTVPlayback) -> String {
+        playback.resolvedBy?.id ?? (playback.authorizedAccountID == nil ? "public" : "account")
+    }
+
+    private func note(_ source: String, _ playback: YouTubeTVPlayback) {
+        let height = playback.hlsManifest?.maxHeight ?? playback.formats.last?.height ?? 0
+        diagnostic?("playback source: \(source) hls=\(playback.hlsManifest != nil) height=\(height) formats=\(playback.formats.count)")
+    }
+
+    private func noteFailure(_ source: String, _ error: Error) {
+        let description: String
+        if case YouTubeTVError.requestFailed(let status, let message) = error {
+            description = "HTTP \(status.map(String.init) ?? "none") \(Self.sanitized(message))"
+        } else if case YouTubeTVError.playbackExtensionFailed(let message) = error {
+            description = Self.sanitized(message)
+        } else {
+            description = String(describing: error)
+        }
+        diagnostic?("playback source failed: \(source) \(description)")
+    }
+
+    private static func playbackFailure(_ error: Error) -> YouTubeTVError {
+        error as? YouTubeTVError ?? .invalidResponse
+    }
+
+    private static func sanitized(_ message: String) -> String {
+        // Errors can quote a signed URL. Keep the server's explanation, not its credentials.
+        message.replacingOccurrences(of: #"https?://\S+"#, with: "[URL]", options: .regularExpression)
+            .prefix(500).description
     }
 
     private func askExtensions(videoID: String) async throws -> (found: [YouTubeTVPlayback], failures: [YouTubeTVError]) {

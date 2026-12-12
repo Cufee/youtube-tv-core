@@ -23,6 +23,9 @@ public struct YouTubeTVConfiguration: Sendable {
     public var authBaseURL: URL
     /// Base URL of YouTube's internal API.
     public var apiBaseURL: URL
+    /// Receives sanitized playback-source decisions, for host diagnostics. Contains no tokens
+    /// or signed stream URLs.
+    public var diagnostic: (@Sendable (String) -> Void)?
 
     public static var standard: YouTubeTVConfiguration {
         YouTubeTVConfiguration()
@@ -32,12 +35,14 @@ public struct YouTubeTVConfiguration: Sendable {
         urlSession: URLSession = .shared,
         keychainServiceName: String = "YouTubeTVKit.sessions",
         authBaseURL: URL = URL(string: "https://www.youtube.com")!,
-        apiBaseURL: URL = URL(string: "https://www.youtube.com/youtubei/v1")!
+        apiBaseURL: URL = URL(string: "https://www.youtube.com/youtubei/v1")!,
+        diagnostic: (@Sendable (String) -> Void)? = nil
     ) {
         self.urlSession = urlSession
         self.keychainServiceName = keychainServiceName
         self.authBaseURL = authBaseURL
         self.apiBaseURL = apiBaseURL
+        self.diagnostic = diagnostic
     }
 }
 
