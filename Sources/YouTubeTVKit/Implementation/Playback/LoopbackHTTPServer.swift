@@ -66,6 +66,8 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
     }
 
     private let handler: @Sendable (String, [String: String]) -> LoopbackHTTPResponse
+    /// Set before initialization to observe listener readiness without request contents.
+    static var diagnostic: (@Sendable (String) -> Void)?
     private let listener: NWListener
     private let queue = DispatchQueue(label: "LoopbackHTTPServer", qos: .userInitiated)
     private let lock = NSLock()
@@ -133,6 +135,7 @@ public final class LoopbackHTTPServer: @unchecked Sendable {
     // MARK: - Listener
 
     private func handleListenerState(_ state: NWListener.State, startup: Startup) {
+        Self.diagnostic?("loopback listener state: \(state)")
         switch state {
         case .ready:
             guard let port = listener.port?.rawValue,

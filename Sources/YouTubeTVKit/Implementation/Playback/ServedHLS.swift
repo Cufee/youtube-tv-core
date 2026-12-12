@@ -9,6 +9,8 @@ final class ServedHLS {
     init(playback: YouTubeTVPlayback, transport: any HTTPTransport, diagnostic: (@Sendable (String) -> Void)? = nil) throws {
         let playlist = try HLSPlaylistGenerator.master(for: playback)
         diagnostic?("loopback HLS created: \(playlist.media.count) playlists height=\(playlist.maxHeight)")
+        let stateDiagnostic = diagnostic
+        LoopbackHTTPServer.diagnostic = diagnostic
         let video = playback.formats.filter { $0.content == .videoOnly }
         let audio = playback.formats.filter { $0.content == .audioOnly }
         // The generator chooses the highest-bitrate MP4 audio; use that same stream in the proxy.
@@ -16,6 +18,7 @@ final class ServedHLS {
         let master = playlist.media["master.m3u8"] ?? ""
         let requestHeaders = playback.requestHeaders
         server = try LoopbackHTTPServer { path, headers in
+            stateDiagnostic?("loopback request: \(path)")
             if path == "/master.m3u8" {
                 return LoopbackHTTPResponse(
                     status: 200,
