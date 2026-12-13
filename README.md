@@ -2,30 +2,17 @@
 
 A portable YouTube TV authentication and playback core.
 
-The repository has three layers:
+The repository is the portable protocol layer only:
 
-- `core/` — a Rust crate with the TV device OAuth flow, token refresh, the InnerTube
-  `accounts_list` and `player` calls, player parsing, `n`-parameter handling and HLS master
-  generation. It has no platform dependencies and exposes a JSON-over-C ABI in
-  `core/include/youtube_tv_core.h`.
-- `Sources/YouTubeTVKit/` — a Swift package for Apple platforms. It keeps sessions in the
-  Keychain, uses `URLSession`, runs the JavaScript solver in JavaScriptCore, and returns the
-  library's playback values. The public interface is `Interface/YouTubeTVClient.swift`.
+- `core/` — a Rust crate with the TV device OAuth flow, token refresh, InnerTube calls, player
+  parsing, `n`-parameter handling, and HLS master generation. It has no Apple dependencies and
+  exposes a JSON-over-C ABI in `core/include/youtube_tv_core.h`.
 - `solver-js/` — the canonical, remotely updatable JavaScript: the yt-dlp EJS `n`-solver
   (`yt.solver.core.js`, `meriyah`, `astring`, `polyfill.js`) and the playback extension.
 
-## Swift
-
-Add this repository as a Swift package dependency and import `YouTubeTVKit`:
-
-```swift
-import YouTubeTVKit
-
-let client = YouTubeTV.client()
-let playback = try await client.playback(videoID: videoID)
-```
-
-The package supports tvOS 16+, iOS 16+ and macOS 13+.
+Apple authentication storage, URLSession transport, JavaScriptCore, AVFoundation and generated
+HLS presentation live in the separate `Cufee/youtube-tv-apple` package. Consumer UI and app policy
+do not belong in either repository.
 
 ## Go and other C callers
 
@@ -60,5 +47,5 @@ credential-free: the host adds authentication to its own API and watch-report re
 
 The player answer is read for every video and audio stream. `hls_master` names each separate
 video stream the answer gives, including VP9 and AV1; a host filters the renditions its player can
-decode. The Swift client prefers YouTube's own HLS answer, which carries the whole range of
+decode. The Apple adapter prefers YouTube's own HLS answer, which carries the whole range of
 qualities, and does not hand AVPlayer a local playlist with per-request headers.
