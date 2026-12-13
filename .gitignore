@@ -4,3 +4,5 @@ target/
 DerivedData/
 *.xcuserstate
 .DS_Store
+
+Artifacts/
