@@ -1,0 +1,147 @@
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use crate::error::{Error, Result};
+use crate::{DEVICE_MODEL, OAUTH_CLIENT_ID, OAUTH_CLIENT_SECRET, OAUTH_SCOPE};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+/// The OAuth client and device to sign in as. The defaults are the TV app's.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Config {
+    #[serde(default = "default_client_id")]
+    pub client_id: String,
+    #[serde(default = "default_client_secret")]
+    pub client_secret: String,
+    #[serde(default = "default_scope")]
+    pub scope: String,
+    #[serde(default = "default_device_model")]
+    pub device_model: String,
+    #[serde(default = "default_auth_base")]
+    pub auth_base_url: String,
+    /// The site that serves watch reports and the public TV page.
+    #[serde(default = "default_site_base")]
+    pub site_base_url: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            client_id: default_client_id(),
+            client_secret: default_client_secret(),
+            scope: default_scope(),
+            device_model: default_device_model(),
+            auth_base_url: default_auth_base(),
+            site_base_url: default_site_base(),
+        }
+    }
+}
+
+fn default_client_id() -> String { OAUTH_CLIENT_ID.to_string() }
+fn default_client_secret() -> String { OAUTH_CLIENT_SECRET.to_string() }
+fn default_scope() -> String { OAUTH_SCOPE.to_string() }
+fn default_device_model() -> String { DEVICE_MODEL.to_string() }
+fn default_auth_base() -> String { "https://www.youtube.com".to_string() }
+fn default_site_base() -> String { "https://www.youtube.com".to_string() }
+
+/// A sign-in code the user enters on another device.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceCode {
+    pub device_code: String,
+    pub user_code: String,
+    pub verification_url: String,
+    pub expires_in: u64,
+    pub interval: u64,
+}
+
+/// A session YouTube issued.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TokenGrant {
+    pub access_token: String,
+    pub refresh_token: Option<String>,
+    pub expires_in: u64,
+}
+
+/// Starts the device sign-in flow.
+pub fn device_code(config: &Config, device_id: &str) -> Result<DeviceCode> {
+    let body = json!({
+        "client_id": config.client_id,
+        "scope": config.scope,
+        "device_id": device_id,
+        "device_model": config.device_model,
+    });
+    let value = post_json(&format!("{}/o/oauth2/device/code", config.auth_base_url), &body)?;
+    let device_code = value["device_code"].as_str().ok_or_else(|| missing("device_code"))?;
+    let user_code = value["user_code"].as_str().ok_or_else(|| missing("user_code"))?;
+    Ok(DeviceCode {
+        device_code: device_code.to_string(),
+        user_code: user_code.to_string(),
+        verification_url: value["verification_url"]
+            .as_str()
+            .or_else(|| value["verification_uri"].as_str())
+            .or_else(|| value["verification_url_complete"].as_str())
+            .unwrap_or("https://www.google.com/device")
+            .to_string(),
+        expires_in: value["expires_in"].as_u64().unwrap_or(1800),
+        interval: value["interval"].as_u64().unwrap_or(5).max(1),
+    })
+}
+
+/// Waits for the user to approve a sign-in. Hosts repeat this until it returns or the code expires.
+pub fn exchange(config: &Config, device_code: &str) -> Result<TokenGrant> {
+    let body = json!({
+        "client_id": config.client_id,
+        "client_secret": config.client_secret,
+        "code": device_code,
+        "grant_type": "http://oauth.net/grant_type/device/1.0",
+    });
+    token(&format!("{}/o/oauth2/token", config.auth_base_url), &body)
+}
+
+/// Renews a session.
+pub fn refresh(config: &Config, refresh_token: &str) -> Result<TokenGrant> {
+    let body = json!({
+        "client_id": config.client_id,
+        "client_secret": config.client_secret,
+        "refresh_token": refresh_token,
+        "grant_type": "refresh_token",
+    });
+    token(&format!("{}/o/oauth2/token", config.auth_base_url), &body)
+}
+
+fn token(url: &str, body: &Value) -> Result<TokenGrant> {
+    let value = post_json(url, body)?;
+    if let Some(error) = value["error"].as_str() {
+        return Err(Error::Api { status: None, message: error.to_string() });
+    }
+    let access_token = value["access_token"].as_str().ok_or_else(|| missing("access_token"))?;
+    Ok(TokenGrant {
+        access_token: access_token.to_string(),
+        refresh_token: value["refresh_token"].as_str().map(str::to_string),
+        expires_in: value["expires_in"].as_u64().unwrap_or(3600),
+    })
+}
+
+fn post_json(url: &str, body: &Value) -> Result<Value> {
+    let response = agent().post(url)
+        .set("Content-Type", "application/json")
+        .set("Accept", "application/json")
+        .send_json(body.clone())?;
+    let text = response.into_string().map_err(|error| Error::Transport(error.to_string()))?;
+    serde_json::from_str(&text).map_err(Into::into)
+}
+
+fn agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(8))
+            .timeout_read(Duration::from_secs(15))
+            .timeout_write(Duration::from_secs(15))
+            .build()
+    })
+}
+
+fn missing(field: &str) -> Error {
+    Error::InvalidResponse(format!("YouTube's answer has no {field}."))
+}
