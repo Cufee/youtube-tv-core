@@ -8,21 +8,37 @@ pub enum Error {
     /// YouTube answered with something that could not be read.
     InvalidResponse(String),
     /// YouTube refused the request.
-    Api { status: Option<u16>, message: String },
+    Api {
+        status: Option<u16>,
+        message: String,
+    },
     /// The values given to the crate did not describe what was asked for.
     InvalidInput(String),
+    /// The operation needs an account credential, or YouTube rejected the supplied one.
+    AuthenticationRequired { status: Option<u16> },
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Transport(message) => write!(f, "could not reach YouTube: {message}"),
-            Self::InvalidResponse(message) => write!(f, "YouTube sent an unreadable answer: {message}"),
-            Self::Api { status: Some(status), message } => {
+            Self::InvalidResponse(message) => {
+                write!(f, "YouTube sent an unreadable answer: {message}")
+            }
+            Self::Api {
+                status: Some(status),
+                message,
+            } => {
                 write!(f, "YouTube refused the request (HTTP {status}): {message}")
             }
-            Self::Api { status: None, message } => write!(f, "YouTube refused the request: {message}"),
+            Self::Api {
+                status: None,
+                message,
+            } => write!(f, "YouTube refused the request: {message}"),
             Self::InvalidInput(message) => write!(f, "invalid input: {message}"),
+            Self::AuthenticationRequired { .. } => {
+                write!(f, "this operation requires an account credential")
+            }
         }
     }
 }
@@ -34,7 +50,10 @@ impl From<ureq::Error> for Error {
         match error {
             ureq::Error::Status(status, response) => {
                 let message = response.into_string().unwrap_or_default();
-                Self::Api { status: Some(status), message }
+                Self::Api {
+                    status: Some(status),
+                    message,
+                }
             }
             other => Self::Transport(other.to_string()),
         }

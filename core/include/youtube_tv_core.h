@@ -5,10 +5,15 @@
 extern "C" {
 #endif
 
-/// Calls one of the library's functions. Both strings are UTF-8 JSON objects.
-char *yttv_call(const char *request_json);
+/// All call functions take and return UTF-8 JSON objects.
 
-/// Releases a string returned by yttv_call.
+/// Calls media-resolution operations. Playback credentials are optional.
+char *yttv_player_call(const char *request_json);
+
+/// Calls credential, account, catalog, and account-action operations.
+char *yttv_control_call(const char *request_json);
+
+/// Releases a string returned by any of the call functions.
 void yttv_string_free(char *string);
 
 #ifdef __cplusplus

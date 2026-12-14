@@ -1,8 +1,10 @@
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::error::{Error, Result};
-use crate::{DEVICE_MODEL, OAUTH_CLIENT_ID, OAUTH_CLIENT_SECRET, OAUTH_SCOPE};
+use crate::{Credential, DEVICE_MODEL, OAUTH_CLIENT_ID, OAUTH_CLIENT_SECRET, OAUTH_SCOPE};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -37,12 +39,24 @@ impl Default for Config {
     }
 }
 
-fn default_client_id() -> String { OAUTH_CLIENT_ID.to_string() }
-fn default_client_secret() -> String { OAUTH_CLIENT_SECRET.to_string() }
-fn default_scope() -> String { OAUTH_SCOPE.to_string() }
-fn default_device_model() -> String { DEVICE_MODEL.to_string() }
-fn default_auth_base() -> String { "https://www.youtube.com".to_string() }
-fn default_site_base() -> String { "https://www.youtube.com".to_string() }
+fn default_client_id() -> String {
+    OAUTH_CLIENT_ID.to_string()
+}
+fn default_client_secret() -> String {
+    OAUTH_CLIENT_SECRET.to_string()
+}
+fn default_scope() -> String {
+    OAUTH_SCOPE.to_string()
+}
+fn default_device_model() -> String {
+    DEVICE_MODEL.to_string()
+}
+fn default_auth_base() -> String {
+    "https://www.youtube.com".to_string()
+}
+fn default_site_base() -> String {
+    "https://www.youtube.com".to_string()
+}
 
 /// A sign-in code the user enters on another device.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -54,14 +68,6 @@ pub struct DeviceCode {
     pub interval: u64,
 }
 
-/// A session YouTube issued.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TokenGrant {
-    pub access_token: String,
-    pub refresh_token: Option<String>,
-    pub expires_in: u64,
-}
-
 /// Starts the device sign-in flow.
 pub fn device_code(config: &Config, device_id: &str) -> Result<DeviceCode> {
     let body = json!({
@@ -70,9 +76,16 @@ pub fn device_code(config: &Config, device_id: &str) -> Result<DeviceCode> {
         "device_id": device_id,
         "device_model": config.device_model,
     });
-    let value = post_json(&format!("{}/o/oauth2/device/code", config.auth_base_url), &body)?;
-    let device_code = value["device_code"].as_str().ok_or_else(|| missing("device_code"))?;
-    let user_code = value["user_code"].as_str().ok_or_else(|| missing("user_code"))?;
+    let value = post_json(
+        &format!("{}/o/oauth2/device/code", config.auth_base_url),
+        &body,
+    )?;
+    let device_code = value["device_code"]
+        .as_str()
+        .ok_or_else(|| missing("device_code"))?;
+    let user_code = value["user_code"]
+        .as_str()
+        .ok_or_else(|| missing("user_code"))?;
     Ok(DeviceCode {
         device_code: device_code.to_string(),
         user_code: user_code.to_string(),
@@ -88,7 +101,7 @@ pub fn device_code(config: &Config, device_id: &str) -> Result<DeviceCode> {
 }
 
 /// Waits for the user to approve a sign-in. Hosts repeat this until it returns or the code expires.
-pub fn exchange(config: &Config, device_code: &str) -> Result<TokenGrant> {
+pub fn exchange(config: &Config, device_code: &str) -> Result<Credential> {
     let body = json!({
         "client_id": config.client_id,
         "client_secret": config.client_secret,
@@ -98,8 +111,7 @@ pub fn exchange(config: &Config, device_code: &str) -> Result<TokenGrant> {
     token(&format!("{}/o/oauth2/token", config.auth_base_url), &body)
 }
 
-/// Renews a session.
-pub fn refresh(config: &Config, refresh_token: &str) -> Result<TokenGrant> {
+fn refresh(config: &Config, refresh_token: &str) -> Result<Credential> {
     let body = json!({
         "client_id": config.client_id,
         "client_secret": config.client_secret,
@@ -109,25 +121,74 @@ pub fn refresh(config: &Config, refresh_token: &str) -> Result<TokenGrant> {
     token(&format!("{}/o/oauth2/token", config.auth_base_url), &body)
 }
 
-fn token(url: &str, body: &Value) -> Result<TokenGrant> {
+/// Renews a stored credential, preserving its refresh token and selected page when YouTube does
+/// not return replacements.
+pub fn renew(config: &Config, credential: &Credential) -> Result<Credential> {
+    let refresh_token = credential
+        .refresh_token
+        .as_deref()
+        .ok_or_else(|| Error::InvalidInput("The credential has no refresh_token.".into()))?;
+    let mut renewed = refresh(config, refresh_token)?;
+    if renewed.refresh_token.is_none() {
+        renewed.refresh_token = credential.refresh_token.clone();
+    }
+    renewed.page_id = credential.page_id.clone();
+    Ok(renewed)
+}
+
+/// Encodes a credential as one versioned, URL-safe string for portable storage. This encoding is
+/// not encryption; hosts must protect the stored string as a credential.
+pub fn encode_credential(credential: &Credential) -> Result<String> {
+    let envelope = json!({"version": 1, "credential": credential});
+    Ok(URL_SAFE_NO_PAD.encode(serde_json::to_vec(&envelope)?))
+}
+
+/// Restores a credential produced by `encode_credential`.
+pub fn decode_credential(encoded: &str) -> Result<Credential> {
+    let invalid = || Error::InvalidInput("The encoded credential is invalid.".into());
+    let bytes = URL_SAFE_NO_PAD.decode(encoded).map_err(|_| invalid())?;
+    let envelope: Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    if envelope["version"].as_u64() != Some(1) {
+        return Err(Error::InvalidInput(
+            "The encoded credential version is not supported.".into(),
+        ));
+    }
+    serde_json::from_value(envelope["credential"].clone()).map_err(|_| invalid())
+}
+
+fn token(url: &str, body: &Value) -> Result<Credential> {
     let value = post_json(url, body)?;
     if let Some(error) = value["error"].as_str() {
-        return Err(Error::Api { status: None, message: error.to_string() });
+        return Err(Error::Api {
+            status: None,
+            message: error.to_string(),
+        });
     }
-    let access_token = value["access_token"].as_str().ok_or_else(|| missing("access_token"))?;
-    Ok(TokenGrant {
+    let access_token = value["access_token"]
+        .as_str()
+        .ok_or_else(|| missing("access_token"))?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let expires_at = now + value["expires_in"].as_u64().unwrap_or(3600);
+    Ok(Credential {
         access_token: access_token.to_string(),
         refresh_token: value["refresh_token"].as_str().map(str::to_string),
-        expires_in: value["expires_in"].as_u64().unwrap_or(3600),
+        expires_at,
+        page_id: None,
     })
 }
 
 fn post_json(url: &str, body: &Value) -> Result<Value> {
-    let response = agent().post(url)
+    let response = agent()
+        .post(url)
         .set("Content-Type", "application/json")
         .set("Accept", "application/json")
         .send_json(body.clone())?;
-    let text = response.into_string().map_err(|error| Error::Transport(error.to_string()))?;
+    let text = response
+        .into_string()
+        .map_err(|error| Error::Transport(error.to_string()))?;
     serde_json::from_str(&text).map_err(Into::into)
 }
 

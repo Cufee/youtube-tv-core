@@ -4,21 +4,32 @@ use std::ptr;
 
 use serde_json::{Value, json};
 
+use crate::Credential;
 use crate::auth::{self, Config};
-use crate::Session;
 use crate::error::{Error, Result};
 use crate::hls;
 use crate::innertube;
 use crate::{CLIENT_VERSION, USER_AGENT};
 
-/// Calls one of the crate's functions. `request_json` is a JSON object with a `type`; the answer
-/// is a JSON object with `ok` and either `result` or `error`.
+/// Calls media-resolution operations. Credentials are optional for playback.
 ///
 /// # Safety
-/// `request_json` must point to a valid NUL-terminated UTF-8 string. The returned string must be
-/// released with `yttv_string_free`.
+/// `request_json` must be valid NUL-terminated UTF-8. Release the result with `yttv_string_free`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn yttv_call(request_json: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn yttv_player_call(request_json: *const c_char) -> *mut c_char {
+    unsafe { call(request_json, Surface::Player) }
+}
+
+/// Calls credential, account, catalog, and account-action operations.
+///
+/// # Safety
+/// `request_json` must be valid NUL-terminated UTF-8. Release the result with `yttv_string_free`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn yttv_control_call(request_json: *const c_char) -> *mut c_char {
+    unsafe { call(request_json, Surface::Control) }
+}
+
+unsafe fn call(request_json: *const c_char, surface: Surface) -> *mut c_char {
     if request_json.is_null() {
         return response(Err(Error::InvalidInput("The request is null.".into())));
     }
@@ -26,13 +37,51 @@ pub unsafe extern "C" fn yttv_call(request_json: *const c_char) -> *mut c_char {
         Ok(text) => text,
         Err(_) => return response(Err(Error::InvalidInput("The request is not UTF-8.".into()))),
     };
-    response(handle(request))
+    response(handle(request, surface))
 }
 
-/// Releases a string returned by `yttv_call`.
+#[derive(Clone, Copy)]
+enum Surface {
+    Player,
+    Control,
+}
+
+impl Surface {
+    fn permits(self, operation: &str) -> bool {
+        let player = matches!(
+            operation,
+            "player" | "parse_player" | "n_parameters" | "replace_n" | "hls_master"
+        );
+        let control = matches!(
+            operation,
+            "device_code"
+                | "exchange"
+                | "credential_validate"
+                | "credential_renew"
+                | "credential_encode"
+                | "credential_decode"
+                | "accounts_list"
+                | "browse"
+                | "search"
+                | "next"
+                | "rate"
+                | "subscribe"
+                | "unsubscribe"
+                | "watch_later_add"
+                | "watch_later_remove"
+                | "watch_report"
+        );
+        match self {
+            Self::Player => player || !control,
+            Self::Control => control || !player,
+        }
+    }
+}
+
+/// Releases a string returned by a player or control call.
 ///
 /// # Safety
-/// `string` must be a pointer returned by `yttv_call` that has not been released before.
+/// `string` must be a pointer returned by a player or control call that has not been released.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn yttv_string_free(string: *mut c_char) {
     if !string.is_null() {
@@ -44,18 +93,29 @@ fn response(result: Result<Value>) -> *mut c_char {
     let text = match result {
         Ok(result) => json!({"ok": true, "result": result}).to_string(),
         Err(error) => {
-            let status = match &error {
-                Error::Api { status, .. } => *status,
-                _ => None,
+            let (code, status) = match &error {
+                Error::Transport(_) => ("network", None),
+                Error::InvalidResponse(_) => ("invalid_response", None),
+                Error::Api { status, .. } => ("request_failed", *status),
+                Error::InvalidInput(_) => ("invalid_input", None),
+                Error::AuthenticationRequired { status } => ("auth_required", *status),
             };
-            json!({"ok": false, "error": {"message": error.to_string(), "status": status}}).to_string()
+            json!({"ok": false, "error": {"code": code, "message": error.to_string(), "status": status}}).to_string()
         }
     };
-    CString::new(text).map(CString::into_raw).unwrap_or(ptr::null_mut())
+    CString::new(text)
+        .map(CString::into_raw)
+        .unwrap_or(ptr::null_mut())
 }
 
-fn handle(request: &str) -> Result<Value> {
+fn handle(request: &str, surface: Surface) -> Result<Value> {
     let request: Value = serde_json::from_str(request)?;
+    let operation = request["type"].as_str().unwrap_or("");
+    if !surface.permits(operation) {
+        return Err(Error::InvalidInput(
+            "The requested operation is not available on this API.".into(),
+        ));
+    }
     let config: Config = request
         .get("config")
         .cloned()
@@ -65,37 +125,112 @@ fn handle(request: &str) -> Result<Value> {
     match request["type"].as_str() {
         Some("device_code") => {
             let device_id = request["device_id"].as_str().unwrap_or("youtube-tv-core");
-            Ok(serde_json::to_value(auth::device_code(&config, device_id)?)?)
+            Ok(serde_json::to_value(auth::device_code(
+                &config, device_id,
+            )?)?)
         }
         Some("exchange") => {
-            let code = request["device_code"].as_str().ok_or_else(|| missing("device_code"))?;
+            let code = request["device_code"]
+                .as_str()
+                .ok_or_else(|| missing("device_code"))?;
             Ok(serde_json::to_value(auth::exchange(&config, code)?)?)
         }
-        Some("refresh") => {
-            let token = request["refresh_token"].as_str().ok_or_else(|| missing("refresh_token"))?;
-            Ok(serde_json::to_value(auth::refresh(&config, token)?)?)
+        Some("credential_validate") => {
+            let credential = required_credential(&request)?;
+            Ok(json!({"valid": innertube::validate_credential(&config, &credential)?}))
+        }
+        Some("credential_renew") => {
+            let credential = required_credential(&request)?;
+            Ok(serde_json::to_value(auth::renew(&config, &credential)?)?)
+        }
+        Some("credential_encode") => {
+            let credential = required_credential(&request)?;
+            Ok(json!({"encoded": auth::encode_credential(&credential)?}))
+        }
+        Some("credential_decode") => {
+            let encoded = request["encoded"]
+                .as_str()
+                .ok_or_else(|| missing("encoded"))?;
+            Ok(serde_json::to_value(auth::decode_credential(encoded)?)?)
         }
         Some("accounts_list") => {
-            let session = session(&request)?;
-            innertube::accounts_list(&config, &session)
+            let credential = required_auth(&request)?;
+            innertube::accounts_list(&config, &credential)
         }
         Some("player") => {
-            let session = session(&request)?;
-            let video_id = request["video_id"].as_str().ok_or_else(|| missing("video_id"))?;
+            let credential = optional_credential(&request)?;
+            let video_id = request["video_id"]
+                .as_str()
+                .ok_or_else(|| missing("video_id"))?;
             let visitor_data = request["visitor_data"].as_str().unwrap_or("");
             let timestamp = request["signature_timestamp"].as_i64().unwrap_or(0);
-            let preference = request["html5_preference"].as_str().unwrap_or("HTML5_PREF_WANTS");
-            innertube::player(&config, &session, video_id, visitor_data, timestamp, preference)
+            let preference = request["html5_preference"]
+                .as_str()
+                .unwrap_or("HTML5_PREF_WANTS");
+            innertube::player(
+                &config,
+                credential.as_ref(),
+                video_id,
+                visitor_data,
+                timestamp,
+                preference,
+            )
         }
         Some("browse") => catalog(&config, &request, innertube::browse),
         Some("search") => catalog(&config, &request, innertube::search),
         Some("next") => catalog(&config, &request, innertube::next),
-        Some("watch_report") => {
-            let session = session(&request)?;
-            let report: innertube::WatchReport =
-                serde_json::from_value(request["report"].clone())?;
+        Some("rate") => {
+            let credential = required_auth(&request)?;
+            let video_id = request["video_id"]
+                .as_str()
+                .ok_or_else(|| missing("video_id"))?;
+            let rating = match request["rating"].as_str() {
+                Some("like") => innertube::Rating::Like,
+                Some("dislike") => innertube::Rating::Dislike,
+                Some("none") => innertube::Rating::None,
+                _ => {
+                    return Err(Error::InvalidInput(
+                        "The rating must be like, dislike, or none.".into(),
+                    ));
+                }
+            };
+            innertube::rate(
+                &config,
+                &credential,
+                video_id,
+                rating,
+                request["visitor_data"].as_str().unwrap_or(""),
+            )
+        }
+        Some("subscribe" | "unsubscribe") => {
+            let credential = required_auth(&request)?;
+            let channel_id = request["channel_id"]
+                .as_str()
+                .ok_or_else(|| missing("channel_id"))?;
             let visitor_data = request["visitor_data"].as_str().unwrap_or("");
-            let status = innertube::watch_report(&config, &session, visitor_data, &report)?;
+            if request["type"] == "subscribe" {
+                innertube::subscribe(&config, &credential, channel_id, visitor_data)
+            } else {
+                innertube::unsubscribe(&config, &credential, channel_id, visitor_data)
+            }
+        }
+        Some("watch_later_add" | "watch_later_remove") => {
+            let credential = required_auth(&request)?;
+            let video_id = request["video_id"]
+                .as_str()
+                .ok_or_else(|| missing("video_id"))?;
+            let visitor_data = request["visitor_data"].as_str().unwrap_or("");
+            if request["type"] == "watch_later_add" {
+                innertube::watch_later_add(&config, &credential, video_id, visitor_data)
+            } else {
+                innertube::watch_later_remove(&config, &credential, video_id, visitor_data)
+            }
+        }
+        Some("watch_report") => {
+            let credential = required_auth(&request)?;
+            let report: innertube::WatchReport = serde_json::from_value(request["report"].clone())?;
+            let visitor_data = request["visitor_data"].as_str().unwrap_or("");
+            let status = innertube::watch_report(&config, &credential, visitor_data, &report)?;
             Ok(json!({"status": status}))
         }
         Some("parse_player") => {
@@ -103,11 +238,13 @@ fn handle(request: &str) -> Result<Value> {
             Ok(serde_json::to_value(playback)?)
         }
         Some("n_parameters") => {
-            let playback: innertube::Playback = serde_json::from_value(request["playback"].clone())?;
+            let playback: innertube::Playback =
+                serde_json::from_value(request["playback"].clone())?;
             Ok(json!(innertube::n_parameters(&playback)))
         }
         Some("replace_n") => {
-            let playback: innertube::Playback = serde_json::from_value(request["playback"].clone())?;
+            let playback: innertube::Playback =
+                serde_json::from_value(request["playback"].clone())?;
             let solved: BTreeMap<String, String> =
                 serde_json::from_value(request["solved"].clone())?;
             let formats = playback
@@ -118,46 +255,77 @@ fn handle(request: &str) -> Result<Value> {
                     ..format
                 })
                 .collect();
-            Ok(serde_json::to_value(innertube::Playback { formats, ..playback })?)
+            Ok(serde_json::to_value(innertube::Playback {
+                formats,
+                ..playback
+            })?)
         }
         Some("hls_master") => {
-            let playback: innertube::Playback = serde_json::from_value(request["playback"].clone())?;
+            let playback: innertube::Playback =
+                serde_json::from_value(request["playback"].clone())?;
             Ok(serde_json::to_value(hls::master(&playback)?)?)
         }
         _ => Err(Error::InvalidInput("Unknown request type.".into())),
     }
 }
 
-fn session(request: &Value) -> Result<Session> {
-    Ok(Session {
-        access_token: request["session"]["access_token"]
-            .as_str()
-            .ok_or_else(|| missing("session.access_token"))?
-            .to_string(),
-        page_id: request["session"]["page_id"].as_str().map(str::to_string),
-    })
+fn optional_credential(request: &Value) -> Result<Option<Credential>> {
+    if let Some(encoded) = request["credential"].as_str() {
+        return auth::decode_credential(encoded).map(Some);
+    }
+    if !request["credential"].is_null() {
+        return serde_json::from_value(request["credential"].clone())
+            .map(Some)
+            .map_err(Into::into);
+    }
+    Ok(None)
 }
 
-fn optional_session(request: &Value) -> Result<Option<Session>> {
-    if request["session"].is_null() || request["session"]["access_token"].as_str().is_none() {
-        return Ok(None);
-    }
-    session(request).map(Some)
+fn required_credential(request: &Value) -> Result<Credential> {
+    optional_credential(request)?.ok_or_else(|| missing("credential"))
 }
+
+fn required_auth(request: &Value) -> Result<Credential> {
+    optional_credential(request)?.ok_or(Error::AuthenticationRequired { status: None })
+}
+
+type CatalogCall = fn(&Config, Option<&Credential>, &Value, &str, &str, &str) -> Result<Value>;
 
 /// One of the catalog calls, which take the same request shape: a body, the client version the
-/// host presents, and an optional session.
-fn catalog(
-    config: &Config,
-    request: &Value,
-    call: fn(&Config, Option<&Session>, &Value, &str, &str, &str) -> Result<Value>,
-) -> Result<Value> {
-    let session = optional_session(request)?;
+/// host presents, and an optional credential.
+fn catalog(config: &Config, request: &Value, call: CatalogCall) -> Result<Value> {
+    let credential = optional_credential(request)?;
     let body = request["body"].clone();
+    if credential.is_none() && request["type"] == "browse" && is_personal_browse(&body) {
+        return Err(Error::AuthenticationRequired { status: None });
+    }
     let visitor_data = request["visitor_data"].as_str().unwrap_or("");
     let client_version = request["client_version"].as_str().unwrap_or(CLIENT_VERSION);
     let user_agent = request["user_agent"].as_str().unwrap_or(USER_AGENT);
-    call(config, session.as_ref(), &body, visitor_data, client_version, user_agent)
+    call(
+        config,
+        credential.as_ref(),
+        &body,
+        visitor_data,
+        client_version,
+        user_agent,
+    )
+}
+
+fn is_personal_browse(body: &Value) -> bool {
+    matches!(
+        body["browseId"].as_str(),
+        Some(
+            "default"
+                | "FEsubscriptions"
+                | "FElibrary"
+                | "FEhistory"
+                | "VLLL"
+                | "VLWL"
+                | "FEplaylist_aggregation"
+                | "FEchannels"
+        )
+    )
 }
 
 fn missing(field: &str) -> Error {

@@ -7,7 +7,7 @@ This repository contains only the platform-independent layer:
 - `core/` — Rust OAuth device flow, token refresh, InnerTube calls, player parsing,
   `n`-parameter replacement, watch-report queries, and HLS master generation.
 - `core/include/` — the JSON-over-C ABI for Go, C, and other native hosts.
-- `solver-js/` — the yt-dlp EJS `n`-solver and the credential-free playback extension.
+- `solver-js/` — the yt-dlp EJS `n`-solver.
 - `scripts/` — Apple XCFramework packaging for the separate Apple adapter.
 
 There is no Swift, UI, Keychain, AVFoundation, or consumer application policy here. Apple support
@@ -22,21 +22,23 @@ cd core
 cargo build --release
 ```
 
-Call `yttv_call` with a JSON object and release the returned string with `yttv_string_free`:
+Call the player or control entry point with a JSON object and release the returned string with
+`yttv_string_free`:
 
 ```c
-char *answer = yttv_call("{\"type\":\"device_code\",\"device_id\":\"device-1\"}");
+char *playback = yttv_player_call("{\"type\":\"player\",\"video_id\":\"VIDEO_ID\"}");
+char *answer = yttv_control_call("{\"type\":\"device_code\",\"device_id\":\"device-1\"}");
 ```
 
 Every answer is `{"ok":true,"result":...}` or
-`{"ok":false,"error":{"message":"...","status":...}}`.
+`{"ok":false,"error":{"code":"...","message":"...","status":...}}`.
 
-Request types: `device_code`, `exchange`, `refresh`, `accounts_list`, `player`, `browse`,
-`search`, `next`, `watch_report`, `parse_player`, `n_parameters`, `replace_n`, and `hls_master`.
-See `core/README.md` for fields and response shapes.
+The player API resolves playback with an optional credential and provides player parsing helpers.
+The control API covers credential lifecycle, accounts, catalog, rating, subscriptions, Watch
+Later, and watch reports. See `core/README.md` for operations, fields, and response shapes.
 
-The host owns sessions, HTTP caching, cancellation policy, and the JavaScript runtime used for
-`n`-solving. The core owns protocol shapes and parsing.
+The host owns credential storage, HTTP caching, cancellation policy, and the JavaScript runtime
+used for `n`-solving. The core owns protocol shapes and parsing.
 
 ## Apple hosts
 
@@ -68,8 +70,7 @@ Private release downloads use the GitHub CLI with a token that can read the rele
 
 `solver-js/manifest.json` names the bundle version, host ABI, and SHA-256 of each file. A host that
 supports remote updates must verify a signed manifest and every file hash before activation, keep
-a last-known-good bundle, and run each version in a fresh JavaScript context. The playback
-extension receives no access token or session; authentication stays in the native host.
+a last-known-good bundle, and run each version in a fresh JavaScript context.
 
 ## Quality and codecs
 

@@ -1,7 +1,7 @@
 //! Portable YouTube TV authentication and InnerTube client.
 //!
 //! The crate has no platform dependencies. It performs the protocol's HTTP calls and owns the
-//! request/response shapes. Hosts keep sessions wherever they choose and run the JavaScript
+//! request/response shapes. Hosts keep credentials wherever they choose and run the JavaScript
 //! solver for YouTube's `n` challenges in their own JavaScript runtime.
 
 pub mod auth;
@@ -18,17 +18,26 @@ pub const CLIENT_NAME: &str = "TVHTML5";
 pub const CLIENT_VERSION: &str = "5.20260901";
 pub const CLIENT_NUMBER: &str = "7";
 pub const CLIENT_SCREEN: &str = "WATCH";
-pub const USER_AGENT: &str = "Mozilla/5.0 (DirectFB; Linux x86_64) Cobalt/4.13031-qa (unlike Gecko) Starboard/1";
+pub const USER_AGENT: &str =
+    "Mozilla/5.0 (DirectFB; Linux x86_64) Cobalt/4.13031-qa (unlike Gecko) Starboard/1";
 
 /// The TV app's OAuth client, shipped inside its public page.
-pub const OAUTH_CLIENT_ID: &str = "861556708454-d6dlm3lh05idd8npek18k6be8ba3oc68.apps.googleusercontent.com";
+pub const OAUTH_CLIENT_ID: &str =
+    "861556708454-d6dlm3lh05idd8npek18k6be8ba3oc68.apps.googleusercontent.com";
 pub const OAUTH_CLIENT_SECRET: &str = "SboVhoG9s0rNafixCSGGKXAT";
-pub const OAUTH_SCOPE: &str = "http://gdata.youtube.com https://www.googleapis.com/auth/youtube-paid-content";
+pub const OAUTH_SCOPE: &str =
+    "http://gdata.youtube.com https://www.googleapis.com/auth/youtube-paid-content";
 pub const DEVICE_MODEL: &str = "ytlr::";
 
-/// A session an account's requests are signed in as.
+/// A storable credential returned by the device-flow exchange. Supplying it is optional for
+/// playback; without one, the core resolves playback anonymously.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct Session {
+pub struct Credential {
     pub access_token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_token: Option<String>,
+    /// Unix time after which the access token should be renewed.
+    pub expires_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_id: Option<String>,
 }
