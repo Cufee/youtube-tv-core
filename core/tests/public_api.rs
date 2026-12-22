@@ -540,3 +540,261 @@ fn native_account_actions_use_the_control_api_and_credential() {
         assert_eq!(body, expected_body);
     }
 }
+
+#[test]
+fn public_player_retries_an_ok_answer_with_no_streams() {
+    let (base_url, receiver) = mock_server(vec![
+        (
+            200,
+            json!({"responseContext": {"visitorData": "first-anonymous-visitor"}}),
+        ),
+        (
+            200,
+            json!({
+                "playabilityStatus": {"status": "OK"},
+                "videoDetails": {"videoId": "public-video", "lengthSeconds": "60"},
+                "responseContext": {"visitorData": "second-anonymous-visitor"}
+            }),
+        ),
+        (
+            200,
+            json!({
+                "playabilityStatus": {"status": "OK"},
+                "videoDetails": {"videoId": "public-video", "lengthSeconds": "60"},
+                "streamingData": {"hlsManifestUrl": "https://media.example.invalid/master.m3u8"}
+            }),
+        ),
+    ]);
+
+    let answer = call(json!({
+        "type": "player",
+        "config": config(&base_url),
+        "video_id": "public-video"
+    }));
+
+    assert_eq!(answer["ok"], true);
+    assert_eq!(
+        answer["result"]["streamingData"]["hlsManifestUrl"],
+        "https://media.example.invalid/master.m3u8"
+    );
+    let requests = received(&receiver, 3);
+    assert_eq!(
+        request_body(&requests[2])["context"]["client"]["visitorData"],
+        "second-anonymous-visitor"
+    );
+}
+
+#[test]
+fn public_player_returns_the_last_gate_after_its_retries() {
+    let gate = |visitor: &str| {
+        json!({
+            "playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "Please sign in"},
+            "responseContext": {"visitorData": visitor}
+        })
+    };
+    let (base_url, receiver) = mock_server(vec![
+        (
+            200,
+            json!({"responseContext": {"visitorData": "first-anonymous-visitor"}}),
+        ),
+        (200, gate("second-anonymous-visitor")),
+        (200, gate("third-anonymous-visitor")),
+    ]);
+
+    let answer = call(json!({
+        "type": "player",
+        "config": config(&base_url),
+        "video_id": "public-video"
+    }));
+
+    assert_eq!(answer["ok"], true);
+    assert_eq!(answer["result"]["playabilityStatus"]["status"], "LOGIN_REQUIRED");
+    assert_eq!(answer["result"]["playabilityStatus"]["reason"], "Please sign in");
+    received(&receiver, 3);
+}
+
+#[test]
+fn public_player_parser_still_rejects_an_ok_answer_without_a_video_id() {
+    let answer = call(json!({
+        "type": "parse_player",
+        "json": {"playabilityStatus": {"status": "OK"}}
+    }));
+
+    assert_eq!(answer["ok"], false);
+    assert_eq!(answer["error"]["code"], "invalid_response");
+}
+
+#[test]
+fn public_player_keeps_a_gate_answer_when_the_retry_fails() {
+    let (base_url, receiver) = mock_server(vec![
+        (
+            200,
+            json!({"responseContext": {"visitorData": "first-anonymous-visitor"}}),
+        ),
+        (
+            200,
+            json!({"playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "Please sign in"}}),
+        ),
+        (500, json!({})),
+    ]);
+
+    let answer = call(json!({
+        "type": "player",
+        "config": config(&base_url),
+        "video_id": "public-video"
+    }));
+
+    assert_eq!(answer["ok"], true);
+    assert_eq!(answer["result"]["playabilityStatus"]["status"], "LOGIN_REQUIRED");
+    assert_eq!(answer["result"]["playabilityStatus"]["reason"], "Please sign in");
+    received(&receiver, 3);
+}
+
+#[test]
+fn public_player_retries_a_repeated_challenge_with_the_rotated_visitor() {
+    let challenge = |visitor: &str| {
+        json!({
+            "playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "Sign in to confirm you’re not a bot"},
+            "responseContext": {"visitorData": visitor}
+        })
+    };
+    let (base_url, receiver) = mock_server(vec![
+        (
+            200,
+            json!({"responseContext": {"visitorData": "first-anonymous-visitor"}}),
+        ),
+        (200, challenge("second-anonymous-visitor")),
+        (200, challenge("third-anonymous-visitor")),
+        (
+            200,
+            json!({
+                "playabilityStatus": {"status": "OK"},
+                "videoDetails": {"videoId": "public-video", "lengthSeconds": "60"},
+                "streamingData": {"hlsManifestUrl": "https://media.example.invalid/master.m3u8"}
+            }),
+        ),
+    ]);
+
+    let answer = call(json!({
+        "type": "player",
+        "config": config(&base_url),
+        "video_id": "public-video"
+    }));
+
+    assert_eq!(answer["ok"], true);
+    assert_eq!(answer["result"]["playabilityStatus"]["status"], "OK");
+    assert_eq!(
+        answer["result"]["streamingData"]["hlsManifestUrl"],
+        "https://media.example.invalid/master.m3u8"
+    );
+    let requests = received(&receiver, 4);
+    assert_eq!(
+        request_body(&requests[1])["context"]["client"]["visitorData"],
+        "first-anonymous-visitor"
+    );
+    assert_eq!(
+        request_body(&requests[2])["context"]["client"]["visitorData"],
+        "second-anonymous-visitor"
+    );
+    assert_eq!(
+        request_body(&requests[3])["context"]["client"]["visitorData"],
+        "third-anonymous-visitor"
+    );
+    assert!(
+        requests
+            .iter()
+            .all(|request| !request.contains("Authorization:"))
+    );
+}
+
+#[test]
+fn public_player_parser_accepts_a_challenge_answer_without_video_details() {
+    let answer = call(json!({
+        "type": "parse_player",
+        "json": {"playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "Sign in to confirm you’re not a bot"}}
+    }));
+
+    assert_eq!(answer["ok"], true);
+    assert_eq!(answer["result"]["video_id"], "");
+    assert_eq!(answer["result"]["formats"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn public_replace_n_encodes_a_solved_value_that_needs_it() {
+    let playback = json!({
+        "video_id": "public-video",
+        "duration_seconds": 60.0,
+        "formats": [{
+            "itag": "140", "url": "https://stream.example.invalid/audio.mp4?n=challenge&sig=abc",
+            "mime_type": "audio/mp4; codecs=\"mp4a.40.2\"", "content": "audio_only"
+        }],
+        "watchtime_url": null
+    });
+    let replaced = call(json!({
+        "type": "replace_n",
+        "playback": playback,
+        "solved": {"challenge": "a&b=c+d%20 e"}
+    }));
+    assert_eq!(replaced["ok"], true);
+    assert_eq!(
+        replaced["result"]["formats"][0]["url"],
+        "https://stream.example.invalid/audio.mp4?n=a%26b%3Dc%2Bd%2520%20e&sig=abc"
+    );
+}
+
+#[test]
+fn public_hls_master_skips_an_audio_stream_without_byte_ranges() {
+    let playback = json!({
+        "video_id": "public-video",
+        "duration_seconds": 60.0,
+        "formats": [
+            {
+                "itag": "140", "url": "https://stream.example.invalid/audio.mp4?n=challenge",
+                "mime_type": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 128000,
+                "content": "audio_only"
+            },
+            {
+                "itag": "139", "url": "https://stream.example.invalid/audio-low.mp4",
+                "mime_type": "audio/mp4; codecs=\"mp4a.40.5\"", "bitrate": 48000,
+                "init_range": "0-599", "index_range": "600-899", "content_length": 900000,
+                "content": "audio_only"
+            },
+            {
+                "itag": "137", "url": "https://stream.example.invalid/video.mp4",
+                "mime_type": "video/mp4; codecs=\"avc1.640028\"", "bitrate": 5000000,
+                "width": 1920, "height": 1080,
+                "init_range": "0-699", "index_range": "700-1199", "content_length": 5000000,
+                "content": "video_only"
+            }
+        ],
+        "watchtime_url": null
+    });
+    let master = call(json!({"type": "hls_master", "playback": playback}));
+    assert_eq!(master["ok"], true);
+    assert!(master["result"]["media"][0]["content"].as_str().unwrap().contains("audio-low.mp4"));
+}
+
+#[test]
+fn public_hls_master_reports_an_audio_stream_without_byte_ranges() {
+    let playback = json!({
+        "video_id": "public-video",
+        "duration_seconds": 60.0,
+        "formats": [
+            {
+                "itag": "140", "url": "https://stream.example.invalid/audio.mp4",
+                "mime_type": "audio/mp4; codecs=\"mp4a.40.2\"", "content": "audio_only"
+            },
+            {
+                "itag": "137", "url": "https://stream.example.invalid/video.mp4",
+                "mime_type": "video/mp4; codecs=\"avc1.640028\"", "width": 1920, "height": 1080,
+                "init_range": "0-699", "index_range": "700-1199", "content_length": 5000000,
+                "content": "video_only"
+            }
+        ],
+        "watchtime_url": null
+    });
+    let master = call(json!({"type": "hls_master", "playback": playback}));
+    assert_eq!(master["ok"], false);
+    assert_eq!(master["error"]["code"], "invalid_input");
+    assert!(master["error"]["message"].as_str().unwrap().contains("byte ranges"));
+}

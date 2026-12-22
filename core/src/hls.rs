@@ -21,21 +21,27 @@ pub struct HlsMedia {
 /// Every video stream is included, so a player that decodes VP9 or AV1 can choose 1440p and
 /// 2160p; one that does not chooses the H.264 rendition.
 pub fn master(playback: &Playback) -> Result<HlsPlaylist> {
+    let has_ranges = |format: &&StreamFormat| {
+        format.init_range.is_some()
+            && format.index_range.is_some()
+            && format.content_length.is_some()
+    };
     let audio = playback
         .formats
         .iter()
-        .find(|format| format.content == "audio_only" && format.mime_type.starts_with("audio/mp4"))
-        .or_else(|| playback.formats.iter().find(|format| format.content == "audio_only"))
-        .ok_or_else(|| Error::InvalidInput("The playback has no audio stream.".into()))?;
+        .filter(|format| format.content == "audio_only" && has_ranges(format))
+        .find(|format| format.mime_type.starts_with("audio/mp4"))
+        .or_else(|| {
+            playback
+                .formats
+                .iter()
+                .find(|format| format.content == "audio_only" && has_ranges(format))
+        })
+        .ok_or_else(|| Error::InvalidInput("The playback has no audio stream with byte ranges.".into()))?;
     let videos = playback
         .formats
         .iter()
-        .filter(|format| {
-            format.content == "video_only"
-                && format.init_range.is_some()
-                && format.index_range.is_some()
-                && format.content_length.is_some()
-        })
+        .filter(|format| format.content == "video_only" && has_ranges(format))
         .collect::<Vec<_>>();
     if videos.is_empty() {
         return Err(Error::InvalidInput("The playback has no separate video stream.".into()));

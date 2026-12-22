@@ -160,20 +160,53 @@ fn anonymous_player(
     visitor_data: &str,
     html5_preference: &str,
 ) -> Result<Value> {
-    let visitor = if visitor_data.is_empty() {
+    let mut visitor = if visitor_data.is_empty() {
         request_visitor_id(config)?
     } else {
         visitor_data.to_string()
     };
-    let answer = anonymous_player_once(config, video_id, &visitor, html5_preference)?;
-    if !is_bot_challenge(&answer) {
-        return Ok(answer);
+    let mut answer = anonymous_player_once(config, video_id, &visitor, html5_preference)?;
+    // A sign-in gate or an OK answer with no streams can be a request-trust challenge rather
+    // than a verdict on the video, and YouTube localizes or rewords the gate text. Retrying
+    // costs at most two extra requests, and only a challenge clears for another visitor. A
+    // failed retry keeps the answer already received, so a refusal stays a refusal.
+    for _ in 0..ANONYMOUS_CHALLENGE_ATTEMPTS {
+        if !is_retryable(&answer) {
+            break;
+        }
+        // The answer already names the visitor YouTube would accept next; use it when it is
+        // new and well formed, and ask for a fresh one otherwise.
+        let rotated = answer["responseContext"]["visitorData"]
+            .as_str()
+            .filter(|value| is_visitor(value) && *value != visitor)
+            .map(str::to_string);
+        let next = match rotated {
+            Some(rotated) => Some(rotated),
+            None => request_visitor_id(config).ok(),
+        };
+        let Some(next) = next else { break };
+        match anonymous_player_once(config, video_id, &next, html5_preference) {
+            Ok(retried) => {
+                visitor = next;
+                answer = retried;
+            }
+            Err(_) => break,
+        }
     }
+    Ok(answer)
+}
 
-    // Visitor credentials can expire or be refused. Renew once without making the caller handle
-    // a separate anonymous-auth workflow.
-    let fresh = request_visitor_id(config)?;
-    anonymous_player_once(config, video_id, &fresh, html5_preference)
+/// Whether an anonymous answer is worth asking YouTube again for another visitor.
+fn is_retryable(answer: &Value) -> bool {
+    match answer["playabilityStatus"]["status"].as_str() {
+        Some("LOGIN_REQUIRED") => true,
+        Some("OK") => !has_direct_media(answer),
+        _ => false,
+    }
+}
+
+fn is_visitor(value: &str) -> bool {
+    value.len() > 8 && value.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
 }
 
 fn anonymous_player_once(
@@ -235,15 +268,8 @@ fn anonymous_context(visitor_data: &str) -> Value {
     context
 }
 
-fn is_bot_challenge(answer: &Value) -> bool {
-    let status = &answer["playabilityStatus"];
-    status["status"].as_str() == Some("LOGIN_REQUIRED")
-        && status["reason"]
-            .as_str()
-            .unwrap_or_default()
-            .to_lowercase()
-            .contains("bot")
-}
+/// How many times a challenged anonymous answer is retried with another visitor.
+const ANONYMOUS_CHALLENGE_ATTEMPTS: usize = 2;
 
 const ANONYMOUS_CLIENT_NAME: &str = "VISIONOS";
 const ANONYMOUS_CLIENT_NUMBER: &str = "101";
@@ -666,13 +692,20 @@ fn innertube_error(command: &str, error: ureq::Error) -> Error {
     }
 }
 
-/// Reads the streams and the watch-tracking address out of a player answer.
+/// Reads the streams and the watch-tracking address out of a player answer. A challenge or
+/// unavailable answer without video details still parses, with an empty `video_id`.
 pub fn parse_player(value: &Value) -> Result<Playback> {
     let details = &value["videoDetails"];
-    let video_id = details["videoId"]
+    let named_video = details["videoId"]
         .as_str()
-        .or_else(|| value["currentVideoEndpoint"]["watchEndpoint"]["videoId"].as_str())
-        .ok_or_else(|| Error::InvalidResponse("The player answer names no video.".into()))?;
+        .or_else(|| value["currentVideoEndpoint"]["watchEndpoint"]["videoId"].as_str());
+    let status = value["playabilityStatus"]["status"].as_str().unwrap_or_default();
+    let verdict = !status.is_empty() && status != "OK";
+    let video_id = match named_video {
+        Some(video_id) => video_id,
+        None if verdict => "",
+        None => return Err(Error::InvalidResponse("The player answer names no video.".into())),
+    };
     let duration = details["lengthSeconds"]
         .as_str()
         .and_then(|seconds| seconds.parse::<f64>().ok())
@@ -741,7 +774,8 @@ pub fn n_parameters(playback: &Playback) -> Vec<String> {
     seen.into_iter().collect()
 }
 
-/// Replaces the `n` value in an address with the one the player script derived.
+/// Replaces the `n` value in an address with the one the player script derived. The solved
+/// value is percent-encoded so a value containing `&`, `=`, `+` or `%` stays one query value.
 pub fn replace_n(url: &str, solved: &std::collections::BTreeMap<String, String>) -> String {
     let Some((before, query)) = url.split_once('?') else {
         return url.to_string();
@@ -755,7 +789,12 @@ pub fn replace_n(url: &str, solved: &std::collections::BTreeMap<String, String>)
                 && let Some(replacement) = solved.get(value)
             {
                 changed = true;
-                return format!("n={replacement}");
+                // Form encoding writes a space as `+`; use `%20` so the address matches the
+                // one a host builds by replacing the query item itself.
+                let encoded = url::form_urlencoded::byte_serialize(replacement.as_bytes())
+                    .collect::<String>()
+                    .replace('+', "%20");
+                return format!("n={encoded}");
             }
             pair.to_string()
         })

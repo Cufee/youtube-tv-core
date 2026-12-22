@@ -31,16 +31,23 @@ Call `yttv_player_call` with:
 - `hls_master`: `{type, playback}`
 
 `credential` is optional. Without one, `player` obtains and renews anonymous request credentials
-as needed and returns the player response's HLS manifest and direct stream URLs when YouTube
-offers them. Supplying an account credential asks the authenticated player first; when that answer
-has no directly playable media, the core can use a directly playable anonymous answer instead.
-Playback returns all offered adaptive formats; the host chooses the codecs and quality it supports.
+as needed, retries a sign-in gate or an `OK` answer with no streams using the visitor YouTube
+names or a fresh one, and returns the player response's HLS manifest and direct stream URLs when
+YouTube offers them. Supplying an account credential asks the authenticated player first; when
+that answer has no directly playable media, the core can use a directly playable anonymous answer
+instead. Playback returns all offered adaptive formats; the host chooses the codecs and quality it
+supports. When YouTube still refuses a video, or offers no stream, the answer carries
+`playabilityStatus` and the reason rather than an error.
 
 `html5_preference` defaults to `HTML5_PREF_WANTS`. A returned HLS manifest is available at
 `streamingData.hlsManifestUrl`. Use the response's `request_headers` when opening its media URLs.
 The `authenticated` boolean says whether the selected answer came from the account credential.
 `parse_player` reads direct progressive and adaptive URLs into the shared playback shape used by
-the other player operations.
+the other player operations. A refused answer still parses: one without video details has an
+empty `video_id`, and a refusal that carries video details keeps its `video_id` with no formats.
+Read `playabilityStatus` from the player answer to tell a refusal from a playable video.
+`replace_n` percent-encodes each solved value in the query, so pass the raw value the solver
+returned; the challenge key is matched as it appears in the address.
 
 ## Control API
 
