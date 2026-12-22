@@ -6,9 +6,11 @@ use serde_json::{Value, json};
 
 use crate::Credential;
 use crate::auth::{self, Config};
+use crate::cards;
 use crate::error::{Error, Result};
 use crate::hls;
 use crate::innertube;
+use crate::metadata;
 use crate::{CLIENT_VERSION, USER_AGENT};
 
 /// Calls media-resolution operations. Credentials are optional for playback.
@@ -70,6 +72,9 @@ impl Surface {
                 | "watch_later_add"
                 | "watch_later_remove"
                 | "watch_report"
+                | "video"
+                | "channel"
+                | "parse_cards"
         );
         match self {
             Self::Player => player || !control,
@@ -233,8 +238,37 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
             let status = innertube::watch_report(&config, &credential, visitor_data, &report)?;
             Ok(json!({"status": status}))
         }
+        Some("video") => {
+            let credential = optional_credential(&request)?;
+            let video_id = request["video_id"]
+                .as_str()
+                .ok_or_else(|| missing("video_id"))?;
+            let visitor_data = request["visitor_data"].as_str().unwrap_or("");
+            let parts = metadata::Parts::from_request(&request);
+            let video =
+                metadata::video(&config, credential.as_ref(), video_id, visitor_data, &parts)?;
+            Ok(serde_json::to_value(video)?)
+        }
+        Some("channel") => {
+            let credential = optional_credential(&request)?;
+            let channel_id = request["channel_id"]
+                .as_str()
+                .ok_or_else(|| missing("channel_id"))?;
+            let visitor_data = request["visitor_data"].as_str().unwrap_or("");
+            let channel =
+                metadata::channel(&config, credential.as_ref(), channel_id, visitor_data)?;
+            Ok(serde_json::to_value(channel)?)
+        }
+        Some("parse_cards") => {
+            let answer = request
+                .get("json")
+                .or_else(|| request.get("answer"))
+                .ok_or_else(|| missing("json"))?;
+            Ok(serde_json::to_value(cards::parse_cards(answer))?)
+        }
         Some("parse_player") => {
-            let playback = innertube::parse_player(&request["json"])?;
+            let fallback = request["video_id"].as_str();
+            let playback = innertube::parse_player_with_id(&request["json"], fallback)?;
             Ok(serde_json::to_value(playback)?)
         }
         Some("n_parameters") => {
@@ -250,9 +284,17 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
             let formats = playback
                 .formats
                 .into_iter()
-                .map(|format| innertube::StreamFormat {
-                    url: innertube::replace_n(&format.url, &solved),
-                    ..format
+                .map(|format| {
+                    let url = format.url.map(|url| innertube::replace_n(&url, &solved));
+                    let cipher = format.cipher.map(|cipher| innertube::Cipher {
+                        url: innertube::replace_n(&cipher.url, &solved),
+                        ..cipher
+                    });
+                    innertube::StreamFormat {
+                        url,
+                        cipher,
+                        ..format
+                    }
                 })
                 .collect();
             let hls_manifest_url = playback

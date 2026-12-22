@@ -1,0 +1,563 @@
+//! Typed video and channel metadata from the player answer, the watch page and the channel page.
+//! Both operations answer without a credential.
+
+use crate::auth::Config;
+use crate::chapters;
+use crate::error::{Error, Result};
+use crate::innertube;
+use crate::playback::{self, ContentKind, Thumbnail, Video, text_or_str, timestamp};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::time::Duration;
+
+/// A channel record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Channel {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub banner: Option<Thumbnail>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscriber_label: Option<String>,
+    #[serde(default)]
+    pub thumbnails: Vec<Thumbnail>,
+    pub url: String,
+    /// Which sources contributed.
+    #[serde(default)]
+    pub sources: Vec<String>,
+}
+
+/// Which parts of a video the caller wants. All parts are fetched by default.
+#[derive(Debug, Clone, Default)]
+pub struct Parts {
+    pub details: bool,
+    pub chapters: bool,
+    pub storyboard: bool,
+    pub watch_page: bool,
+}
+
+impl Parts {
+    /// `parts` is a list such as `["details", "chapters", "storyboard"]`, or `"player"` for
+    /// the player answer alone. Empty means everything.
+    pub fn from_request(request: &Value) -> Self {
+        let list = request["parts"].as_array().map(|parts| {
+            parts
+                .iter()
+                .filter_map(|part| part.as_str().map(str::to_string))
+                .collect::<Vec<_>>()
+        });
+        let Some(list) = list.filter(|list| !list.is_empty()) else {
+            return Self {
+                details: true,
+                chapters: true,
+                storyboard: true,
+                watch_page: true,
+            };
+        };
+        let player_only = list.iter().any(|part| part == "player");
+        let watch_page = list.iter().any(|part| part == "watch_page");
+        let details = player_only || watch_page || list.iter().any(|part| part == "details");
+        let chapters = player_only || watch_page || list.iter().any(|part| part == "chapters");
+        let storyboard = player_only || watch_page || list.iter().any(|part| part == "storyboard");
+        Self {
+            details,
+            chapters,
+            storyboard,
+            watch_page: watch_page && !player_only,
+        }
+    }
+}
+
+/// Reads one video's metadata: the player answer first, then the watch page when the answer
+/// lacks publish date or chapter markers and the caller did not skip it.
+pub fn video(
+    config: &Config,
+    credential: Option<&crate::Credential>,
+    video_id: &str,
+    visitor_data: &str,
+    parts: &Parts,
+) -> Result<Video> {
+    validate_video_id(video_id)?;
+    let answer = innertube::player(
+        config,
+        credential,
+        video_id,
+        visitor_data,
+        0,
+        "HTML5_PREF_WANTS",
+    )?;
+    let mut playback = playback::parse_player_with_id(&answer, Some(video_id))?;
+    let mut record = playback.video();
+    let mut sources = vec!["player".to_string()];
+    let missing = record.published_date.is_none()
+        || record.chapters.is_empty()
+        || record.storyboard.is_none();
+    if parts.watch_page
+        && missing
+        && record.availability.status == "OK"
+        && let Ok(html) = fetch_page(config, &format!("/watch?v={video_id}&hl=en"))
+        && let Some(watch) = watch_page(&html, video_id)
+    {
+        merge_watch_page(&mut record, watch);
+        sources.push("watch_page".into());
+    }
+    record.sources = sources;
+    if !parts.details {
+        record.title = None;
+        record.description = None;
+    }
+    if !parts.chapters {
+        record.chapters.clear();
+    }
+    if !parts.storyboard {
+        record.storyboard = None;
+    }
+    // Keep the unused playback variable meaningful: the player model is the source of details.
+    playback.video_id = record.id.clone();
+    Ok(record)
+}
+
+/// Reads a channel's metadata from the TV channel browse, falling back to the channel page.
+pub fn channel(
+    config: &Config,
+    credential: Option<&crate::Credential>,
+    channel_id: &str,
+    visitor_data: &str,
+) -> Result<Channel> {
+    validate_channel_id(channel_id)?;
+    let mut sources = Vec::new();
+    if let Ok(answer) = innertube::browse(
+        config,
+        credential,
+        &serde_json::json!({"browseId": channel_id, "params": "EgZ2aWRlb3pyBgQKAjoA"}),
+        visitor_data,
+        crate::CLIENT_VERSION,
+        crate::USER_AGENT,
+    ) && let Some(channel) = channel_browse(&answer, channel_id)
+    {
+        let mut channel = channel;
+        sources.push("browse".into());
+        channel.sources = sources;
+        return Ok(channel);
+    }
+    let html = fetch_page(config, &format!("/channel/{channel_id}?hl=en"))?;
+    let mut channel = channel_page(&html, channel_id).ok_or_else(|| {
+        Error::InvalidResponse("The channel page names no matching channel.".into())
+    })?;
+    sources.push("channel_page".into());
+    channel.sources = sources;
+    Ok(channel)
+}
+
+fn validate_video_id(video_id: &str) -> Result<()> {
+    if video_id.len() == 11
+        && video_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+    {
+        Ok(())
+    } else {
+        Err(Error::InvalidInput(
+            "The video_id is not a YouTube video ID.".into(),
+        ))
+    }
+}
+
+fn validate_channel_id(channel_id: &str) -> Result<()> {
+    if channel_id.len() == 24
+        && channel_id.starts_with("UC")
+        && channel_id[2..]
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+    {
+        Ok(())
+    } else {
+        Err(Error::InvalidInput(
+            "The channel_id is not a YouTube channel ID.".into(),
+        ))
+    }
+}
+
+fn fetch_page(config: &Config, path: &str) -> Result<String> {
+    let url = format!("{}{path}", config.auth_base_url.trim_end_matches('/'));
+    let response = agent()
+        .get(&url)
+        .set("Accept", "text/html,application/xhtml+xml")
+        .set("Accept-Language", "en-US,en;q=0.9")
+        .set(
+            "User-Agent",
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+        )
+        .call()
+        .map_err(Error::from)?;
+    if !(200..300).contains(&response.status()) {
+        return Err(Error::Api {
+            status: Some(response.status()),
+            message: format!("The page returned HTTP {}.", response.status()),
+        });
+    }
+    response
+        .into_string()
+        .map_err(|error| Error::Transport(error.to_string()))
+}
+
+fn agent() -> &'static ureq::Agent {
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(8))
+            .timeout_read(Duration::from_secs(20))
+            .timeout_write(Duration::from_secs(15))
+            .build()
+    })
+}
+
+/// Finds `var NAME = {...}` or `window["NAME"] = {...}` in an HTML page and decodes the one
+/// JSON value that follows. The JavaScript around it is never executed.
+pub fn embedded_json(html: &str, name: &str) -> Option<Value> {
+    for pattern in [
+        format!("var {name}"),
+        format!("window[\"{name}\"]"),
+        format!("{name} ="),
+        format!("{name}="),
+    ] {
+        let mut rest = html;
+        while let Some(index) = rest.find(&pattern) {
+            let after = &rest[index + pattern.len()..];
+            let trimmed = after.trim_start();
+            if let Some(json) = trimmed
+                .strip_prefix('=')
+                .map(str::trim_start)
+                .filter(|json| json.starts_with('{'))
+            {
+                if let Ok(value) = serde_json::from_str::<Value>(json) {
+                    return Some(value);
+                }
+                let mut stream = serde_json::Deserializer::from_str(json).into_iter::<Value>();
+                if let Some(Ok(value)) = stream.next() {
+                    return Some(value);
+                }
+            }
+            rest = &rest[index + pattern.len()..];
+        }
+    }
+    None
+}
+
+/// The fields a watch page adds to a player answer.
+pub struct WatchPage {
+    pub published_date: Option<String>,
+    pub published_at: Option<u64>,
+    pub content_kind: ContentKind,
+    pub thumbnails: Vec<Thumbnail>,
+    pub chapters: Vec<chapters::Chapter>,
+    pub storyboard: Option<chapters::Storyboard>,
+    pub is_live: bool,
+    pub is_upcoming: bool,
+    pub scheduled_start: Option<u64>,
+}
+
+/// Reads a watch page's embedded player response and initial data.
+pub fn watch_page(html: &str, video_id: &str) -> Option<WatchPage> {
+    let player = embedded_json(html, "ytInitialPlayerResponse");
+    let data = embedded_json(html, "ytInitialData");
+    if player.is_none() && data.is_none() {
+        return None;
+    }
+    let player = player.unwrap_or(Value::Null);
+    let data = data.unwrap_or(Value::Null);
+    let details = &player["videoDetails"];
+    let named = details["videoId"]
+        .as_str()
+        .or_else(|| player["microformat"]["playerMicroformatRenderer"]["externalVideoId"].as_str());
+    if named.is_some_and(|named| named != video_id) {
+        return None;
+    }
+    let microformat = &player["microformat"]["playerMicroformatRenderer"];
+    let duration = text_or_str(&details["lengthSeconds"])
+        .and_then(|seconds| seconds.parse::<f64>().ok())
+        .filter(|seconds| *seconds > 0.0);
+    let published_date = microformat["publishDate"]
+        .as_str()
+        .or_else(|| microformat["uploadDate"].as_str())
+        .map(str::to_string);
+    let published_at = published_date
+        .as_deref()
+        .and_then(|date| timestamp(Some(date)));
+    let live_details = &microformat["liveBroadcastDetails"];
+    let is_live_content = details["isLiveContent"].as_bool().unwrap_or(false);
+    let is_live = live_details["isLiveNow"].as_bool().unwrap_or(false)
+        || details["isLive"].as_bool().unwrap_or(false);
+    let is_upcoming = (is_live_content && live_details["isLiveNow"].as_bool() == Some(false))
+        || details["isUpcoming"].as_bool().unwrap_or(false);
+    let scheduled_start = timestamp(live_details["startTimestamp"].as_str());
+    // Chapters and storyboards may live in either embedded object; combine both.
+    let mut combined = data.clone();
+    if let Some(target) = combined.as_object_mut() {
+        for (key, value) in [
+            ("playerOverlays", player.get("playerOverlays")),
+            ("videoDetails", player.get("videoDetails")),
+            ("storyboards", player.get("storyboards")),
+        ] {
+            if !target.contains_key(key)
+                && let Some(value) = value
+            {
+                target.insert(key.to_string(), value.clone());
+            }
+        }
+        if !target.contains_key("engagementPanels")
+            && let Some(panels) = data.get("engagementPanels")
+        {
+            target.insert("engagementPanels".into(), panels.clone());
+        }
+    }
+    let timeline = chapters::timeline(&combined, duration);
+    let formats = player["streamingData"]["adaptiveFormats"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(
+            player["streamingData"]["formats"]
+                .as_array()
+                .into_iter()
+                .flatten(),
+        )
+        .map(|format| playback::StreamFormat {
+            itag: format["itag"]
+                .as_i64()
+                .map(|itag| itag.to_string())
+                .unwrap_or_default(),
+            url: format["url"].as_str().map(str::to_string),
+            cipher: None,
+            mime_type: format["mimeType"].as_str().unwrap_or_default().to_string(),
+            width: format["width"].as_i64(),
+            height: format["height"].as_i64(),
+            fps: format["fps"].as_f64(),
+            bitrate: format["bitrate"].as_i64(),
+            average_bitrate: None,
+            approx_duration_ms: None,
+            audio_sample_rate: None,
+            audio_channels: None,
+            init_range: None,
+            index_range: None,
+            content_length: None,
+            codecs: None,
+            content: if format["mimeType"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("audio")
+            {
+                "audio_only".into()
+            } else {
+                "video_only".into()
+            },
+            is_drc: false,
+            color_transfer: None,
+            drm_families: Vec::new(),
+            audio_track: None,
+            expires_at: None,
+        })
+        .collect::<Vec<_>>();
+    let content_kind =
+        playback::content_kind(is_live_content, is_live, is_upcoming, microformat, &formats);
+    let thumbnails = chapters::thumbnails(&details["thumbnail"]["thumbnails"])
+        .into_iter()
+        .chain(chapters::thumbnails(
+            &microformat["thumbnail"]["thumbnails"],
+        ))
+        .collect::<Vec<_>>();
+    Some(WatchPage {
+        published_date,
+        published_at,
+        content_kind,
+        thumbnails,
+        chapters: timeline.chapters,
+        storyboard: timeline.storyboard,
+        is_live,
+        is_upcoming,
+        scheduled_start,
+    })
+}
+
+fn merge_watch_page(record: &mut Video, watch: WatchPage) {
+    if record.published_date.is_none() {
+        record.published_date = watch.published_date;
+        record.published_at = watch.published_at;
+    }
+    if record.chapters.is_empty() {
+        record.chapters = watch.chapters;
+    }
+    if record.storyboard.is_none() {
+        record.storyboard = watch.storyboard;
+    }
+    if record.thumbnails.is_empty() {
+        record.thumbnails = watch.thumbnails;
+    }
+    if record.content_kind.kind == "unknown"
+        || record.content_kind.source.as_deref() == Some("video_details")
+    {
+        record.content_kind = watch.content_kind;
+    }
+    record.is_live |= watch.is_live;
+    record.is_upcoming |= watch.is_upcoming;
+    if record.scheduled_start.is_none() {
+        record.scheduled_start = watch.scheduled_start;
+    }
+}
+
+/// A channel from a TV `browse` answer with channel params.
+pub fn channel_browse(answer: &Value, channel_id: &str) -> Option<Channel> {
+    let mut channel = Channel {
+        id: channel_id.to_string(),
+        title: None,
+        description: None,
+        handle: None,
+        banner: None,
+        subscriber_label: None,
+        thumbnails: Vec::new(),
+        url: format!("https://www.youtube.com/channel/{channel_id}"),
+        sources: Vec::new(),
+    };
+    if let Some(header) = first_descendant(answer, "channelHeaderRenderer") {
+        channel.title = text_or_str(&header["title"]);
+        let mut parts = Vec::new();
+        collect_descendants(&header["subtitle"], "lineItemRenderer", &mut |renderer| {
+            if let Some(text) = text_or_str(&renderer["text"])
+                && !text.is_empty()
+                && text != "•"
+            {
+                parts.push(text);
+            }
+        });
+        if parts.is_empty() {
+            parts = header["subtitle"]["runs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|run| text_or_str(&run["text"]))
+                .filter(|text| !text.is_empty() && text != "•")
+                .collect();
+        }
+        channel.handle = parts.iter().find(|part| part.starts_with('@')).cloned();
+        channel.subscriber_label = parts
+            .iter()
+            .find(|part| Some(*part) != channel.handle.as_ref() && !part.starts_with('@'))
+            .cloned();
+        channel.thumbnails = chapters::thumbnails(&header["avatar"]["thumbnails"]);
+        channel.banner = chapters::thumbnails(&header["backgroundImage"]["sources"])
+            .into_iter()
+            .next();
+        channel.description = text_or_str(
+            &header["selectableDescription"]["selectableTextRenderer"]["compactDescription"],
+        );
+    } else {
+        let tabbed = first_descendant(answer, "c4TabbedHeaderRenderer");
+        let metadata = &answer["metadata"]["channelMetadataRenderer"];
+        channel.title = tabbed
+            .and_then(|tabbed| text_or_str(&tabbed["title"]))
+            .or_else(|| text_or_str(&metadata["title"]));
+        channel.handle = metadata["vanityChannelUrl"]
+            .as_str()
+            .and_then(|url| url::Url::parse(url).ok())
+            .and_then(|url| {
+                url.path_segments()
+                    .and_then(|mut segments| segments.next_back().map(str::to_string))
+            })
+            .filter(|handle| handle.starts_with('@'));
+        if let Some(tabbed) = tabbed {
+            channel.thumbnails = chapters::thumbnails(&tabbed["avatar"]["thumbnails"]);
+            channel.subscriber_label = text_or_str(&tabbed["subscriberCountText"]);
+            channel.banner = chapters::thumbnails(
+                &tabbed["tvBanner"]["imageBannerViewModel"]["image"]["sources"],
+            )
+            .into_iter()
+            .chain(chapters::thumbnails(&tabbed["banner"]["thumbnails"]))
+            .next();
+        }
+        if channel.thumbnails.is_empty() {
+            channel.thumbnails = chapters::thumbnails(&metadata["avatar"]["thumbnails"]);
+        }
+        channel.description = metadata["description"].as_str().map(str::to_string);
+    }
+    (channel.title.is_some() || channel.description.is_some() || !channel.thumbnails.is_empty())
+        .then_some(channel)
+}
+
+/// A channel from a channel page's `ytInitialData`.
+pub fn channel_page(html: &str, channel_id: &str) -> Option<Channel> {
+    let data = embedded_json(html, "ytInitialData")?;
+    let metadata = &data["metadata"]["channelMetadataRenderer"];
+    let external = metadata["externalId"].as_str();
+    if external.is_some_and(|external| external != channel_id) {
+        return None;
+    }
+    let title = text_or_str(&metadata["title"])?;
+    let avatar = chapters::thumbnails(&metadata["avatar"]["thumbnails"]);
+    let banner = chapters::thumbnails(&metadata["banner"]["thumbnails"])
+        .into_iter()
+        .next()
+        .or_else(|| {
+            first_descendant(&data, "pageHeaderViewModel").and_then(|header| {
+                chapters::thumbnails(&header["banner"]["image"]["sources"])
+                    .into_iter()
+                    .next()
+            })
+        });
+    Some(Channel {
+        id: channel_id.to_string(),
+        title: Some(title),
+        description: metadata["description"].as_str().map(str::to_string),
+        handle: metadata["vanityChannelUrl"]
+            .as_str()
+            .and_then(|url| url::Url::parse(url).ok())
+            .and_then(|url| {
+                url.path_segments()
+                    .and_then(|mut segments| segments.next_back().map(str::to_string))
+            })
+            .filter(|handle| handle.starts_with('@')),
+        banner,
+        subscriber_label: None,
+        thumbnails: avatar,
+        url: format!("https://www.youtube.com/channel/{channel_id}"),
+        sources: Vec::new(),
+    })
+}
+
+fn first_descendant<'a>(node: &'a Value, key: &str) -> Option<&'a Value> {
+    match node {
+        Value::Object(object) => {
+            if let Some(found) = object.get(key) {
+                return Some(found);
+            }
+            object
+                .values()
+                .find_map(|value| first_descendant(value, key))
+        }
+        Value::Array(items) => items.iter().find_map(|item| first_descendant(item, key)),
+        _ => None,
+    }
+}
+
+fn collect_descendants<'a>(node: &'a Value, key: &str, visit: &mut impl FnMut(&'a Value)) {
+    match node {
+        Value::Object(object) => {
+            if let Some(found) = object.get(key) {
+                visit(found);
+            }
+            for value in object.values() {
+                collect_descendants(value, key, visit);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_descendants(item, key, visit);
+            }
+        }
+        _ => {}
+    }
+}

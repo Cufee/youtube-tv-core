@@ -673,7 +673,12 @@ pub fn n_parameters(playback: &Playback) -> Vec<String> {
     for url in playback
         .formats
         .iter()
-        .map(|format| format.url.as_str())
+        .filter_map(|format| {
+            format
+                .url
+                .as_deref()
+                .or(format.cipher.as_ref().map(|cipher| cipher.url.as_str()))
+        })
         .chain(playback.hls_manifest_url.as_deref())
     {
         if let Some(n) = query_value(url, "n") {

@@ -40,7 +40,7 @@ fn player() -> serde_json::Value {
 fn reads_the_streams_and_the_watch_address() {
     let playback = innertube::parse_player(&player()).unwrap();
     assert_eq!(playback.video_id, "v1");
-    assert_eq!(playback.duration_seconds, 600.0);
+    assert_eq!(playback.duration_seconds, Some(600.0));
     assert_eq!(playback.formats.len(), 2);
     assert_eq!(playback.formats[0].content, "video_only");
     assert_eq!(playback.formats[0].codecs.as_deref(), Some("av01.0.12M.08"));
@@ -53,9 +53,17 @@ fn builds_a_full_quality_hls_master() {
     let playback = innertube::parse_player(&player()).unwrap();
     let playlist = hls::master(&playback).unwrap();
     assert!(playlist.master.contains("RESOLUTION=3840x2160"));
-    assert!(playlist.master.contains("CODECS=\"av01.0.12M.08,mp4a.40.2\""));
+    assert!(
+        playlist
+            .master
+            .contains("CODECS=\"av01.0.12M.08,mp4a.40.2\"")
+    );
     assert_eq!(playlist.media.len(), 2);
-    let video = playlist.media.iter().find(|media| media.name == "video-401.m3u8").unwrap();
+    let video = playlist
+        .media
+        .iter()
+        .find(|media| media.name == "video-401.m3u8")
+        .unwrap();
     assert!(video.content.contains("#EXT-X-MAP:URI=\"https://stream.example.invalid/2160.mp4?n=challenge&sig=abc\",BYTERANGE=\"701@0\""));
     assert!(video.content.contains("#EXT-X-BYTERANGE:49998799@1201"));
 }
@@ -63,12 +71,23 @@ fn builds_a_full_quality_hls_master() {
 #[test]
 fn replaces_the_n_value_of_every_address() {
     let mut playback = innertube::parse_player(&player()).unwrap();
-    assert_eq!(innertube::n_parameters(&playback), vec!["challenge".to_string()]);
+    assert_eq!(
+        innertube::n_parameters(&playback),
+        vec!["challenge".to_string()]
+    );
     let solved = BTreeMap::from([("challenge".to_string(), "solved".to_string())]);
     for format in &mut playback.formats {
-        format.url = innertube::replace_n(&format.url, &solved);
+        format.url = Some(innertube::replace_n(
+            format.url.as_deref().unwrap(),
+            &solved,
+        ));
     }
-    assert!(playback.formats.iter().all(|format| format.url.contains("n=solved")));
+    assert!(
+        playback
+            .formats
+            .iter()
+            .all(|format| format.url.as_deref().unwrap().contains("n=solved"))
+    );
 }
 
 #[test]
@@ -99,13 +118,17 @@ fn builds_the_watch_report_address_the_tv_clients_send() {
         ..report.clone()
     };
     let url = youtube_tv_core::innertube::watch_report_url("https://www.youtube.com", &started);
-    assert_eq!(url, "https://www.youtube.com/api/stats/playback?ns=yt&ver=2&final=1&docid=v1&cpn=nonce&ei=ei&vm=vm&of=of");
+    assert_eq!(
+        url,
+        "https://www.youtube.com/api/stats/playback?ns=yt&ver=2&final=1&docid=v1&cpn=nonce&ei=ei&vm=vm&of=of"
+    );
 }
 
 #[test]
 fn puts_the_call_beside_the_client_context() {
     let body = serde_json::json!({"videoId": "v1"});
-    let merged = youtube_tv_core::innertube::request_body_for_test(&body, "visitor", "5.20260901", "agent");
+    let merged =
+        youtube_tv_core::innertube::request_body_for_test(&body, "visitor", "5.20260901", "agent");
     assert_eq!(merged["context"]["client"]["clientName"], "TVHTML5");
     assert_eq!(merged["context"]["client"]["clientVersion"], "5.20260901");
     assert_eq!(merged["context"]["client"]["visitorData"], "visitor");

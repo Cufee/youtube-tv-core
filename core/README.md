@@ -25,7 +25,7 @@ Release every returned string with `yttv_string_free`. Every answer is
 Call `yttv_player_call` with:
 
 - `player`: `{type, config?, credential?, video_id, visitor_data?, signature_timestamp?, html5_preference?}`
-- `parse_player`: `{type, json}`
+- `parse_player`: `{type, json, video_id?}`; `video_id` names the video when a refused answer names none
 - `n_parameters`: `{type, playback}`
 - `replace_n`: `{type, playback, solved}`
 - `hls_master`: `{type, playback}`
@@ -43,11 +43,20 @@ supports. When YouTube still refuses a video, or offers no stream, the answer ca
 `streamingData.hlsManifestUrl`. Use the response's `request_headers` when opening its media URLs.
 The `authenticated` boolean says whether the selected answer came from the account credential.
 `parse_player` returns the shared typed playback model used by the other player operations; a
-refused answer without video details still parses, with an empty `video_id` and its
-`playability.status` and reason. A refusal that carries video details keeps its `video_id` with
-no formats. Read `playabilityStatus` from the player answer to tell a refusal from a playable
-video. `replace_n` percent-encodes each solved value in the query, so pass the raw value the
-solver returned; the challenge key is matched as it appears in the address.
+refused answer without video details still parses, with an empty `video_id` (or the request's
+`video_id`) and its `playability.status` and reason. A refusal that carries video details keeps
+its `video_id` with no formats. Read `playabilityStatus` from the player answer to tell a
+refusal from a playable video. `replace_n` percent-encodes each solved value in the query, so
+pass the raw value the solver returned; the challenge key is matched as it appears in the
+address. A format that carries only a `signatureCipher` is kept with `cipher: {url, s?, sp?}`
+and no `url`, so its dimensions survive and its `n` is found and replaced.
+
+`duration_seconds` is `None` when YouTube gave no usable duration, never a fabricated 0.
+Chapters and storyboards are kept when the duration is unknown; a chapter's `end_seconds` is
+its successor's start, or the duration when known. `content_kind` is `{kind, source}` where
+`kind` is `video`, `stream`, `short`, `movie`, `episode` or `unknown` and `source` names the
+signal YouTube sent (`is_live_content`, `category`, `shorts_eligible`, `video_details`, ...).
+No title, duration or thumbnail shape decides it; a signal that is absent leaves `unknown`.
 
 The playback result includes `video_id`, `title`, `duration_seconds`, `playability.status` and
 `playability.reason`, `is_live`, `is_upcoming`, `hls_manifest_url`, a conservative Unix `expires_at`,
@@ -81,6 +90,31 @@ Call `yttv_control_call` with:
 - `subscribe` / `unsubscribe`: `{type, config?, credential, channel_id, visitor_data?}`
 - `watch_later_add` / `watch_later_remove`: `{type, config?, credential, video_id, visitor_data?}`
 - `watch_report`: `{type, config?, credential, report, visitor_data?}`
+- `video`: `{type, config?, credential?, video_id, visitor_data?, parts?}`; returns `Video`
+- `channel`: `{type, config?, credential?, channel_id, visitor_data?}`; returns `Channel`
+- `parse_cards`: `{type, json}`; returns the video cards of a `browse`, `search` or `next` answer
+
+`video` and `channel` answer without a credential and never return `auth_required`; a credential
+only adds what the account can see. `video` reads the player answer first and then the watch
+page when the answer lacks a publish date or chapter markers, unless `parts` skips it
+(`["details"]`, `["chapters", "storyboard"]`, `["player"]`). `sources` names what contributed.
+A video YouTube refuses is a successful answer carrying its `availability`. `video_id` is 11
+characters and `channel_id` is `UC` plus 22; anything else returns `invalid_input`.
+
+`Video` carries `id`, `title`, `description`, `channel_id`, `channel_title`,
+`duration_seconds`, `published_date`, `published_at`, `content_kind`, `is_private`, `is_live`,
+`is_live_content`, `is_upcoming`, `scheduled_start`, `availability: {status, reason, messages}`,
+`thumbnails`, `formats` (dimensions and codecs without URLs), `chapters`, `storyboard`,
+`authenticated`, and `sources`. `published_at` is set only when the publish date carries a
+time. `Channel` carries `id`, `title`, `description`, `handle`, `banner`, `subscriber_label`,
+`thumbnails`, `url`, and `sources`; it reads the TV channel browse first and the channel page
+when that fails.
+
+`parse_cards` returns `{id, title?, channel_id?, channel_title?, duration_seconds?, thumbnails,
+view_count_label?, published_label?, resume_percent?, content_kind, content_type?, is_playable?,
+badge_labels, shelf?}` for each video card, with `shelf: {title?, kind?}` when the answer groups
+cards in shelves. TV tiles and lockups and web video, movie and Shorts cards are read; channel
+and playlist cards are skipped. A card with no kind signal stays `unknown`.
 
 Public catalog calls accept an optional credential and personalize the answer when one is present.
 Account-only catalog pages and every other account operation return the stable error code

@@ -608,8 +608,14 @@ fn public_player_returns_the_last_gate_after_its_retries() {
     }));
 
     assert_eq!(answer["ok"], true);
-    assert_eq!(answer["result"]["playabilityStatus"]["status"], "LOGIN_REQUIRED");
-    assert_eq!(answer["result"]["playabilityStatus"]["reason"], "Please sign in");
+    assert_eq!(
+        answer["result"]["playabilityStatus"]["status"],
+        "LOGIN_REQUIRED"
+    );
+    assert_eq!(
+        answer["result"]["playabilityStatus"]["reason"],
+        "Please sign in"
+    );
     received(&receiver, 3);
 }
 
@@ -645,8 +651,14 @@ fn public_player_keeps_a_gate_answer_when_the_retry_fails() {
     }));
 
     assert_eq!(answer["ok"], true);
-    assert_eq!(answer["result"]["playabilityStatus"]["status"], "LOGIN_REQUIRED");
-    assert_eq!(answer["result"]["playabilityStatus"]["reason"], "Please sign in");
+    assert_eq!(
+        answer["result"]["playabilityStatus"]["status"],
+        "LOGIN_REQUIRED"
+    );
+    assert_eq!(
+        answer["result"]["playabilityStatus"]["reason"],
+        "Please sign in"
+    );
     received(&receiver, 3);
 }
 
@@ -771,7 +783,12 @@ fn public_hls_master_skips_an_audio_stream_without_byte_ranges() {
     });
     let master = call(json!({"type": "hls_master", "playback": playback}));
     assert_eq!(master["ok"], true);
-    assert!(master["result"]["media"][0]["content"].as_str().unwrap().contains("audio-low.mp4"));
+    assert!(
+        master["result"]["media"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("audio-low.mp4")
+    );
 }
 
 #[test]
@@ -796,7 +813,12 @@ fn public_hls_master_reports_an_audio_stream_without_byte_ranges() {
     let master = call(json!({"type": "hls_master", "playback": playback}));
     assert_eq!(master["ok"], false);
     assert_eq!(master["error"]["code"], "invalid_input");
-    assert!(master["error"]["message"].as_str().unwrap().contains("byte ranges"));
+    assert!(
+        master["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("byte ranges")
+    );
 }
 
 #[test]
@@ -940,6 +962,438 @@ fn public_hls_master_skips_drm_protected_streams() {
     });
     let master = call(json!({"type": "hls_master", "playback": playback}));
     assert_eq!(master["ok"], true);
-    assert!(master["result"]["master"].as_str().unwrap().contains("video-136.m3u8"));
-    assert!(!master["result"]["master"].as_str().unwrap().contains("video-137.m3u8"));
+    assert!(
+        master["result"]["master"]
+            .as_str()
+            .unwrap()
+            .contains("video-136.m3u8")
+    );
+    assert!(
+        !master["result"]["master"]
+            .as_str()
+            .unwrap()
+            .contains("video-137.m3u8")
+    );
+}
+
+fn page(name: &str, value: &Value) -> String {
+    format!("<html><script>var {name} = {};</script></html>", value)
+}
+
+#[test]
+fn content_kind_comes_from_player_signals_only() {
+    // A live stream: isLiveContent in video details.
+    let live = call(json!({"type": "parse_player", "json": {
+        "playabilityStatus": {"status": "OK"},
+        "videoDetails": {"videoId": "public-video", "lengthSeconds": "0", "isLiveContent": true}
+    }}));
+    assert_eq!(live["result"]["content_kind"]["kind"], "stream");
+    assert_eq!(live["result"]["content_kind"]["source"], "is_live_content");
+
+    // Upcoming: microformat live-broadcast details say not live yet.
+    let upcoming = call(json!({"type": "parse_player", "json": {
+        "playabilityStatus": {"status": "LIVE_STREAM_OFFLINE"},
+        "videoDetails": {"videoId": "public-video", "lengthSeconds": "0", "isLiveContent": true},
+        "microformat": {"playerMicroformatRenderer": {"liveBroadcastDetails": {"isLiveNow": false, "startTimestamp": "2027-01-02T03:04:05+00:00"}}}
+    }}));
+    assert_eq!(upcoming["result"]["content_kind"]["kind"], "stream");
+    assert_eq!(upcoming["result"]["is_upcoming"], true);
+    assert_eq!(upcoming["result"]["scheduled_start"], 1798859045_u64);
+
+    // A movie: watch-page category "Movies".
+    let movie = call(json!({"type": "parse_player", "json": {
+        "playabilityStatus": {"status": "OK"},
+        "videoDetails": {"videoId": "public-video", "lengthSeconds": "5690"},
+        "microformat": {"playerMicroformatRenderer": {"category": "Movies", "publishDate": "2026-09-10T21:00:32-07:00"}}
+    }}));
+    assert_eq!(movie["result"]["content_kind"]["kind"], "movie");
+    assert_eq!(movie["result"]["content_kind"]["source"], "category");
+    assert_eq!(
+        movie["result"]["published_date"],
+        "2026-09-10T21:00:32-07:00"
+    );
+    assert_eq!(movie["result"]["published_at"], 1789099232_u64);
+
+    // A Short: eligible and portrait formats.
+    let short = call(json!({"type": "parse_player", "json": {
+        "playabilityStatus": {"status": "OK"},
+        "videoDetails": {"videoId": "public-video", "lengthSeconds": "17"},
+        "microformat": {"playerMicroformatRenderer": {"category": "Entertainment", "isShortsEligible": true}},
+        "streamingData": {"adaptiveFormats": [{"itag": 137, "url": "https://stream.example.invalid/v.mp4", "mimeType": "video/mp4", "width": 1080, "height": 1920}]}
+    }}));
+    assert_eq!(short["result"]["content_kind"]["kind"], "short");
+    assert_eq!(short["result"]["content_kind"]["source"], "shorts_eligible");
+
+    // A plain video with details only, no microformat: unknown, never guessed.
+    let plain = call(json!({"type": "parse_player", "json": {
+        "playabilityStatus": {"status": "OK"},
+        "videoDetails": {"videoId": "public-video", "lengthSeconds": "213"}
+    }}));
+    assert_eq!(plain["result"]["content_kind"]["kind"], "unknown");
+    assert!(plain["result"]["content_kind"].get("source").is_none());
+}
+
+#[test]
+fn missing_duration_keeps_chapters_and_storyboards() {
+    let parsed = call(json!({"type": "parse_player", "json": {
+        "playabilityStatus": {"status": "OK"},
+        "videoDetails": {"videoId": "public-video", "lengthSeconds": "0", "shortDescription": "0:00 Intro\n0:20 Middle\n0:40 End"},
+        "storyboards": {"playerStoryboardSpecRenderer": {"spec": "https://i.ytimg.com/sb/public-video/storyboard3_L$L/$N.jpg|160#90#6#3#2#10000#M$M#rs$signature"}},
+        "streamingData": {"adaptiveFormats": [{"itag": 140, "url": "https://stream.example.invalid/a.mp4", "mimeType": "audio/mp4", "approxDurationMs": "60000"}]}
+    }}));
+    assert_eq!(parsed["result"]["duration_seconds"], 60.0);
+    assert_eq!(parsed["result"]["chapters"].as_array().unwrap().len(), 3);
+    assert_eq!(parsed["result"]["chapters"][2]["end_seconds"], 60.0);
+    assert!(
+        parsed["result"]["storyboard"]["sheets"]
+            .as_array()
+            .unwrap()
+            .len()
+            == 1
+    );
+}
+
+#[test]
+fn cipher_only_formats_are_kept_with_their_dimensions_and_n() {
+    let parsed = call(json!({"type": "parse_player", "json": {
+        "playabilityStatus": {"status": "OK"},
+        "videoDetails": {"videoId": "public-video", "lengthSeconds": "60"},
+        "streamingData": {"adaptiveFormats": [{
+            "itag": 137,
+            "signatureCipher": "s=abc%3D&sp=sig&url=https%3A%2F%2Fstream.example.invalid%2Fv.mp4%3Fn%3Dchallenge%26expire%3D1800000000",
+            "mimeType": "video/mp4; codecs=\"avc1.640028\"",
+            "width": 1920, "height": 1080
+        }]}
+    }}));
+    assert_eq!(parsed["result"]["formats"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        parsed["result"]["formats"][0]["cipher"]["url"],
+        "https://stream.example.invalid/v.mp4?n=challenge&expire=1800000000"
+    );
+    assert_eq!(parsed["result"]["formats"][0]["cipher"]["s"], "abc=");
+    assert!(parsed["result"]["formats"][0].get("url").is_none());
+    let n = call(json!({"type": "n_parameters", "playback": parsed["result"]}));
+    assert_eq!(n["result"], json!(["challenge"]));
+    let replaced = call(
+        json!({"type": "replace_n", "playback": parsed["result"], "solved": {"challenge": "solved"}}),
+    );
+    assert_eq!(
+        replaced["result"]["formats"][0]["cipher"]["url"],
+        "https://stream.example.invalid/v.mp4?n=solved&expire=1800000000"
+    );
+}
+
+#[test]
+fn malformed_storyboard_from_a_host_does_not_panic() {
+    let playback = json!({
+        "video_id": "public-video",
+        "duration_seconds": 60.0,
+        "formats": [],
+        "watchtime_url": null,
+        "storyboard": {"level": 0, "duration_seconds": 60.0, "interval_seconds": 10.0, "count": 999,
+            "width": 160, "height": 90, "columns": 3, "rows": 2, "sheets": ["https://i.ytimg.com/sb/x/M0.jpg"]}
+    });
+    let answer = call(json!({"type": "hls_master", "playback": playback}));
+    assert_eq!(answer["ok"], false);
+}
+
+#[test]
+fn parser_uses_the_fallback_video_id_for_a_refused_answer() {
+    let answer = call(json!({"type": "parse_player", "video_id": "dQw4w9WgXcQ",
+        "json": {"playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "Sign in"}}}));
+    assert_eq!(answer["result"]["video_id"], "dQw4w9WgXcQ");
+    assert_eq!(answer["result"]["content_kind"]["kind"], "unknown");
+}
+
+#[test]
+fn parse_cards_reads_tv_lockups_tiles_and_web_cards() {
+    let answer = json!({"contents": [
+        {"shelfRenderer": {"title": {"simpleText": "Recommended"}, "tvhtml5ShelfRendererType": "TVHTML5_SHELF_RENDERER_TYPE_SHORTS", "content": {"horizontalListRenderer": {"items": [
+            {"tileRenderer": {"contentType": "TILE_CONTENT_TYPE_SHORTS", "contentId": "short000001", "onSelectCommand": {"reelWatchEndpoint": {"videoId": "short000001"}}, "metadata": {"tileMetadataRenderer": {"title": {"simpleText": "A Short"}}}}}
+        ]}}}},
+        {"shelfRenderer": {"title": {"simpleText": "Shows"}, "content": {"horizontalListRenderer": {"items": [
+            {"lockupViewModel": {"contentType": "LOCKUP_CONTENT_TYPE_MOVIE", "contentId": "movie000001", "rendererContext": {"commandContext": {"onTap": {"innertubeCommand": {"watchEndpoint": {"videoId": "movie000001"}}}}}, "contentImage": {"thumbnailViewModel": {"image": {"sources": []}, "overlays": []}}, "metadata": {"lockupMetadataViewModel": {"title": {"content": "A Movie"}}}}},
+            {"lockupViewModel": {"contentType": "LOCKUP_CONTENT_TYPE_VIDEO", "contentId": "video000001", "rendererContext": {"commandContext": {"onTap": {"innertubeCommand": {"watchEndpoint": {"videoId": "video000001"}}}}}, "contentImage": {"thumbnailViewModel": {"image": {"sources": []}, "overlays": [{"thumbnailBottomOverlayViewModel": {"badges": [{"thumbnailBadgeViewModel": {"badgeStyle": "THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE", "text": "LIVE"}}]}}]}}, "metadata": {"lockupMetadataViewModel": {"title": {"content": "Live Now"}}}}},
+            {"lockupViewModel": {"contentType": "LOCKUP_CONTENT_TYPE_SHOW", "contentId": "PLshow", "metadata": {"lockupMetadataViewModel": {"title": {"content": "A Show"}}}, "rendererContext": {"commandContext": {"onTap": {"innertubeCommand": {"browseEndpoint": {"browseId": "VLPLshow"}}}}}}}
+        ]}}}},
+        {"videoRenderer": {"videoId": "video000002", "title": {"runs": [{"text": "Plain"}]}, "thumbnailOverlays": [{"thumbnailOverlayTimeStatusRenderer": {"text": {"simpleText": "3:00"}, "style": "DEFAULT"}}]}},
+        {"movieRenderer": {"videoId": "movie000002", "title": {"runs": [{"text": "Movie card"}]}, "lengthText": {"simpleText": "1:34:50"}}},
+        {"shortsLockupViewModel": {"entityId": "shorts-shelf-item-short000002", "onTap": {"innertubeCommand": {"reelWatchEndpoint": {"videoId": "short000002"}}}}}
+    ]});
+    let cards = call(json!({"type": "parse_cards", "json": answer}));
+    assert_eq!(cards["ok"], true);
+    let items = cards["result"].as_array().unwrap();
+    let kinds = items
+        .iter()
+        .map(|card| {
+            (
+                card["id"].as_str().unwrap(),
+                card["content_kind"]["kind"].as_str().unwrap(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        kinds,
+        vec![
+            ("short000001", "short"),
+            ("movie000001", "movie"),
+            ("video000001", "stream"),
+            ("video000002", "video"),
+            ("movie000002", "movie"),
+            ("short000002", "short")
+        ]
+    );
+    assert_eq!(
+        items[0]["shelf"]["kind"],
+        "TVHTML5_SHELF_RENDERER_TYPE_SHORTS"
+    );
+    assert_eq!(items[0]["shelf"]["title"], "Recommended");
+    assert_eq!(items[1]["shelf"]["title"], "Shows");
+    assert_eq!(items[1]["content_type"], "LOCKUP_CONTENT_TYPE_MOVIE");
+    assert_eq!(items[1]["shelf"]["kind"], Value::Null);
+    assert_eq!(items[2]["duration_seconds"], Value::Null);
+    assert_eq!(items[3]["duration_seconds"], 180.0);
+    assert_eq!(items[4]["duration_seconds"], 5690.0);
+    // The playlist lockup is not a video card.
+    assert!(items.iter().all(|card| card["id"] != "PLshow"));
+}
+
+#[test]
+fn parse_cards_leaves_untyped_cards_unknown() {
+    // A lockup with no content type, no badge style and no reel endpoint gives no kind.
+    let cards = call(
+        json!({"type": "parse_cards", "json": {"lockupViewModel": {"contentId": "video000001",
+        "metadata": {"lockupMetadataViewModel": {"title": {"content": "Untyped"}}},
+        "rendererContext": {"commandContext": {"onTap": {"innertubeCommand": {"watchEndpoint": {"videoId": "video000001"}}}}}}}}),
+    );
+    assert_eq!(cards["result"][0]["content_kind"]["kind"], "unknown");
+    assert!(cards["result"][0]["content_kind"].get("source").is_none());
+    // A plain videoRenderer is YouTube's ordinary-video card.
+    let cards = call(
+        json!({"type": "parse_cards", "json": {"videoRenderer": {"videoId": "video000001", "title": {"simpleText": "Plain"}}}}),
+    );
+    assert_eq!(cards["result"][0]["content_kind"]["kind"], "video");
+    assert_eq!(cards["result"][0]["content_kind"]["source"], "renderer");
+}
+
+fn mixed_server(responses: Vec<(u16, &'static str, String)>) -> (String, Receiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        for (status, content_type, body) in responses {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = read_request(&mut stream);
+            sender.send(request).unwrap();
+            let response = format!(
+                "HTTP/1.1 {status} Test\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len(),
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        }
+    });
+    (format!("http://{address}"), receiver)
+}
+
+#[test]
+fn video_merges_watch_page_publish_date_chapters_and_kind() {
+    let watch_html = format!(
+        "{}{}",
+        page(
+            "ytInitialPlayerResponse",
+            &json!({
+                "playabilityStatus": {"status": "OK"},
+                "videoDetails": {"videoId": "dQw4w9WgXcQ", "lengthSeconds": "213"},
+                "microformat": {"playerMicroformatRenderer": {"category": "Music", "publishDate": "2009-10-24T23:57:33-07:00"}}
+            })
+        ),
+        page(
+            "ytInitialData",
+            &json!({
+                "playerOverlays": {"playerOverlayRenderer": {"decoratedPlayerBarRenderer": {"decoratedPlayerBarRenderer": {"playerBar": {"multiMarkersPlayerBarRenderer": {"markersMap": [{"key": "DESCRIPTION_CHAPTERS", "value": {"chapters": [
+                    {"chapterRenderer": {"title": {"simpleText": "Intro"}, "timeRangeStartMillis": 0}},
+                    {"chapterRenderer": {"title": {"simpleText": "Middle"}, "timeRangeStartMillis": 60000}},
+                    {"chapterRenderer": {"title": {"simpleText": "End"}, "timeRangeStartMillis": 120000}}
+                ]}}]}}}}}}
+            })
+        )
+    );
+    let (base_url, receiver) = mixed_server(vec![
+        (200, "application/json", json!({"responseContext": {"visitorData": "anonymous-visitor"}}).to_string()),
+        (200, "application/json", json!({
+            "playabilityStatus": {"status": "OK"},
+            "videoDetails": {"videoId": "dQw4w9WgXcQ", "lengthSeconds": "213", "title": "A Video", "channelId": "UCuAXFkgsw1L7xaCfnd5JJOw", "author": "A Channel"},
+            "streamingData": {"hlsManifestUrl": "https://media.example.invalid/master.m3u8"}
+        }).to_string()),
+        (200, "text/html", watch_html),
+    ]);
+    let answer =
+        call(json!({"type": "video", "config": config(&base_url), "video_id": "dQw4w9WgXcQ"}));
+    assert_eq!(answer["ok"], true);
+    let video = &answer["result"];
+    assert_eq!(video["id"], "dQw4w9WgXcQ");
+    assert_eq!(video["title"], "A Video");
+    assert_eq!(video["channel_id"], "UCuAXFkgsw1L7xaCfnd5JJOw");
+    assert_eq!(video["channel_title"], "A Channel");
+    assert_eq!(video["duration_seconds"], 213.0);
+    assert_eq!(video["published_date"], "2009-10-24T23:57:33-07:00");
+    assert_eq!(video["published_at"], 1256453853_u64);
+    assert_eq!(video["content_kind"]["kind"], "video");
+    assert_eq!(video["content_kind"]["source"], "video_details");
+    assert_eq!(video["chapters"].as_array().unwrap().len(), 3);
+    assert_eq!(video["chapters"][0]["title"], "Intro");
+    assert_eq!(video["chapters"][0]["end_seconds"], 60.0);
+    assert_eq!(video["sources"], json!(["player", "watch_page"]));
+    assert_eq!(video["authenticated"], false);
+    let requests = received(&receiver, 3);
+    assert!(requests[2].starts_with("GET /watch?v=dQw4w9WgXcQ&hl=en"));
+    assert!(
+        requests
+            .iter()
+            .all(|request| !request.contains("Authorization:"))
+    );
+}
+
+#[test]
+fn video_can_skip_the_watch_page_and_keep_the_player_answer_only() {
+    let (base_url, receiver) = mock_server(vec![
+        (
+            200,
+            json!({"responseContext": {"visitorData": "anonymous-visitor"}}),
+        ),
+        (
+            200,
+            json!({
+                "playabilityStatus": {"status": "OK"},
+                "videoDetails": {"videoId": "dQw4w9WgXcQ", "lengthSeconds": "213", "title": "A Video"},
+                "streamingData": {"hlsManifestUrl": "https://media.example.invalid/master.m3u8"}
+            }),
+        ),
+    ]);
+    let answer = call(
+        json!({"type": "video", "config": config(&base_url), "video_id": "dQw4w9WgXcQ", "parts": ["details"]}),
+    );
+    assert_eq!(answer["ok"], true);
+    assert_eq!(answer["result"]["title"], "A Video");
+    assert_eq!(answer["result"]["sources"], json!(["player"]));
+    assert!(answer["result"]["published_date"].is_null());
+    received(&receiver, 2);
+}
+
+#[test]
+fn video_answers_with_the_refusal_when_youtube_refuses_the_video() {
+    let (base_url, _receiver) = mock_server(vec![
+        (
+            200,
+            json!({"responseContext": {"visitorData": "anonymous-visitor"}}),
+        ),
+        (
+            200,
+            json!({"playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "Sign in", "messages": ["Private video"]}}),
+        ),
+        (
+            200,
+            json!({"responseContext": {"visitorData": "second-visitor"}}),
+        ),
+        (
+            200,
+            json!({"playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "Sign in", "messages": ["Private video"]}}),
+        ),
+        (
+            200,
+            json!({"responseContext": {"visitorData": "third-visitor"}}),
+        ),
+        (
+            200,
+            json!({"playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "Sign in", "messages": ["Private video"]}}),
+        ),
+    ]);
+    let answer =
+        call(json!({"type": "video", "config": config(&base_url), "video_id": "dQw4w9WgXcQ"}));
+    assert_eq!(answer["ok"], true);
+    assert_eq!(answer["result"]["id"], "dQw4w9WgXcQ");
+    assert_eq!(answer["result"]["availability"]["status"], "LOGIN_REQUIRED");
+    assert_eq!(
+        answer["result"]["availability"]["messages"],
+        json!(["Private video"])
+    );
+    assert_eq!(answer["result"]["content_kind"]["kind"], "unknown");
+}
+
+#[test]
+fn channel_reads_a_tv_browse_answer() {
+    let browse = json!({"contents": [{"tvSurfaceContentRenderer": {"content": {"sectionListRenderer": {"contents": [{"tvhtml5ShelfRenderer": {"content": {"horizontalListRenderer": {"items": [{"channelHeaderRenderer": {
+        "title": {"simpleText": "A Channel"},
+        "subtitle": {"runs": [{"text": "@achannel"}, {"text": "•"}, {"text": "1.2M subscribers"}]},
+        "avatar": {"thumbnails": [{"url": "https://yt3.ggpht.com/a=s88", "width": 88, "height": 88}]},
+        "backgroundImage": {"sources": [{"url": "https://yt3.ggpht.com/banner", "width": 1280, "height": 720}]},
+        "selectableDescription": {"selectableTextRenderer": {"compactDescription": {"runs": [{"text": "About this channel ...more"}]}}}
+    }}]}}}}]}}}}]});
+    let (base_url, receiver) = mock_server(vec![(200, browse)]);
+    let answer = call(
+        json!({"type": "channel", "config": config(&base_url), "channel_id": "UCuAXFkgsw1L7xaCfnd5JJOw"}),
+    );
+    assert_eq!(answer["ok"], true);
+    let channel = &answer["result"];
+    assert_eq!(channel["id"], "UCuAXFkgsw1L7xaCfnd5JJOw");
+    assert_eq!(channel["title"], "A Channel");
+    assert_eq!(channel["handle"], "@achannel");
+    assert_eq!(channel["subscriber_label"], "1.2M subscribers");
+    assert_eq!(channel["description"], "About this channel ...more");
+    assert_eq!(
+        channel["thumbnails"][0]["url"],
+        "https://yt3.ggpht.com/a=s88"
+    );
+    assert_eq!(channel["banner"]["url"], "https://yt3.ggpht.com/banner");
+    assert_eq!(
+        channel["url"],
+        "https://www.youtube.com/channel/UCuAXFkgsw1L7xaCfnd5JJOw"
+    );
+    assert_eq!(channel["sources"], json!(["browse"]));
+    let requests = received(&receiver, 1);
+    let body = request_body(&requests[0]);
+    assert_eq!(body["browseId"], "UCuAXFkgsw1L7xaCfnd5JJOw");
+    assert_eq!(body["params"], "EgZ2aWRlb3pyBgQKAjoA");
+}
+
+#[test]
+fn channel_falls_back_to_the_channel_page_when_tv_browse_is_refused() {
+    let html = page(
+        "ytInitialData",
+        &json!({
+            "metadata": {"channelMetadataRenderer": {"externalId": "UCuAXFkgsw1L7xaCfnd5JJOw", "title": "A Channel", "description": "About this channel",
+                "avatar": {"thumbnails": [{"url": "https://yt3.ggpht.com/a=s88", "width": 88, "height": 88}]},
+                "vanityChannelUrl": "https://www.youtube.com/@achannel"}}
+        }),
+    );
+    let (base_url, receiver) = mixed_server(vec![
+        (
+            400,
+            "application/json",
+            json!({"error": {"message": "Precondition check failed."}}).to_string(),
+        ),
+        (200, "text/html", html),
+    ]);
+    let answer = call(
+        json!({"type": "channel", "config": config(&base_url), "channel_id": "UCuAXFkgsw1L7xaCfnd5JJOw"}),
+    );
+    assert_eq!(answer["ok"], true);
+    assert_eq!(answer["result"]["title"], "A Channel");
+    assert_eq!(answer["result"]["handle"], "@achannel");
+    assert_eq!(answer["result"]["description"], "About this channel");
+    assert_eq!(answer["result"]["sources"], json!(["channel_page"]));
+    let requests = received(&receiver, 2);
+    assert!(requests[0].starts_with("POST /youtubei/v1/browse"));
+    assert!(requests[1].starts_with("GET /channel/UCuAXFkgsw1L7xaCfnd5JJOw?hl=en"));
+}
+
+#[test]
+fn video_rejects_an_invalid_id_and_answers_without_a_credential() {
+    let answer = call(json!({"type": "video", "video_id": "not an id"}));
+    assert_eq!(answer["ok"], false);
+    assert_eq!(answer["error"]["code"], "invalid_input");
+    let answer = call(json!({"type": "channel", "channel_id": "nope"}));
+    assert_eq!(answer["error"]["code"], "invalid_input");
+    let answer = call(json!({"type": "video"}));
+    assert_eq!(answer["error"]["code"], "invalid_input");
 }

@@ -1,0 +1,619 @@
+//! Typed video cards from catalog answers: TV tiles and lockups, and web video, movie and
+//! Shorts cards. A card's kind comes only from signals YouTube sent.
+
+use crate::chapters::thumbnails;
+use crate::playback::{ContentKind, Thumbnail, text_or_str};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// One video card of a catalog answer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Card {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_seconds: Option<f64>,
+    #[serde(default)]
+    pub thumbnails: Vec<Thumbnail>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_count_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_percent: Option<i64>,
+    pub content_kind: ContentKind,
+    /// YouTube's raw `contentType` string, when the card carries one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_playable: Option<bool>,
+    #[serde(default)]
+    pub badge_labels: Vec<String>,
+    /// The shelf the card was found in, when the answer groups cards in shelves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shelf: Option<Shelf>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Shelf {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// YouTube's shelf type, for example `TVHTML5_SHELF_RENDERER_TYPE_SHORTS`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+}
+
+/// Reads every video card of a `browse`, `search` or `next` answer, in order, with the shelf
+/// it was found in. Cards of other kinds (channels, playlists) are skipped.
+pub fn parse_cards(answer: &Value) -> Vec<Card> {
+    let mut cards = Vec::new();
+    walk(answer, None, &mut cards);
+    cards
+}
+
+fn walk(node: &Value, shelf: Option<&Shelf>, cards: &mut Vec<Card>) {
+    let Some(object) = node.as_object() else {
+        if let Some(list) = node.as_array() {
+            for item in list {
+                walk(item, shelf, cards);
+            }
+        }
+        return;
+    };
+    if let Some(current) = shelf_from(object) {
+        let mut inner = Vec::new();
+        for value in object.values() {
+            walk(value, Some(&current), &mut inner);
+        }
+        cards.extend(inner);
+        return;
+    }
+    let mut found = Vec::new();
+    for (key, value) in object {
+        match key.as_str() {
+            "tileRenderer" => found.extend(tile(value)),
+            "lockupViewModel" => found.extend(lockup(value)),
+            "videoRenderer"
+            | "compactVideoRenderer"
+            | "gridVideoRenderer"
+            | "playlistVideoRenderer"
+            | "pivotVideoRenderer" => found.extend(video(value)),
+            "movieRenderer" | "gridMovieRenderer" => found.extend(movie(value)),
+            "shortsLockupViewModel" | "reelItemRenderer" => found.extend(shorts(value, key)),
+            _ => walk(value, shelf, cards),
+        }
+    }
+    for mut card in found {
+        card.shelf = shelf.cloned();
+        cards.push(card);
+    }
+}
+
+fn shelf_from(object: &serde_json::Map<String, Value>) -> Option<Shelf> {
+    let (key, shelf) = ["shelfRenderer", "richShelfRenderer", "reelShelfRenderer"]
+        .into_iter()
+        .find_map(|key| object.get(key).map(|shelf| (key, shelf)))?;
+    if key == "reelShelfRenderer" {
+        return Some(Shelf {
+            title: text_or_str(&shelf["title"]),
+            kind: Some("reel_shelf".into()),
+        });
+    }
+    let title = text_or_str(&shelf["title"])
+        .or_else(|| text_or_str(&shelf["headerRenderer"]["shelfHeaderRenderer"]["title"]))
+        .or_else(|| text_or_str(&shelf["header"]["richShelfHeaderRenderer"]["title"]));
+    let kind = shelf["tvhtml5ShelfRendererType"]
+        .as_str()
+        .map(str::to_string);
+    Some(Shelf { title, kind })
+}
+
+fn card_kind(
+    content_type: Option<&str>,
+    reel: bool,
+    live: bool,
+    upcoming: bool,
+    style: Option<&str>,
+    renderer: bool,
+) -> ContentKind {
+    if let Some(content_type) = content_type {
+        let upper = content_type.to_ascii_uppercase();
+        if upper.ends_with("_SHORT") || upper.ends_with("_SHORTS") {
+            return ContentKind::new("short", "content_type");
+        }
+        if upper.ends_with("_MOVIE") {
+            return ContentKind::new("movie", "content_type");
+        }
+    }
+    if reel {
+        return ContentKind::new("short", "reel_endpoint");
+    }
+    if style == Some("SHORTS") {
+        return ContentKind::new("short", "time_status");
+    }
+    if live || style == Some("LIVE") {
+        return ContentKind::new("stream", "badge_style");
+    }
+    if upcoming || style == Some("UPCOMING") {
+        return ContentKind::new("stream", "badge_style");
+    }
+    match content_type {
+        Some(content_type) => {
+            let upper = content_type.to_ascii_uppercase();
+            if upper.ends_with("_VIDEO") || upper.ends_with("_MUSIC") {
+                ContentKind::new("video", "content_type")
+            } else {
+                ContentKind::unknown()
+            }
+        }
+        // A plain `videoRenderer` is YouTube's ordinary-video card; movies and Shorts use
+        // their own cards. A card of any other shape with no type stays unknown.
+        None if renderer => ContentKind::new("video", "renderer"),
+        None => ContentKind::unknown(),
+    }
+}
+
+fn tile(tile: &Value) -> Option<Card> {
+    let header = &tile["header"]["tileHeaderRenderer"];
+    let metadata = &tile["metadata"]["tileMetadataRenderer"];
+    let on_select = &tile["onSelectCommand"];
+    let reel = on_select["reelWatchEndpoint"]["videoId"].as_str();
+    let id = on_select["watchEndpoint"]["videoId"]
+        .as_str()
+        .or(reel)
+        .or_else(|| tile["contentId"].as_str())?;
+    let content_type = tile["contentType"].as_str();
+    let overlays = header["thumbnailOverlays"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let status = overlays.iter().find_map(|overlay| {
+        overlay["thumbnailOverlayTimeStatusRenderer"]
+            .as_object()
+            .map(|_| &overlay["thumbnailOverlayTimeStatusRenderer"])
+    });
+    let style = status.and_then(|status| status["style"].as_str());
+    let mut info = Info::default();
+    for (index, line) in metadata["lines"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        for item in line["lineRenderer"]["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let renderer = &item["lineItemRenderer"];
+            if let Some(label) = renderer["badge"]["metadataBadgeRenderer"]["label"].as_str() {
+                info.badges.push(label.to_string());
+            }
+            let runs = renderer["text"]["runs"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            if let Some(channel) = runs
+                .iter()
+                .find(|run| !run["navigationEndpoint"]["browseEndpoint"]["browseId"].is_null())
+            {
+                info.close_label(index);
+                info.channel_id = channel["navigationEndpoint"]["browseEndpoint"]["browseId"]
+                    .as_str()
+                    .map(str::to_string);
+                info.channel_title = channel["text"].as_str().map(str::to_string);
+                continue;
+            }
+            let text = if runs.is_empty() {
+                renderer["text"]["simpleText"].as_str().map(str::to_string)
+            } else {
+                Some(
+                    runs.iter()
+                        .filter_map(|run| run["text"].as_str())
+                        .collect::<String>(),
+                )
+            };
+            match text {
+                Some(text) if !text.trim().is_empty() && text.trim() != "•" => {
+                    info.label.push_str(&text)
+                }
+                _ => info.close_label(index),
+            }
+        }
+        info.close_label(index);
+    }
+    info.finish();
+    let resume_percent = overlays.iter().find_map(|overlay| {
+        overlay["thumbnailOverlayResumePlaybackRenderer"]["percentDurationWatched"].as_i64()
+    });
+    Some(Card {
+        id: id.to_string(),
+        title: text_or_str(&metadata["title"]),
+        channel_id: info.channel_id,
+        channel_title: info.channel_title,
+        duration_seconds: if style == Some("DEFAULT") {
+            status
+                .and_then(|status| text_or_str(&status["text"]))
+                .and_then(|text| parse_duration(&text))
+        } else {
+            None
+        },
+        thumbnails: thumbnails(&header["thumbnail"]["thumbnails"]),
+        view_count_label: info.view_count,
+        published_label: info.published,
+        resume_percent,
+        content_kind: card_kind(content_type, reel.is_some(), false, false, style, false),
+        content_type: content_type.map(str::to_string),
+        is_playable: None,
+        badge_labels: info.badges,
+        shelf: None,
+    })
+}
+
+fn lockup(lockup: &Value) -> Option<Card> {
+    let content_type = lockup["contentType"].as_str();
+    if let Some(content_type) = content_type {
+        let upper = content_type.to_ascii_uppercase();
+        if [
+            "_CHANNEL",
+            "_PLAYLIST",
+            "_SHOW",
+            "_PODCAST",
+            "_ALBUM",
+            "_COURSE",
+            "_STATION",
+            "_PRODUCT",
+            "_GAME",
+        ]
+        .iter()
+        .any(|suffix| upper.ends_with(suffix))
+        {
+            return None;
+        }
+    }
+    let content_id = lockup["contentId"].as_str();
+    let metadata = &lockup["metadata"]["lockupMetadataViewModel"];
+    let image = &lockup["contentImage"];
+    let sources = if image["thumbnailViewModel"]["image"]["sources"].is_null() {
+        &image["collectionThumbnailViewModel"]["primaryThumbnail"]["image"]["sources"]
+    } else {
+        &image["thumbnailViewModel"]["image"]["sources"]
+    };
+    let tap = &lockup["rendererContext"]["commandContext"]["onTap"]["innertubeCommand"];
+    let reel = tap["reelWatchEndpoint"]["videoId"].as_str();
+    let watch = &tap["watchEndpoint"];
+    let id = watch["videoId"].as_str().or(reel).or(content_id)?;
+    // A card with no watch or reel endpoint and a browse id opens a playlist or channel.
+    if watch["videoId"].is_null() && reel.is_none() && !tap["browseEndpoint"]["browseId"].is_null()
+    {
+        return None;
+    }
+    let overlays = image["thumbnailViewModel"]["overlays"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let mut badges = Vec::new();
+    for overlay in &overlays {
+        for badge in overlay["thumbnailBottomOverlayViewModel"]["badges"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain(
+                overlay["thumbnailOverlayBadgeViewModel"]["thumbnailBadges"]
+                    .as_array()
+                    .into_iter()
+                    .flatten(),
+            )
+        {
+            badges.push(&badge["thumbnailBadgeViewModel"]);
+        }
+    }
+    let live = badges
+        .iter()
+        .any(|badge| badge["badgeStyle"].as_str() == Some("THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE"));
+    let upcoming = badges.iter().any(|badge| {
+        badge["badgeStyle"].as_str() == Some("THUMBNAIL_OVERLAY_BADGE_STYLE_UPCOMING")
+    });
+    let duration = badges
+        .iter()
+        .filter_map(|badge| badge["text"].as_str())
+        .find_map(parse_duration);
+    let mut info = Info::default();
+    for part in metadata["metadata"]["contentMetadataViewModel"]["metadataRows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|row| row["metadataParts"].as_array().into_iter().flatten())
+    {
+        let Some(text) = part["text"]["content"].as_str() else {
+            continue;
+        };
+        let described = part["accessibilityLabel"]
+            .as_str()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if info.view_count.is_none()
+            && (is_view_count(text) || described.contains("view") || described.contains("watching"))
+        {
+            info.view_count = Some(text.to_string());
+        } else if info.channel_title.is_none() {
+            info.channel_title = Some(text.to_string());
+            info.channel_id = part
+                .as_object()
+                .and_then(|_| first_descendant(part, "browseEndpoint"))
+                .and_then(|endpoint| endpoint["browseId"].as_str())
+                .map(str::to_string);
+        } else if info.published.is_none() {
+            info.published = Some(text.to_string());
+        }
+    }
+    Some(Card {
+        id: id.to_string(),
+        title: text_or_str(&metadata["title"]),
+        channel_id: info.channel_id,
+        channel_title: info.channel_title,
+        duration_seconds: if live || upcoming { None } else { duration },
+        thumbnails: thumbnails(sources),
+        view_count_label: info.view_count,
+        published_label: info.published,
+        resume_percent: first_descendant(lockup, "percentDurationWatched")
+            .and_then(Value::as_i64)
+            .or_else(|| first_descendant(lockup, "progressPercentage").and_then(Value::as_i64)),
+        content_kind: card_kind(content_type, reel.is_some(), live, upcoming, None, false),
+        content_type: content_type.map(str::to_string),
+        is_playable: None,
+        badge_labels: badges
+            .iter()
+            .filter_map(|badge| badge["text"].as_str())
+            .filter(|text| parse_duration(text).is_none())
+            .map(str::to_string)
+            .collect(),
+        shelf: None,
+    })
+}
+
+fn video(node: &Value) -> Option<Card> {
+    let id = node["videoId"].as_str()?;
+    let byline = ["shortBylineText", "longBylineText", "ownerText"]
+        .iter()
+        .map(|key| &node[*key])
+        .find(|byline| !byline.is_null())
+        .unwrap_or(&Value::Null);
+    let status = node["thumbnailOverlays"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|overlay| {
+            overlay["thumbnailOverlayTimeStatusRenderer"]
+                .as_object()
+                .map(|_| &overlay["thumbnailOverlayTimeStatusRenderer"])
+        });
+    let style = status.and_then(|status| status["style"].as_str());
+    let live = style == Some("LIVE")
+        || node["badges"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|badge| {
+                badge["metadataBadgeRenderer"]["style"].as_str()
+                    == Some("BADGE_STYLE_TYPE_LIVE_NOW")
+            });
+    let upcoming = style == Some("UPCOMING");
+    let duration = if upcoming || live {
+        None
+    } else {
+        status
+            .and_then(|status| text_or_str(&status["text"]))
+            .and_then(|text| parse_duration(&text))
+            .or_else(|| text_or_str(&node["lengthText"]).and_then(|text| parse_duration(&text)))
+    };
+    Some(Card {
+        id: id.to_string(),
+        title: text_or_str(&node["title"]),
+        channel_id: byline["runs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|run| run["navigationEndpoint"]["browseEndpoint"]["browseId"].as_str())
+            .next_back()
+            .map(str::to_string),
+        channel_title: text_or_str(byline),
+        duration_seconds: duration,
+        thumbnails: thumbnails(&node["thumbnail"]["thumbnails"]),
+        view_count_label: text_or_str(&node["shortViewCountText"])
+            .or_else(|| text_or_str(&node["viewCountText"])),
+        published_label: text_or_str(&node["publishedTimeText"]),
+        resume_percent: None,
+        content_kind: card_kind(None, false, live, upcoming, style, true),
+        content_type: None,
+        is_playable: node["isPlayable"].as_bool(),
+        badge_labels: Vec::new(),
+        shelf: None,
+    })
+}
+
+fn movie(node: &Value) -> Option<Card> {
+    let id = node["videoId"].as_str()?;
+    let byline = &node["shortBylineText"];
+    Some(Card {
+        id: id.to_string(),
+        title: text_or_str(&node["title"]),
+        channel_id: byline["runs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|run| run["navigationEndpoint"]["browseEndpoint"]["browseId"].as_str())
+            .next_back()
+            .map(str::to_string),
+        channel_title: text_or_str(byline),
+        duration_seconds: text_or_str(&node["lengthText"]).and_then(|text| parse_duration(&text)),
+        thumbnails: thumbnails(&node["thumbnail"]["thumbnails"]),
+        view_count_label: None,
+        published_label: None,
+        resume_percent: None,
+        content_kind: ContentKind::new("movie", "movie_renderer"),
+        content_type: None,
+        is_playable: None,
+        badge_labels: node["badges"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|badge| {
+                badge["metadataBadgeRenderer"]["label"]
+                    .as_str()
+                    .map(str::to_string)
+            })
+            .collect(),
+        shelf: None,
+    })
+}
+
+fn shorts(node: &Value, key: &str) -> Option<Card> {
+    let tap = &node["onTap"]["innertubeCommand"];
+    let id = node["videoId"]
+        .as_str()
+        .or_else(|| tap["reelWatchEndpoint"]["videoId"].as_str())
+        .or_else(|| {
+            node["entityId"]
+                .as_str()
+                .and_then(|entity| entity.rsplit('-').next())
+        })
+        .filter(|id| !id.is_empty())?;
+    let title = text_or_str(&node["headline"])
+        .or_else(|| text_or_str(&node["overlayMetadata"]["primaryText"]))
+        .or_else(|| node["accessibilityText"].as_str().map(str::to_string));
+    Some(Card {
+        id: id.to_string(),
+        title,
+        channel_id: None,
+        channel_title: None,
+        duration_seconds: None,
+        thumbnails: thumbnails(&node["thumbnail"]["thumbnails"])
+            .into_iter()
+            .chain(thumbnails(
+                &tap["reelWatchEndpoint"]["thumbnail"]["thumbnails"],
+            ))
+            .collect(),
+        view_count_label: None,
+        published_label: None,
+        resume_percent: None,
+        content_kind: ContentKind::new(
+            "short",
+            if key == "shortsLockupViewModel" {
+                "shorts_card"
+            } else {
+                "reel_card"
+            },
+        ),
+        content_type: None,
+        is_playable: None,
+        badge_labels: Vec::new(),
+        shelf: None,
+    })
+}
+
+#[derive(Default)]
+struct Info {
+    channel_id: Option<String>,
+    channel_title: Option<String>,
+    view_count: Option<String>,
+    published: Option<String>,
+    labels: Vec<String>,
+    label: String,
+    badges: Vec<String>,
+}
+
+impl Info {
+    fn close_label(&mut self, index: usize) {
+        let text = self.label.trim().to_string();
+        self.label.clear();
+        if text.is_empty() {
+            return;
+        }
+        if index == 0 && self.channel_title.is_none() {
+            self.channel_title = Some(text);
+        } else {
+            self.labels.push(text);
+        }
+    }
+    fn finish(&mut self) {
+        let meaningful = self
+            .labels
+            .iter()
+            .filter(|label| !label.is_empty() && *label != "•")
+            .cloned()
+            .collect::<Vec<_>>();
+        if let Some(views) = meaningful.iter().find(|label| is_view_count(label)) {
+            self.view_count = Some(views.clone());
+            self.published = meaningful.iter().find(|label| *label != views).cloned();
+        } else if meaningful.len() >= 2 {
+            self.view_count = Some(meaningful[0].clone());
+            self.published = Some(meaningful[1].clone());
+        } else {
+            self.published = meaningful.first().cloned();
+        }
+    }
+}
+
+fn is_view_count(label: &str) -> bool {
+    let lowered = label.to_ascii_lowercase();
+    lowered.contains("view") || lowered.contains("watching")
+}
+
+/// Parses `1:02:03`, `2:03` or `1 hour, 34 minutes` into seconds.
+pub fn parse_duration(text: &str) -> Option<f64> {
+    let text = text.trim();
+    if text.contains(':') {
+        let parts = text.split(':').collect::<Vec<_>>();
+        if !(2..=3).contains(&parts.len()) {
+            return None;
+        }
+        let mut seconds = 0_f64;
+        for part in parts {
+            seconds = seconds * 60.0 + part.trim().parse::<f64>().ok()?;
+        }
+        return Some(seconds);
+    }
+    let lowered = text.to_ascii_lowercase();
+    if !lowered.contains("hour") && !lowered.contains("minute") && !lowered.contains("second") {
+        return None;
+    }
+    let mut total = 0_f64;
+    let words = lowered.split_whitespace().collect::<Vec<_>>();
+    let mut index = 0;
+    while index < words.len() {
+        if let Ok(value) = words[index].parse::<f64>()
+            && let Some(unit) = words.get(index + 1)
+        {
+            if unit.starts_with("hour") {
+                total += value * 3600.0;
+            } else if unit.starts_with("minute") {
+                total += value * 60.0;
+            } else if unit.starts_with("second") {
+                total += value;
+            }
+        }
+        index += 1;
+    }
+    (total > 0.0).then_some(total)
+}
+
+fn first_descendant<'a>(node: &'a Value, key: &str) -> Option<&'a Value> {
+    match node {
+        Value::Object(object) => {
+            if let Some(found) = object.get(key) {
+                return Some(found);
+            }
+            object
+                .values()
+                .find_map(|value| first_descendant(value, key))
+        }
+        Value::Array(items) => items.iter().find_map(|item| first_descendant(item, key)),
+        _ => None,
+    }
+}

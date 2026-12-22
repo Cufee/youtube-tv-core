@@ -45,18 +45,28 @@ pub struct Storyboard {
 }
 
 impl Storyboard {
-    /// Returns the sheet and crop for a time on the media playback clock.
+    /// Returns the sheet and crop for a time on the media playback clock. A malformed level
+    /// from a host returns `None` instead of panicking.
     pub fn thumbnail_at(&self, seconds: f64) -> Option<Thumbnail> {
-        if !seconds.is_finite() || seconds < 0.0 || self.interval_seconds <= 0.0 {
+        if !seconds.is_finite()
+            || seconds < 0.0
+            || self.interval_seconds <= 0.0
+            || self.count <= 0
+            || self.columns <= 0
+            || self.rows <= 0
+            || self.width <= 0
+            || self.height <= 0
+        {
             return None;
         }
         let frame = (seconds / self.interval_seconds)
             .floor()
             .clamp(0.0, (self.count - 1) as f64) as i64;
-        let capacity = self.columns * self.rows;
+        let capacity = self.columns.checked_mul(self.rows)?;
         let cell = frame % capacity;
+        let sheet = self.sheets.get((frame / capacity) as usize)?;
         Some(Thumbnail {
-            url: self.sheets[(frame / capacity) as usize].clone(),
+            url: sheet.clone(),
             width: Some(self.width * self.columns),
             height: Some(self.height * self.rows),
             sprite: Some(SpriteCrop {
@@ -77,8 +87,9 @@ pub struct Timeline {
 }
 
 /// Reads chapter metadata only from the player response's own chapter markers, chapter panels,
-/// and description. A missing marker never triggers a request for a different page.
-pub fn timeline(value: &Value, duration_seconds: f64) -> Timeline {
+/// and description. A missing marker never triggers a request for a different page. A missing
+/// duration keeps the chapters YouTube marked and leaves their end times open.
+pub fn timeline(value: &Value, duration_seconds: Option<f64>) -> Timeline {
     let mut chapters = marker_chapters(value, duration_seconds)
         .or_else(|| panel_chapters(value, duration_seconds))
         .unwrap_or_else(|| {
@@ -130,7 +141,7 @@ pub fn timeline(value: &Value, duration_seconds: f64) -> Timeline {
     }
 }
 
-fn marker_chapters(value: &Value, duration_seconds: f64) -> Option<Vec<Chapter>> {
+fn marker_chapters(value: &Value, duration_seconds: Option<f64>) -> Option<Vec<Chapter>> {
     let markers = value["playerOverlays"]["playerOverlayRenderer"]["decoratedPlayerBarRenderer"]
         ["decoratedPlayerBarRenderer"]["playerBar"]["multiMarkersPlayerBarRenderer"]["markersMap"]
         .as_array()?;
@@ -162,7 +173,7 @@ fn marker_chapters(value: &Value, duration_seconds: f64) -> Option<Vec<Chapter>>
     None
 }
 
-fn panel_chapters(value: &Value, duration_seconds: f64) -> Option<Vec<Chapter>> {
+fn panel_chapters(value: &Value, duration_seconds: Option<f64>) -> Option<Vec<Chapter>> {
     let panels = value["engagementPanels"].as_array()?;
     for panel in panels {
         let renderer = &panel["engagementPanelSectionListRenderer"];
@@ -203,16 +214,14 @@ fn panel_chapters(value: &Value, duration_seconds: f64) -> Option<Vec<Chapter>> 
     None
 }
 
-fn normalize(mut chapters: Vec<Chapter>, duration_seconds: f64) -> Vec<Chapter> {
-    if !duration_seconds.is_finite() || duration_seconds <= 0.0 {
-        return Vec::new();
-    }
+fn normalize(mut chapters: Vec<Chapter>, duration_seconds: Option<f64>) -> Vec<Chapter> {
+    let duration = duration_seconds.filter(|seconds| seconds.is_finite() && *seconds > 0.0);
     chapters.sort_by(|left, right| left.start_seconds.total_cmp(&right.start_seconds));
     chapters.retain(|chapter| {
         !chapter.title.trim().is_empty()
             && chapter.start_seconds.is_finite()
             && chapter.start_seconds >= 0.0
-            && chapter.start_seconds < duration_seconds
+            && duration.is_none_or(|duration| chapter.start_seconds < duration)
     });
     chapters.dedup_by(|right, left| right.start_seconds == left.start_seconds);
     chapters.truncate(500);
@@ -221,12 +230,12 @@ fn normalize(mut chapters: Vec<Chapter>, duration_seconds: f64) -> Vec<Chapter> 
         chapters[index].end_seconds = chapters
             .get(index + 1)
             .map(|next| next.start_seconds)
-            .unwrap_or(duration_seconds);
+            .unwrap_or(duration.unwrap_or(chapters[index].start_seconds));
     }
     chapters
 }
 
-fn description_chapters(description: &str, duration_seconds: f64) -> Vec<Chapter> {
+fn description_chapters(description: &str, duration_seconds: Option<f64>) -> Vec<Chapter> {
     let mut candidates = Vec::new();
     for line in description.lines() {
         match description_line(line) {
@@ -239,7 +248,7 @@ fn description_chapters(description: &str, duration_seconds: f64) -> Vec<Chapter
             None => {
                 if !candidates.is_empty() {
                     let chapters = normalize(candidates.clone(), duration_seconds);
-                    if valid_description_block(&chapters) {
+                    if valid_description_block(&chapters, duration_seconds.is_some()) {
                         return chapters;
                     }
                     candidates.clear();
@@ -248,21 +257,22 @@ fn description_chapters(description: &str, duration_seconds: f64) -> Vec<Chapter
         }
     }
     let chapters = normalize(candidates, duration_seconds);
-    if valid_description_block(&chapters) {
+    if valid_description_block(&chapters, duration_seconds.is_some()) {
         chapters
     } else {
         Vec::new()
     }
 }
 
-fn valid_description_block(chapters: &[Chapter]) -> bool {
+fn valid_description_block(chapters: &[Chapter], has_duration: bool) -> bool {
     chapters.len() >= 3
         && chapters
             .first()
             .is_some_and(|chapter| chapter.start_seconds == 0.0)
-        && chapters
-            .iter()
-            .all(|chapter| chapter.end_seconds - chapter.start_seconds >= 10.0)
+        && (!has_duration
+            || chapters
+                .iter()
+                .all(|chapter| chapter.end_seconds - chapter.start_seconds >= 10.0))
 }
 
 fn description_line(line: &str) -> Option<(f64, String)> {
@@ -307,7 +317,8 @@ fn text(value: &Value) -> String {
         })
 }
 
-fn thumbnails(value: &Value) -> Vec<Thumbnail> {
+/// The valid images of a `thumbnails` array: HTTPS, with positive dimensions.
+pub fn thumbnails(value: &Value) -> Vec<Thumbnail> {
     value
         .as_array()
         .into_iter()
@@ -382,12 +393,9 @@ struct Level {
     signature: String,
 }
 
-fn parse_storyboard(spec: &str, duration_seconds: f64) -> Option<Storyboard> {
-    if spec.is_empty()
-        || spec.len() > 65_536
-        || !duration_seconds.is_finite()
-        || duration_seconds <= 0.0
-    {
+fn parse_storyboard(spec: &str, duration_seconds: Option<f64>) -> Option<Storyboard> {
+    let duration_seconds = duration_seconds.filter(|seconds| seconds.is_finite() && *seconds > 0.0);
+    if spec.is_empty() || spec.len() > 65_536 {
         return None;
     }
     let parts = spec.split('|').collect::<Vec<_>>();
@@ -442,7 +450,7 @@ fn parse_storyboard(spec: &str, duration_seconds: f64) -> Option<Storyboard> {
     }
     Some(Storyboard {
         level: selected.index,
-        duration_seconds,
+        duration_seconds: duration_seconds.unwrap_or(0.0),
         interval_seconds: selected.interval_seconds,
         count: selected.count,
         width: selected.width,
@@ -453,7 +461,7 @@ fn parse_storyboard(spec: &str, duration_seconds: f64) -> Option<Storyboard> {
     })
 }
 
-fn parse_level(raw: &str, index: usize, duration_seconds: f64) -> Option<Level> {
+fn parse_level(raw: &str, index: usize, duration_seconds: Option<f64>) -> Option<Level> {
     let fields = raw.split('#').collect::<Vec<_>>();
     if fields.len() != 8
         || fields[6].is_empty()
@@ -484,7 +492,7 @@ fn parse_level(raw: &str, index: usize, duration_seconds: f64) -> Option<Level> 
         return None;
     }
     let interval_seconds = if interval == 0 {
-        duration_seconds / count as f64
+        duration_seconds? / count as f64
     } else {
         interval as f64 / 1000.0
     };

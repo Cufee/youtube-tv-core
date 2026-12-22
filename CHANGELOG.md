@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.9.0
+
+- Typed video metadata: `parse_player` and the `player` result now carry `content_kind`
+  (`video`, `stream`, `short`, `movie`, `episode` or `unknown`, with the `source` signal),
+  `title`, `description`, `channel_id`, `channel_title`, `published_date`, `published_at`,
+  `is_private`, `is_live_content`, `is_upcoming`, `scheduled_start`, `availability.messages`,
+  `thumbnails` and `sources`, plus the chapters, storyboard, opening thumbnail and captions
+  from the shared typed model.
+- `duration_seconds` is `None` when YouTube gives no usable duration instead of 0, and falls
+  back through video details, microformat and format durations of at least one second. Chapters
+  and storyboards are kept without a duration. `is_upcoming` is read from video details,
+  microformat live-broadcast details and `LIVE_STREAM_OFFLINE`.
+- Formats that carry only a `signatureCipher` are kept with `cipher: {url, s?, sp?}` and no
+  `url`; `n_parameters` and `replace_n` cover them, and `hls_master` skips them.
+- `parse_player` takes an optional `video_id` for a refused answer that names none.
+- `Storyboard.thumbnail_at` checks count, capacity and sheet index and returns `None` on
+  malformed host input instead of panicking.
+- New control operations: `video` (player answer plus the watch page's publish date, chapters,
+  storyboard and thumbnails when the player answer lacks them; `parts` skips the page),
+  `channel` (TV channel browse, channel page fallback), and `parse_cards` (typed video cards
+  from `browse`, `search` and `next` answers with `content_kind` and shelf).
+
 ## 0.8.0
 
 - Anonymous playback retries a sign-in gate (`LOGIN_REQUIRED`) or an `OK` answer with no streams

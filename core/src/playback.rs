@@ -8,11 +8,122 @@ use url::Url;
 
 pub use crate::chapters::{Chapter, SpriteCrop, Storyboard, Thumbnail};
 
+/// What kind of YouTube content a video or a card is. A value is set only from a signal
+/// YouTube sent; anything else stays `unknown`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContentKind {
+    pub kind: String,
+    /// The signal that decided the kind, or `None` when nothing did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+impl ContentKind {
+    pub fn unknown() -> Self {
+        Self {
+            kind: "unknown".into(),
+            source: None,
+        }
+    }
+    pub fn is_unknown(&self) -> bool {
+        self.kind == "unknown" || self.kind.is_empty()
+    }
+    pub fn new(kind: &str, source: &str) -> Self {
+        Self {
+            kind: kind.into(),
+            source: Some(source.into()),
+        }
+    }
+}
+
+/// The typed details of one video: the fields a caller reads from the player model and from
+/// the `video` operation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Video {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_title: Option<String>,
+    /// Seconds, or `None` when YouTube gave no usable duration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_seconds: Option<f64>,
+    /// YouTube's publish date as given: a date or a full timestamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_date: Option<String>,
+    /// Unix seconds, only when the publish date carries a time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<u64>,
+    #[serde(default)]
+    pub content_kind: ContentKind,
+    #[serde(default)]
+    pub is_private: bool,
+    #[serde(default)]
+    pub is_live: bool,
+    #[serde(default)]
+    pub is_live_content: bool,
+    #[serde(default)]
+    pub is_upcoming: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_start: Option<u64>,
+    #[serde(default)]
+    pub availability: Playability,
+    #[serde(default)]
+    pub thumbnails: Vec<Thumbnail>,
+    /// Format dimensions and durations without media URLs.
+    #[serde(default)]
+    pub formats: Vec<FormatSummary>,
+    #[serde(default)]
+    pub chapters: Vec<Chapter>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storyboard: Option<Storyboard>,
+    /// Whether the answer came from the account credential.
+    #[serde(default)]
+    pub authenticated: bool,
+    /// Which sources contributed, for example `["player", "watch_page"]`.
+    #[serde(default)]
+    pub sources: Vec<String>,
+}
+
+impl Video {
+    pub fn empty(id: &str) -> Self {
+        Self {
+            id: id.to_string(),
+            title: None,
+            description: None,
+            channel_id: None,
+            channel_title: None,
+            duration_seconds: None,
+            published_date: None,
+            published_at: None,
+            content_kind: ContentKind::unknown(),
+            is_private: false,
+            is_live: false,
+            is_live_content: false,
+            is_upcoming: false,
+            scheduled_start: None,
+            availability: Playability::default(),
+            thumbnails: Vec::new(),
+            formats: Vec::new(),
+            chapters: Vec::new(),
+            storyboard: None,
+            authenticated: false,
+            sources: Vec::new(),
+        }
+    }
+}
+
 /// The typed media and presentation metadata of one player response.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Playback {
     pub video_id: String,
-    pub duration_seconds: f64,
+    /// Seconds, or `None` when YouTube gave no usable duration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_seconds: Option<f64>,
     pub formats: Vec<StreamFormat>,
     /// The address YouTube credits a watch of the video to the account by.
     pub watchtime_url: Option<String>,
@@ -30,9 +141,29 @@ pub struct Playback {
     #[serde(default)]
     pub is_live: bool,
     #[serde(default)]
-    pub is_upcoming: bool,
+    pub is_live_content: bool,
     #[serde(default)]
+    pub is_upcoming: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_start: Option<u64>,
+    #[serde(default)]
+    pub is_private: bool,
+    #[serde(default)]
+    pub content_kind: ContentKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_date: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<u64>,
+    #[serde(default)]
+    pub thumbnails: Vec<Thumbnail>,
     #[serde(default)]
     pub chapters: Vec<Chapter>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -41,6 +172,37 @@ pub struct Playback {
     pub opening_thumbnail: Option<Thumbnail>,
     #[serde(default)]
     pub captions: Vec<CaptionTrack>,
+    #[serde(default)]
+    pub sources: Vec<String>,
+}
+
+impl Playback {
+    /// The video record this playback carries.
+    pub fn video(&self) -> Video {
+        Video {
+            id: self.video_id.clone(),
+            title: self.title.clone(),
+            description: self.description.clone(),
+            channel_id: self.channel_id.clone(),
+            channel_title: self.channel_title.clone(),
+            duration_seconds: self.duration_seconds,
+            published_date: self.published_date.clone(),
+            published_at: self.published_at,
+            content_kind: self.content_kind.clone(),
+            is_private: self.is_private,
+            is_live: self.is_live,
+            is_live_content: self.is_live_content,
+            is_upcoming: self.is_upcoming,
+            scheduled_start: self.scheduled_start,
+            availability: self.playability.clone(),
+            thumbnails: self.thumbnails.clone(),
+            formats: self.formats.iter().map(FormatSummary::from).collect(),
+            chapters: self.chapters.clone(),
+            storyboard: self.storyboard.clone(),
+            authenticated: self.authenticated,
+            sources: self.sources.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -48,6 +210,8 @@ pub struct Playability {
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    #[serde(default)]
+    pub messages: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,10 +240,61 @@ pub struct AudioTrack {
     pub is_drc: bool,
 }
 
+/// The dimensions and timing of one format, without its media address.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FormatSummary {
+    pub itag: String,
+    pub content: String,
+    pub mime_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codecs: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fps: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bitrate: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approx_duration_ms: Option<f64>,
+}
+
+impl From<&StreamFormat> for FormatSummary {
+    fn from(format: &StreamFormat) -> Self {
+        Self {
+            itag: format.itag.clone(),
+            content: format.content.clone(),
+            mime_type: format.mime_type.clone(),
+            codecs: format.codecs.clone(),
+            width: format.width,
+            height: format.height,
+            fps: format.fps,
+            bitrate: format.bitrate,
+            approx_duration_ms: format.approx_duration_ms,
+        }
+    }
+}
+
+/// A format that carries only an encrypted signature: its address and challenge parameters,
+/// with no directly playable URL.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Cipher {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub s: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sp: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StreamFormat {
     pub itag: String,
-    pub url: String,
+    /// The direct media address, or `None` when the format has only a `cipher`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cipher: Option<Cipher>,
     pub mime_type: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<i64>,
@@ -121,29 +336,42 @@ pub struct StreamFormat {
 
 /// Parses a player response into the shared typed playback model. No other page is requested.
 pub fn parse_player(value: &Value) -> Result<Playback> {
+    parse_player_with_id(value, None)
+}
+
+/// Parses a player response, using `fallback_id` when a refused answer names no video.
+pub fn parse_player_with_id(value: &Value, fallback_id: Option<&str>) -> Result<Playback> {
     let details = &value["videoDetails"];
+    let microformat = &value["microformat"]["playerMicroformatRenderer"];
     let named_video = details["videoId"]
         .as_str()
-        .or_else(|| value["currentVideoEndpoint"]["watchEndpoint"]["videoId"].as_str());
-    // A challenge or unavailable answer carries only playability, so it still parses as a
-    // playback with its status rather than as an unreadable answer.
-    let status = value["playabilityStatus"]["status"].as_str().unwrap_or_default();
+        .or_else(|| value["currentVideoEndpoint"]["watchEndpoint"]["videoId"].as_str())
+        .or_else(|| fallback_id.filter(|id| !id.is_empty()));
+    let status = value["playabilityStatus"]["status"]
+        .as_str()
+        .unwrap_or_default();
     let verdict = !status.is_empty() && status != "OK";
     let video_id = match named_video {
-        Some(video_id) => video_id,
-        None if verdict => "",
-        None => return Err(Error::InvalidResponse("The player answer names no video.".into())),
+        Some(video_id) => video_id.to_string(),
+        None if verdict => String::new(),
+        None => {
+            return Err(Error::InvalidResponse(
+                "The player answer names no video.".into(),
+            ));
+        }
     };
-    let duration = number(&details["lengthSeconds"]).unwrap_or(0.0);
+    let duration = duration(details, microformat, value);
     let mut formats = Vec::new();
     for (content, list) in [
         ("progressive", &value["streamingData"]["formats"]),
         ("", &value["streamingData"]["adaptiveFormats"]),
     ] {
         for format in list.as_array().cloned().unwrap_or_default() {
-            let Some(url) = format["url"].as_str() else {
+            let direct = format["url"].as_str();
+            let cipher = cipher(&format["signatureCipher"]);
+            if direct.is_none() && cipher.is_none() {
                 continue;
-            };
+            }
             let mime_type = format["mimeType"].as_str().unwrap_or("").to_string();
             let content = if content.is_empty() {
                 if mime_type.starts_with("audio") {
@@ -159,7 +387,8 @@ pub fn parse_player(value: &Value) -> Result<Playback> {
                     .as_i64()
                     .map(|itag| itag.to_string())
                     .unwrap_or_default(),
-                url: url.to_string(),
+                url: direct.map(str::to_string),
+                cipher,
                 mime_type: mime_type.clone(),
                 width: format["width"].as_i64(),
                 height: format["height"].as_i64(),
@@ -173,7 +402,11 @@ pub fn parse_player(value: &Value) -> Result<Playback> {
                 index_range: byte_range(&format["indexRange"]),
                 content_length: number(&format["contentLength"])
                     .map(|value| value as i64)
-                    .or_else(|| query_number(url, "clen").map(|value| value as i64)),
+                    .or_else(|| {
+                        direct
+                            .and_then(|url| query_number(url, "clen"))
+                            .map(|value| value as i64)
+                    }),
                 codecs: codecs(&mime_type),
                 content: content.to_string(),
                 is_drc: format["isDrc"].as_bool().unwrap_or(false),
@@ -187,14 +420,50 @@ pub fn parse_player(value: &Value) -> Result<Playback> {
                     .filter_map(|family| family.as_str().map(str::to_string))
                     .collect(),
                 audio_track: audio_track(&format),
-                expires_at: query_number(url, "expire"),
+                expires_at: direct.and_then(|url| query_number(url, "expire")),
             });
         }
     }
 
+    let playability = playability(&value["playabilityStatus"]);
+    let live_details = &microformat["liveBroadcastDetails"];
+    let is_live = details["isLive"].as_bool().unwrap_or(false)
+        || live_details["isLiveNow"].as_bool().unwrap_or(false)
+        || playability.status == "LIVE";
+    let is_live_content = details["isLiveContent"].as_bool().unwrap_or(false);
+    let is_upcoming = details["isUpcoming"].as_bool().unwrap_or(false)
+        || (is_live_content && live_details["isLiveNow"].as_bool() == Some(false))
+        || playability.status == "LIVE_STREAM_OFFLINE";
+    let scheduled_start = timestamp(live_details["startTimestamp"].as_str());
     let timeline = chapters::timeline(value, duration);
+    let title = text_or_str(&details["title"]).or_else(|| text_or_str(&microformat["title"]));
+    let description = details["shortDescription"]
+        .as_str()
+        .map(str::to_string)
+        .or_else(|| text_or_str(&microformat["description"]));
+    let channel_id = details["channelId"]
+        .as_str()
+        .map(str::to_string)
+        .or_else(|| {
+            microformat["externalChannelId"]
+                .as_str()
+                .map(str::to_string)
+        });
+    let channel_title = details["author"]
+        .as_str()
+        .map(str::to_string)
+        .or_else(|| microformat["ownerChannelName"].as_str().map(str::to_string));
+    let published_date = microformat["publishDate"]
+        .as_str()
+        .or_else(|| microformat["uploadDate"].as_str())
+        .map(str::to_string);
+    let published_at = published_date
+        .as_deref()
+        .and_then(|date| timestamp(Some(date)));
+    let thumbnails = chapters::thumbnails(&value["videoDetails"]["thumbnail"]["thumbnails"]);
+    let content_kind = content_kind(is_live_content, is_live, is_upcoming, microformat, &formats);
     Ok(Playback {
-        video_id: video_id.to_string(),
+        video_id,
         duration_seconds: duration,
         formats: formats.clone(),
         watchtime_url: value["playbackTracking"]["videostatsWatchtimeUrl"]["baseUrl"]
@@ -216,33 +485,168 @@ pub fn parse_player(value: &Value) -> Result<Playback> {
             })
             .collect(),
         authenticated: value["authenticated"].as_bool().unwrap_or(false),
-        playability: Playability {
-            status: value["playabilityStatus"]["status"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string(),
-            reason: value["playabilityStatus"]["reason"]
-                .as_str()
-                .or_else(|| {
-                    value["playabilityStatus"]["errorScreen"]["playerErrorMessageRenderer"]
-                        ["reason"]["simpleText"]
-                        .as_str()
-                })
-                .or_else(|| {
-                    value["playabilityStatus"]["errorScreen"]["playerErrorMessageRenderer"]
-                        ["reason"]["runs"][0]["text"]
-                        .as_str()
-                })
-                .map(str::to_string),
-        },
-        is_live: details["isLive"].as_bool().unwrap_or(false),
-        is_upcoming: details["isUpcoming"].as_bool().unwrap_or(false),
-        title: details["title"].as_str().map(str::to_string),
+        playability,
+        is_live,
+        is_live_content,
+        is_upcoming,
+        scheduled_start,
+        is_private: details["isPrivate"].as_bool().unwrap_or(false),
+        content_kind,
+        title,
+        description,
+        channel_id,
+        channel_title,
+        published_date,
+        published_at,
+        thumbnails,
         chapters: timeline.chapters,
         storyboard: timeline.storyboard,
         opening_thumbnail: timeline.opening_thumbnail,
         captions: captions(value),
+        sources: vec!["player".into()],
     })
+}
+
+/// The kind from a player answer or watch page: stream, short, movie, video or unknown.
+/// No title, duration, thumbnail shape or channel name decides it.
+pub fn content_kind(
+    is_live_content: bool,
+    is_live: bool,
+    is_upcoming: bool,
+    microformat: &Value,
+    formats: &[StreamFormat],
+) -> ContentKind {
+    if is_live_content || is_live || is_upcoming {
+        return ContentKind::new("stream", "is_live_content");
+    }
+    if microformat["category"].as_str() == Some("Movies") {
+        return ContentKind::new("movie", "category");
+    }
+    let portrait = formats.iter().any(|format| {
+        format.content != "audio_only"
+            && format.width.is_some_and(|width| width > 0)
+            && format.height.is_some_and(|height| height > 0)
+            && format.width < format.height
+    });
+    if microformat["isShortsEligible"].as_bool() == Some(true) && portrait {
+        return ContentKind::new("short", "shorts_eligible");
+    }
+    if microformat["category"].is_string() || microformat["publishDate"].is_string() {
+        return ContentKind::new("video", "video_details");
+    }
+    ContentKind::unknown()
+}
+
+fn duration(details: &Value, microformat: &Value, value: &Value) -> Option<f64> {
+    let direct =
+        number(&details["lengthSeconds"]).or_else(|| number(&microformat["lengthSeconds"]));
+    if let Some(seconds) = direct.filter(|seconds| *seconds > 0.0) {
+        return Some(seconds);
+    }
+    let streaming = &value["streamingData"];
+    streaming["formats"]
+        .as_array()
+        .into_iter()
+        .chain(streaming["adaptiveFormats"].as_array())
+        .flatten()
+        .filter_map(|format| number(&format["approxDurationMs"]))
+        .find(|ms| *ms >= 1000.0)
+        .map(|ms| (ms / 1000.0).round())
+}
+
+fn cipher(value: &Value) -> Option<Cipher> {
+    let raw = value.as_str()?;
+    let mut url = None;
+    let mut s = None;
+    let mut sp = None;
+    for (key, value) in url::form_urlencoded::parse(raw.as_bytes()) {
+        match key.as_ref() {
+            "url" => url = Some(value.into_owned()),
+            "s" => s = Some(value.into_owned()),
+            "sp" => sp = Some(value.into_owned()),
+            _ => {}
+        }
+    }
+    Some(Cipher { url: url?, s, sp })
+}
+
+/// A `text` object: a plain string, `simpleText`, `runs` or `content`.
+pub fn text_or_str(value: &Value) -> Option<String> {
+    value
+        .as_str()
+        .map(str::to_string)
+        .or_else(|| value["simpleText"].as_str().map(str::to_string))
+        .or_else(|| value["content"].as_str().map(str::to_string))
+        .or_else(|| {
+            let runs = value["runs"].as_array()?;
+            let text = runs
+                .iter()
+                .filter_map(|run| run["text"].as_str())
+                .collect::<String>();
+            (!text.is_empty()).then_some(text)
+        })
+}
+
+fn playability(value: &Value) -> Playability {
+    let reason = value["reason"]
+        .as_str()
+        .map(str::to_string)
+        .or_else(|| text_or_str(&value["errorScreen"]["playerErrorMessageRenderer"]["reason"]));
+    let messages = value["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|message| message.as_str().map(str::to_string))
+        .collect();
+    Playability {
+        status: value["status"].as_str().unwrap_or_default().to_string(),
+        reason,
+        messages,
+    }
+}
+
+/// Parses an RFC 3339 timestamp into Unix seconds. A date with no time yields `None`, so a
+/// date-only value is never shifted by a timezone.
+pub fn timestamp(value: Option<&str>) -> Option<u64> {
+    let value = value?.trim();
+    let (date, rest) = value.split_once('T')?;
+    let mut date_parts = date.split('-');
+    let year = date_parts.next()?.parse::<i64>().ok()?;
+    let month = date_parts.next()?.parse::<i64>().ok()?;
+    let day = date_parts.next()?.parse::<i64>().ok()?;
+    let (clock, offset) = match rest.find(['+', '-']) {
+        Some(index) => (&rest[..index], &rest[index..]),
+        None => (rest.trim_end_matches(['Z', 'z']), ""),
+    };
+    let mut time_parts = clock.split(':');
+    let hour = time_parts.next()?.parse::<i64>().ok()?;
+    let minute = time_parts.next()?.parse::<i64>().ok()?;
+    let second = time_parts
+        .next()
+        .unwrap_or("0")
+        .split('.')
+        .next()?
+        .parse::<i64>()
+        .ok()?;
+    let mut seconds =
+        days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second;
+    if let Some((sign, clock)) = offset.split_at_checked(1)
+        && let Some((oh, om)) = clock.split_once(':')
+    {
+        let (oh, om) = (oh.parse::<i64>().ok()?, om.parse::<i64>().ok()?);
+        let delta = oh * 3600 + om * 60;
+        seconds += if sign == "+" { -delta } else { delta };
+    }
+    u64::try_from(seconds).ok()
+}
+
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let yoe = year - era * 400;
+    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
 }
 
 fn audio_track(format: &Value) -> Option<AudioTrack> {
@@ -314,7 +718,7 @@ fn expiry(value: &Value, formats: &[StreamFormat]) -> Option<u64> {
     let from_urls = value["streamingData"]["hlsManifestUrl"]
         .as_str()
         .into_iter()
-        .chain(formats.iter().map(|format| format.url.as_str()))
+        .chain(formats.iter().filter_map(|format| format.url.as_deref()))
         .filter_map(|url| query_number(url, "expire"))
         .min();
     let fallback = number(&value["streamingData"]["expiresInSeconds"]).map(|seconds| {
