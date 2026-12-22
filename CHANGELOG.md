@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.2
+
+- `channel` reads the banner from `backgroundImage.thumbnails` as well as `sources` (and from
+  the TV `tvBanner` and `banner` shapes), preferring the largest valid image.
+- `channel` strips the TV header's trailing " ...more" prompt from the description.
+- Includes the 0.9.1 `parse_cards` fix: ad subtrees and explicitly non-video tiles and lockups
+  are excluded, while an unknown-kind video is kept.
+
 ## 0.9.1
 
 - `parse_cards` returns only video cards. Ad subtrees (`adSlotRenderer`, `inFeedAdLayoutRenderer`

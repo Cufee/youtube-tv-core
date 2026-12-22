@@ -1339,7 +1339,7 @@ fn channel_reads_a_tv_browse_answer() {
     assert_eq!(channel["title"], "A Channel");
     assert_eq!(channel["handle"], "@achannel");
     assert_eq!(channel["subscriber_label"], "1.2M subscribers");
-    assert_eq!(channel["description"], "About this channel ...more");
+    assert_eq!(channel["description"], "About this channel");
     assert_eq!(
         channel["thumbnails"][0]["url"],
         "https://yt3.ggpht.com/a=s88"
@@ -1451,4 +1451,83 @@ fn parse_cards_keeps_an_unknown_kind_video() {
     assert_eq!(cards["result"][0]["id"], "video000001");
     assert_eq!(cards["result"][0]["content_kind"]["kind"], "unknown");
     assert!(cards["result"][0]["content_kind"].get("source").is_none());
+}
+
+#[test]
+fn channel_reads_the_banner_from_background_image_thumbnails_and_drops_the_more_prompt() {
+    // The TV header names its banner under `thumbnails`, and its compact description ends in
+    // the UI's " ...more" prompt. The largest valid banner wins and the prompt is removed.
+    let browse = json!({"contents": {"channelHeaderRenderer": {
+        "title": {"simpleText": "Example"},
+        "backgroundImage": {"thumbnails": [
+            {"url": "https://example.invalid/banner-small", "width": 320, "height": 180},
+            {"url": "https://example.invalid/banner", "width": 1920, "height": 1080},
+            {"url": "http://example.invalid/banner-http", "width": 3840, "height": 2160},
+            {"url": "https://example.invalid/banner-nodims"}
+        ]},
+        "selectableDescription": {"selectableTextRenderer": {"compactDescription": {"runs": [{"text": "About"}, {"text": " ...more"}]}}}
+    }}});
+    let (base_url, _receiver) = mock_server(vec![(200, browse)]);
+    let answer = call(
+        json!({"type": "channel", "config": config(&base_url), "channel_id": "UCuAXFkgsw1L7xaCfnd5JJOw"}),
+    );
+    assert_eq!(answer["ok"], true);
+    let channel = &answer["result"];
+    assert_eq!(channel["banner"]["url"], "https://example.invalid/banner");
+    assert_eq!(channel["banner"]["width"], 1920);
+    assert_eq!(channel["banner"]["height"], 1080);
+    assert_eq!(channel["description"], "About");
+}
+
+#[test]
+fn channel_reads_a_banner_from_sources_and_keeps_a_description_without_the_prompt() {
+    let browse = json!({"contents": {"channelHeaderRenderer": {
+        "title": {"simpleText": "Example"},
+        "backgroundImage": {"sources": [
+            {"url": "https://example.invalid/banner-small", "width": 640, "height": 360},
+            {"url": "https://example.invalid/banner", "width": 1280, "height": 720}
+        ]},
+        "selectableDescription": {"selectableTextRenderer": {"compactDescription": {"runs": [{"text": "About this channel"}]}}}
+    }}});
+    let (base_url, _receiver) = mock_server(vec![(200, browse)]);
+    let answer = call(
+        json!({"type": "channel", "config": config(&base_url), "channel_id": "UCuAXFkgsw1L7xaCfnd5JJOw"}),
+    );
+    assert_eq!(
+        answer["result"]["banner"]["url"],
+        "https://example.invalid/banner"
+    );
+    assert_eq!(answer["result"]["description"], "About this channel");
+}
+
+#[test]
+fn channel_fixture_from_the_apple_bindings_reads_its_banner_and_description() {
+    let path = std::path::Path::new(
+        "/Users/vovko/Projects/youtube-tv-apple/Tests/YouTubeTVKitTests/Fixtures/channel.json",
+    );
+    if !path.exists() {
+        return;
+    }
+    let fixture: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let (base_url, _receiver) = mock_server(vec![(200, fixture)]);
+    let answer = call(
+        json!({"type": "channel", "config": config(&base_url), "channel_id": "UCuAXFkgsw1L7xaCfnd5JJOw"}),
+    );
+    let channel = &answer["result"];
+    assert!(
+        channel["banner"]["url"]
+            .as_str()
+            .is_some_and(|url| url.starts_with("https://yt3.googleusercontent.com/"))
+    );
+    assert!(channel["banner"]["width"].as_i64().unwrap() >= 1280);
+    assert!(
+        channel["description"]
+            .as_str()
+            .is_some_and(|description| !description.contains("...more"))
+    );
+    assert!(
+        channel["description"]
+            .as_str()
+            .is_some_and(|description| description.starts_with("WWE on YouTube"))
+    );
 }

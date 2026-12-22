@@ -449,12 +449,12 @@ pub fn channel_browse(answer: &Value, channel_id: &str) -> Option<Channel> {
             .find(|part| Some(*part) != channel.handle.as_ref() && !part.starts_with('@'))
             .cloned();
         channel.thumbnails = chapters::thumbnails(&header["avatar"]["thumbnails"]);
-        channel.banner = chapters::thumbnails(&header["backgroundImage"]["sources"])
-            .into_iter()
-            .next();
+        // The TV header names its banner under `thumbnails`; other shapes use `sources`.
+        channel.banner = largest_banner(&header["backgroundImage"]);
         channel.description = text_or_str(
             &header["selectableDescription"]["selectableTextRenderer"]["compactDescription"],
-        );
+        )
+        .map(|description| strip_more_prompt(&description));
     } else {
         let tabbed = first_descendant(answer, "c4TabbedHeaderRenderer");
         let metadata = &answer["metadata"]["channelMetadataRenderer"];
@@ -472,17 +472,17 @@ pub fn channel_browse(answer: &Value, channel_id: &str) -> Option<Channel> {
         if let Some(tabbed) = tabbed {
             channel.thumbnails = chapters::thumbnails(&tabbed["avatar"]["thumbnails"]);
             channel.subscriber_label = text_or_str(&tabbed["subscriberCountText"]);
-            channel.banner = chapters::thumbnails(
-                &tabbed["tvBanner"]["imageBannerViewModel"]["image"]["sources"],
-            )
+            channel.banner = [
+                &tabbed["tvBanner"]["imageBannerViewModel"]["image"],
+                &tabbed["banner"],
+            ]
             .into_iter()
-            .chain(chapters::thumbnails(&tabbed["banner"]["thumbnails"]))
-            .next();
+            .find_map(largest_banner);
         }
         if channel.thumbnails.is_empty() {
             channel.thumbnails = chapters::thumbnails(&metadata["avatar"]["thumbnails"]);
         }
-        channel.description = metadata["description"].as_str().map(str::to_string);
+        channel.description = metadata["description"].as_str().map(strip_more_prompt);
     }
     (channel.title.is_some() || channel.description.is_some() || !channel.thumbnails.is_empty())
         .then_some(channel)
@@ -498,20 +498,14 @@ pub fn channel_page(html: &str, channel_id: &str) -> Option<Channel> {
     }
     let title = text_or_str(&metadata["title"])?;
     let avatar = chapters::thumbnails(&metadata["avatar"]["thumbnails"]);
-    let banner = chapters::thumbnails(&metadata["banner"]["thumbnails"])
-        .into_iter()
-        .next()
-        .or_else(|| {
-            first_descendant(&data, "pageHeaderViewModel").and_then(|header| {
-                chapters::thumbnails(&header["banner"]["image"]["sources"])
-                    .into_iter()
-                    .next()
-            })
-        });
+    let banner = largest_banner(&metadata["banner"]).or_else(|| {
+        first_descendant(&data, "pageHeaderViewModel")
+            .and_then(|header| largest_banner(&header["banner"]["image"]))
+    });
     Some(Channel {
         id: channel_id.to_string(),
         title: Some(title),
-        description: metadata["description"].as_str().map(str::to_string),
+        description: metadata["description"].as_str().map(strip_more_prompt),
         handle: metadata["vanityChannelUrl"]
             .as_str()
             .and_then(|url| url::Url::parse(url).ok())
@@ -526,6 +520,33 @@ pub fn channel_page(html: &str, channel_id: &str) -> Option<Channel> {
         url: format!("https://www.youtube.com/channel/{channel_id}"),
         sources: Vec::new(),
     })
+}
+
+/// The largest valid image of a banner shape: `thumbnails` (TV and channel metadata) or
+/// `sources` (image banner view models).
+fn largest_banner(value: &Value) -> Option<Thumbnail> {
+    chapters::thumbnails(&value["thumbnails"])
+        .into_iter()
+        .chain(chapters::thumbnails(&value["sources"]))
+        .max_by_key(|thumbnail| {
+            (
+                thumbnail.width.unwrap_or(0) * thumbnail.height.unwrap_or(0),
+                thumbnail.width.unwrap_or(0),
+            )
+        })
+}
+
+/// Removes the TV header's "...more" prompt, which is part of the rendered text, not of the
+/// description.
+fn strip_more_prompt(description: &str) -> String {
+    let mut text = description.trim_end().to_string();
+    for suffix in [" ...more", "...More", "...more", "…more", " …more"] {
+        if let Some(stripped) = text.strip_suffix(suffix) {
+            text = stripped.trim_end().to_string();
+            break;
+        }
+    }
+    text
 }
 
 fn first_descendant<'a>(node: &'a Value, key: &str) -> Option<&'a Value> {
