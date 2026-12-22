@@ -73,6 +73,14 @@ fn walk(node: &Value, shelf: Option<&Shelf>, cards: &mut Vec<Card>) {
         cards.extend(inner);
         return;
     }
+    // An ad slot is a separate subtree: its tile or lockup is a sponsored card, not an
+    // organic video of the answer.
+    if object
+        .keys()
+        .any(|key| AD_RENDERERS.contains(&key.as_str()))
+    {
+        return;
+    }
     let mut found = Vec::new();
     for (key, value) in object {
         match key.as_str() {
@@ -92,6 +100,43 @@ fn walk(node: &Value, shelf: Option<&Shelf>, cards: &mut Vec<Card>) {
         card.shelf = shelf.cloned();
         cards.push(card);
     }
+}
+
+/// Renderers that hold a sponsored card or the slot around it.
+const AD_RENDERERS: [&str; 10] = [
+    "adSlotRenderer",
+    "adLayoutRenderer",
+    "inFeedAdLayoutRenderer",
+    "displayAdRenderer",
+    "compactPromotedVideoRenderer",
+    "compactPromotedItemRenderer",
+    "promotedSparklesTextSearchRenderer",
+    "promotedSparklesWebRenderer",
+    "searchPyvRenderer",
+    "statementBannerRenderer",
+];
+
+/// Whether a card's raw `contentType` names something other than a video: a channel, playlist,
+/// show, podcast, album, course, station, product or game. An absent or video-like type is
+/// not excluded, so an unknown-kind video is kept.
+fn non_video_type(content_type: Option<&str>) -> bool {
+    let Some(content_type) = content_type else {
+        return false;
+    };
+    let upper = content_type.to_ascii_uppercase();
+    [
+        "_CHANNEL",
+        "_PLAYLIST",
+        "_SHOW",
+        "_PODCAST",
+        "_ALBUM",
+        "_COURSE",
+        "_STATION",
+        "_PRODUCT",
+        "_GAME",
+    ]
+    .iter()
+    .any(|suffix| upper.ends_with(suffix))
 }
 
 fn shelf_from(object: &serde_json::Map<String, Value>) -> Option<Shelf> {
@@ -161,13 +206,16 @@ fn card_kind(
 fn tile(tile: &Value) -> Option<Card> {
     let header = &tile["header"]["tileHeaderRenderer"];
     let metadata = &tile["metadata"]["tileMetadataRenderer"];
+    let content_type = tile["contentType"].as_str();
+    if non_video_type(content_type) {
+        return None;
+    }
     let on_select = &tile["onSelectCommand"];
     let reel = on_select["reelWatchEndpoint"]["videoId"].as_str();
     let id = on_select["watchEndpoint"]["videoId"]
         .as_str()
         .or(reel)
         .or_else(|| tile["contentId"].as_str())?;
-    let content_type = tile["contentType"].as_str();
     let overlays = header["thumbnailOverlays"]
         .as_array()
         .cloned()
@@ -257,24 +305,8 @@ fn tile(tile: &Value) -> Option<Card> {
 
 fn lockup(lockup: &Value) -> Option<Card> {
     let content_type = lockup["contentType"].as_str();
-    if let Some(content_type) = content_type {
-        let upper = content_type.to_ascii_uppercase();
-        if [
-            "_CHANNEL",
-            "_PLAYLIST",
-            "_SHOW",
-            "_PODCAST",
-            "_ALBUM",
-            "_COURSE",
-            "_STATION",
-            "_PRODUCT",
-            "_GAME",
-        ]
-        .iter()
-        .any(|suffix| upper.ends_with(suffix))
-        {
-            return None;
-        }
+    if non_video_type(content_type) {
+        return None;
     }
     let content_id = lockup["contentId"].as_str();
     let metadata = &lockup["metadata"]["lockupMetadataViewModel"];

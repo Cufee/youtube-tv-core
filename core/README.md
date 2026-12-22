@@ -113,8 +113,10 @@ when that fails.
 `parse_cards` returns `{id, title?, channel_id?, channel_title?, duration_seconds?, thumbnails,
 view_count_label?, published_label?, resume_percent?, content_kind, content_type?, is_playable?,
 badge_labels, shelf?}` for each video card, with `shelf: {title?, kind?}` when the answer groups
-cards in shelves. TV tiles and lockups and web video, movie and Shorts cards are read; channel
-and playlist cards are skipped. A card with no kind signal stays `unknown`.
+cards in shelves. TV tiles and lockups and web video, movie and Shorts cards are read. Ad
+subtrees are skipped, and so are tiles and lockups whose `contentType` is explicitly non-video
+(a channel, playlist, show, podcast, album, course, station, product or game). A video with no
+kind signal is kept and stays `unknown`.
 
 Public catalog calls accept an optional credential and personalize the answer when one is present.
 Account-only catalog pages and every other account operation return the stable error code

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.1
+
+- `parse_cards` returns only video cards. Ad subtrees (`adSlotRenderer`, `inFeedAdLayoutRenderer`
+  and the other ad renderers) are skipped, and tiles and lockups whose `contentType` is
+  explicitly non-video (`_CHANNEL`, `_PLAYLIST`, `_SHOW`, `_PODCAST`, `_ALBUM`, `_COURSE`,
+  `_STATION`, `_PRODUCT`, `_GAME`) are excluded. A card with no type, or a video-like type,
+  is kept, so an unknown-kind video stays `unknown` rather than being dropped.
+
 ## 0.9.0
 
 - Typed video metadata: `parse_player` and the `player` result now carry `content_kind`

@@ -1397,3 +1397,58 @@ fn video_rejects_an_invalid_id_and_answers_without_a_credential() {
     let answer = call(json!({"type": "video"}));
     assert_eq!(answer["error"]["code"], "invalid_input");
 }
+
+#[test]
+fn parse_cards_skips_tiles_whose_content_type_is_not_a_video() {
+    let cards = call(json!({"type": "parse_cards", "json": {"contents": [
+        {"tileRenderer": {"contentId": "UCabcdefghijklmnopqrstuv", "contentType": "TILE_CONTENT_TYPE_CHANNEL"}},
+        {"tileRenderer": {"contentId": "PLexample", "contentType": "TILE_CONTENT_TYPE_PLAYLIST"}},
+        {"tileRenderer": {"contentId": "video000001", "contentType": "TILE_CONTENT_TYPE_VIDEO"}}
+    ]}}));
+    assert_eq!(cards["ok"], true);
+    let items = cards["result"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"], "video000001");
+    assert_eq!(items[0]["content_kind"]["kind"], "video");
+}
+
+#[test]
+fn parse_cards_excludes_ad_subtrees() {
+    let cards = call(
+        json!({"type": "parse_cards", "json": {"adSlotRenderer": {"inFeedAdLayoutRenderer": {"tileRenderer": {"contentId": "advertisement123"}}}}}),
+    );
+    assert_eq!(cards["ok"], true);
+    assert_eq!(cards["result"], json!([]));
+
+    // An ad tile inside an ordinary shelf is skipped while the organic cards stay.
+    let organic = |id: &str, title: &str| {
+        json!({"tileRenderer": {"contentId": id, "contentType": "TILE_CONTENT_TYPE_VIDEO",
+            "metadata": {"tileMetadataRenderer": {"title": {"simpleText": title}}}}})
+    };
+    let ad = json!({"adSlotRenderer": {"fulfillmentContent": {"fulfilledLayout": {"inFeedAdLayoutRenderer": {
+        "renderingContent": {"tileRenderer": {"contentId": "advertisement123", "contentType": "TILE_CONTENT_TYPE_VIDEO",
+            "metadata": {"tileMetadataRenderer": {"title": {"simpleText": "Sponsored"}}}}}}}}}});
+    let answer = json!({"contents": [{"shelfRenderer": {"title": {"simpleText": "Results"},
+        "content": {"horizontalListRenderer": {"items": [organic("video000001", "One"), ad, organic("video000002", "Two")]}}}}]});
+    let cards = call(json!({"type": "parse_cards", "json": answer}));
+    let items = cards["result"].as_array().unwrap();
+    let ids = items
+        .iter()
+        .map(|card| card["id"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, vec!["video000001", "video000002"]);
+    assert!(items.iter().all(|card| card["shelf"]["title"] == "Results"));
+}
+
+#[test]
+fn parse_cards_keeps_an_unknown_kind_video() {
+    // A tile with no content type and no watch endpoint still names a video by content id.
+    let cards = call(
+        json!({"type": "parse_cards", "json": {"tileRenderer": {"contentId": "video000001",
+        "metadata": {"tileMetadataRenderer": {"title": {"simpleText": "No type"}}}}}}),
+    );
+    assert_eq!(cards["result"].as_array().unwrap().len(), 1);
+    assert_eq!(cards["result"][0]["id"], "video000001");
+    assert_eq!(cards["result"][0]["content_kind"]["kind"], "unknown");
+    assert!(cards["result"][0]["content_kind"].get("source").is_none());
+}
