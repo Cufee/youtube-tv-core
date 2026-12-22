@@ -42,12 +42,26 @@ supports. When YouTube still refuses a video, or offers no stream, the answer ca
 `html5_preference` defaults to `HTML5_PREF_WANTS`. A returned HLS manifest is available at
 `streamingData.hlsManifestUrl`. Use the response's `request_headers` when opening its media URLs.
 The `authenticated` boolean says whether the selected answer came from the account credential.
-`parse_player` reads direct progressive and adaptive URLs into the shared playback shape used by
-the other player operations. A refused answer still parses: one without video details has an
-empty `video_id`, and a refusal that carries video details keeps its `video_id` with no formats.
-Read `playabilityStatus` from the player answer to tell a refusal from a playable video.
-`replace_n` percent-encodes each solved value in the query, so pass the raw value the solver
-returned; the challenge key is matched as it appears in the address.
+`parse_player` returns the shared typed playback model used by the other player operations; a
+refused answer without video details still parses, with an empty `video_id` and its
+`playability.status` and reason. A refusal that carries video details keeps its `video_id` with
+no formats. Read `playabilityStatus` from the player answer to tell a refusal from a playable
+video. `replace_n` percent-encodes each solved value in the query, so pass the raw value the
+solver returned; the challenge key is matched as it appears in the address.
+
+The playback result includes `video_id`, `title`, `duration_seconds`, `playability.status` and
+`playability.reason`, `is_live`, `is_upcoming`, `hls_manifest_url`, a conservative Unix `expires_at`,
+`request_headers`, `authenticated`, `formats`, `chapters`, `storyboard`, `opening_thumbnail`, and
+`captions`. Each chapter has `title`, `start_seconds`, `end_seconds`, and `thumbnails`. A thumbnail
+has `url`, `width`, `height`, and, for storyboard frames, `sprite: {x,y,width,height}`. A storyboard
+has `level`, `duration_seconds`, `interval_seconds`, `count`, `width`, `height`, `columns`, `rows`,
+and ordered, expanded `sheets`.
+
+Direct formats include their URL, media type/codecs, dimensions, frame rate, bitrate and average
+bitrate, byte ranges, content length, approximate duration, audio sample rate/channels, DRC, color
+transfer, DRM families, and per-format expiry. Audio tracks include stable `id`, `language_code`,
+`label`, and separate `is_default`, `is_original`, `is_dubbed`, `is_descriptive`, and `is_drc` flags.
+Caption tracks include `id`, `language_code`, `label`, WebVTT `url`, and `is_auto_generated`.
 
 ## Control API
 

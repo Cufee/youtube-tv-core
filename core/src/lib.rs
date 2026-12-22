@@ -5,10 +5,12 @@
 //! solver for YouTube's `n` challenges in their own JavaScript runtime.
 
 pub mod auth;
+pub mod chapters;
 pub mod error;
 pub mod ffi;
 pub mod hls;
 pub mod innertube;
+pub mod playback;
 
 pub use error::{Error, Result};
 

@@ -8,32 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use url::form_urlencoded::Serializer as FormSerializer;
 
-/// The streams of one video, as YouTube's TV client gives them.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Playback {
-    pub video_id: String,
-    pub duration_seconds: f64,
-    pub formats: Vec<StreamFormat>,
-    /// The address YouTube credits a watch of the video to the account by.
-    pub watchtime_url: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StreamFormat {
-    pub itag: String,
-    pub url: String,
-    pub mime_type: String,
-    pub width: Option<i64>,
-    pub height: Option<i64>,
-    pub fps: Option<f64>,
-    pub bitrate: Option<i64>,
-    pub init_range: Option<String>,
-    pub index_range: Option<String>,
-    pub content_length: Option<i64>,
-    pub codecs: Option<String>,
-    /// `progressive`, `video_only` or `audio_only`.
-    pub content: String,
-}
+pub use crate::playback::*;
 
 /// Asks YouTube which account a credential belongs to. The answer also names the account's page.
 pub fn accounts_list(config: &Config, credential: &Credential) -> Result<Value> {
@@ -692,82 +667,16 @@ fn innertube_error(command: &str, error: ureq::Error) -> Error {
     }
 }
 
-/// Reads the streams and the watch-tracking address out of a player answer. A challenge or
-/// unavailable answer without video details still parses, with an empty `video_id`.
-pub fn parse_player(value: &Value) -> Result<Playback> {
-    let details = &value["videoDetails"];
-    let named_video = details["videoId"]
-        .as_str()
-        .or_else(|| value["currentVideoEndpoint"]["watchEndpoint"]["videoId"].as_str());
-    let status = value["playabilityStatus"]["status"].as_str().unwrap_or_default();
-    let verdict = !status.is_empty() && status != "OK";
-    let video_id = match named_video {
-        Some(video_id) => video_id,
-        None if verdict => "",
-        None => return Err(Error::InvalidResponse("The player answer names no video.".into())),
-    };
-    let duration = details["lengthSeconds"]
-        .as_str()
-        .and_then(|seconds| seconds.parse::<f64>().ok())
-        .or_else(|| details["lengthSeconds"].as_f64())
-        .unwrap_or(0.0);
-    let mut formats = Vec::new();
-    for (content, list) in [
-        ("progressive", &value["streamingData"]["formats"]),
-        ("", &value["streamingData"]["adaptiveFormats"]),
-    ] {
-        for format in list.as_array().cloned().unwrap_or_default() {
-            let Some(url) = format["url"].as_str() else {
-                continue;
-            };
-            let mime_type = format["mimeType"].as_str().unwrap_or("").to_string();
-            let content = if content.is_empty() {
-                if mime_type.starts_with("audio") {
-                    "audio_only"
-                } else {
-                    "video_only"
-                }
-            } else {
-                content
-            };
-            formats.push(StreamFormat {
-                itag: format["itag"]
-                    .as_i64()
-                    .map(|itag| itag.to_string())
-                    .unwrap_or_default(),
-                url: url.to_string(),
-                mime_type: mime_type.clone(),
-                width: format["width"].as_i64(),
-                height: format["height"].as_i64(),
-                fps: format["fps"].as_f64(),
-                bitrate: format["bitrate"].as_i64(),
-                init_range: byte_range(&format["initRange"]),
-                index_range: byte_range(&format["indexRange"]),
-                content_length: format["contentLength"].as_i64().or_else(|| {
-                    format["contentLength"]
-                        .as_str()
-                        .and_then(|value| value.parse().ok())
-                }),
-                codecs: codecs(&mime_type),
-                content: content.to_string(),
-            });
-        }
-    }
-    Ok(Playback {
-        video_id: video_id.to_string(),
-        duration_seconds: duration,
-        formats,
-        watchtime_url: value["playbackTracking"]["videostatsWatchtimeUrl"]["baseUrl"]
-            .as_str()
-            .map(str::to_string),
-    })
-}
-
 /// The `n` values in a player answer's stream addresses.
 pub fn n_parameters(playback: &Playback) -> Vec<String> {
     let mut seen = std::collections::BTreeSet::new();
-    for format in &playback.formats {
-        if let Some(n) = query_value(&format.url, "n") {
+    for url in playback
+        .formats
+        .iter()
+        .map(|format| format.url.as_str())
+        .chain(playback.hls_manifest_url.as_deref())
+    {
+        if let Some(n) = query_value(url, "n") {
             seen.insert(n);
         }
     }
@@ -870,23 +779,4 @@ fn query_value(url: &str, name: &str) -> Option<String> {
         let (key, value) = pair.split_once('=')?;
         (key == name).then(|| value.to_string())
     })
-}
-
-fn byte_range(value: &Value) -> Option<String> {
-    let start = value["start"]
-        .as_str()
-        .map(str::to_string)
-        .or_else(|| value["start"].as_i64().map(|v| v.to_string()))?;
-    let end = value["end"]
-        .as_str()
-        .map(str::to_string)
-        .or_else(|| value["end"].as_i64().map(|v| v.to_string()))?;
-    Some(format!("{start}-{end}"))
-}
-
-fn codecs(mime_type: &str) -> Option<String> {
-    let start = mime_type.find("codecs=\"")? + "codecs=\"".len();
-    let rest = &mime_type[start..];
-    let end = rest.find('"')?;
-    Some(rest[..end].to_string())
 }

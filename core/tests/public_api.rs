@@ -798,3 +798,148 @@ fn public_hls_master_reports_an_audio_stream_without_byte_ranges() {
     assert_eq!(master["error"]["code"], "invalid_input");
     assert!(master["error"]["message"].as_str().unwrap().contains("byte ranges"));
 }
+
+#[test]
+fn public_player_parser_returns_typed_chapters_and_storyboards() {
+    let answer = call(json!({
+        "type": "parse_player",
+        "json": {
+            "videoDetails": {
+                "videoId": "tutorial01",
+                "lengthSeconds": "60",
+                "shortDescription": "0:00 Intro\n0:20 Middle\n0:40 End",
+                "thumbnail": {"thumbnails": [{"url": "https://i.ytimg.com/vi/tutorial01/cover.jpg", "width": 336, "height": 188}]}
+            },
+            "storyboards": {"playerStoryboardSpecRenderer": {
+                "spec": "https://i.ytimg.com/sb/tutorial01/storyboard3_L$L/$N.jpg|160#90#6#3#2#10000#M$M#rs$signature"
+            }}
+        }
+    }));
+
+    assert_eq!(answer["ok"], true);
+    assert_eq!(answer["result"]["chapters"].as_array().unwrap().len(), 3);
+    assert_eq!(answer["result"]["chapters"][0]["title"], "Intro");
+    assert_eq!(answer["result"]["chapters"][0]["start_seconds"], 0.0);
+    assert_eq!(answer["result"]["chapters"][0]["end_seconds"], 20.0);
+    assert_eq!(
+        answer["result"]["chapters"][1]["thumbnails"][0]["sprite"]["x"],
+        320
+    );
+    assert_eq!(
+        answer["result"]["chapters"][1]["thumbnails"][0]["sprite"]["y"],
+        0
+    );
+    assert_eq!(answer["result"]["storyboard"]["interval_seconds"], 10.0);
+    assert_eq!(
+        answer["result"]["storyboard"]["sheets"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(answer["result"]["opening_thumbnail"]["width"], 336);
+}
+
+#[test]
+fn live_anonymous_typed_metadata() {
+    if std::env::var_os("YOUTUBETV_LIVE_TESTS").is_none() {
+        return;
+    }
+    let player = call(json!({"type": "player", "video_id": "rfscVS0vtbw"}));
+    assert_eq!(player["ok"], true);
+    let parsed = call(json!({"type": "parse_player", "json": player["result"]}));
+
+    assert_eq!(parsed["ok"], true);
+    assert!(parsed["result"]["duration_seconds"].as_f64().unwrap() > 0.0);
+    assert!(parsed["result"]["chapters"].as_array().unwrap().len() >= 3);
+    assert_eq!(parsed["result"]["chapters"][0]["start_seconds"], 0.0);
+    assert!(
+        parsed["result"]["storyboard"]["sheets"]
+            .as_array()
+            .is_some_and(|sheets| !sheets.is_empty())
+    );
+}
+
+#[test]
+fn public_player_parser_keeps_a_challenge_answer_and_its_reason() {
+    let answer = call(json!({
+        "type": "parse_player",
+        "json": {
+            "playabilityStatus": {
+                "status": "LOGIN_REQUIRED",
+                "errorScreen": {"playerErrorMessageRenderer": {
+                    "reason": {"runs": [{"text": "Sign in to confirm you’re not a bot"}]}
+                }}
+            }
+        }
+    }));
+
+    assert_eq!(answer["ok"], true);
+    assert_eq!(answer["result"]["playability"]["status"], "LOGIN_REQUIRED");
+    assert_eq!(
+        answer["result"]["playability"]["reason"],
+        "Sign in to confirm you’re not a bot"
+    );
+    assert_eq!(answer["result"]["formats"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn public_hls_operations_include_the_manifest_challenge() {
+    let playback = json!({
+        "video_id": "public-video",
+        "duration_seconds": 60.0,
+        "formats": [],
+        "watchtime_url": null,
+        "hls_manifest_url": "https://manifest.example.invalid/master.m3u8?n=manifest-challenge&expire=1900000000"
+    });
+    let n = call(json!({"type": "n_parameters", "playback": playback}));
+    assert_eq!(n["ok"], true);
+    assert_eq!(n["result"], json!(["manifest-challenge"]));
+
+    let replaced = call(json!({
+        "type": "replace_n",
+        "playback": playback,
+        "solved": {"manifest-challenge": "solved"}
+    }));
+    assert_eq!(replaced["ok"], true);
+    assert_eq!(
+        replaced["result"]["hls_manifest_url"],
+        "https://manifest.example.invalid/master.m3u8?n=solved&expire=1900000000"
+    );
+}
+
+#[test]
+fn public_hls_master_skips_drm_protected_streams() {
+    let playback = json!({
+        "video_id": "public-video",
+        "duration_seconds": 60.0,
+        "formats": [
+            {
+                "itag": "140", "url": "https://stream.example.invalid/audio.mp4",
+                "mime_type": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 128000,
+                "init_range": "0-599", "index_range": "600-899", "content_length": 900000,
+                "content": "audio_only"
+            },
+            {
+                "itag": "137", "url": "https://stream.example.invalid/video.mp4",
+                "mime_type": "video/mp4; codecs=\"avc1.640028\"", "bitrate": 5000000,
+                "width": 1920, "height": 1080,
+                "init_range": "0-699", "index_range": "700-1199", "content_length": 5000000,
+                "drm_families": ["FAIRPLAY"],
+                "content": "video_only"
+            },
+            {
+                "itag": "136", "url": "https://stream.example.invalid/video-720.mp4",
+                "mime_type": "video/mp4; codecs=\"avc1.4D401F\"", "bitrate": 2500000,
+                "width": 1280, "height": 720,
+                "init_range": "0-699", "index_range": "700-1199", "content_length": 2500000,
+                "content": "video_only"
+            }
+        ],
+        "watchtime_url": null
+    });
+    let master = call(json!({"type": "hls_master", "playback": playback}));
+    assert_eq!(master["ok"], true);
+    assert!(master["result"]["master"].as_str().unwrap().contains("video-136.m3u8"));
+    assert!(!master["result"]["master"].as_str().unwrap().contains("video-137.m3u8"));
+}

@@ -255,8 +255,12 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
                     ..format
                 })
                 .collect();
+            let hls_manifest_url = playback
+                .hls_manifest_url
+                .map(|url| innertube::replace_n(&url, &solved));
             Ok(serde_json::to_value(innertube::Playback {
                 formats,
+                hls_manifest_url,
                 ..playback
             })?)
         }

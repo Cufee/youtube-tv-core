@@ -29,19 +29,24 @@ pub fn master(playback: &Playback) -> Result<HlsPlaylist> {
     let audio = playback
         .formats
         .iter()
-        .filter(|format| format.content == "audio_only" && has_ranges(format))
+        .filter(|format| {
+            format.content == "audio_only" && has_ranges(format) && format.drm_families.is_empty()
+        })
         .find(|format| format.mime_type.starts_with("audio/mp4"))
         .or_else(|| {
-            playback
-                .formats
-                .iter()
-                .find(|format| format.content == "audio_only" && has_ranges(format))
+            playback.formats.iter().find(|format| {
+                format.content == "audio_only" && has_ranges(format) && format.drm_families.is_empty()
+            })
         })
         .ok_or_else(|| Error::InvalidInput("The playback has no audio stream with byte ranges.".into()))?;
     let videos = playback
         .formats
         .iter()
-        .filter(|format| format.content == "video_only" && has_ranges(format))
+        .filter(|format| {
+            format.content == "video_only"
+                && format.drm_families.is_empty()
+                && has_ranges(format)
+        })
         .collect::<Vec<_>>();
     if videos.is_empty() {
         return Err(Error::InvalidInput("The playback has no separate video stream.".into()));
