@@ -37,6 +37,12 @@ served from the loopback origin, built from the streams' metadata alone):
 - `probe` checks the source media behind a delivery manifest (`kind: "delivery_source"`,
   the first video rendition's source address, with the same 403/429 retry) instead of the
   loopback origin's always-200 master.
+- `player` (and `delivery`) take `delivery_av1: bool` (default `true`), the caller's player
+  AV1 decode capability (`VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)` on Apple).
+  When `false`, AV1 renditions are left out of the delivery master and its
+  `delivery_max_height`/`delivery_max_fps` hints and the delivery source probe, so a player
+  that cannot decode AV1 never selects an AV1 variant; the answer's own `formats` stay
+  intact. The answer echoes `delivery_av1`.
 
 ## 0.10.8
 

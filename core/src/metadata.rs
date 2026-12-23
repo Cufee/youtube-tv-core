@@ -1193,6 +1193,7 @@ pub fn watch_page_diagnostics(
         0,
         "HTML5_PREF_WANTS",
         None,
+        true,
     )?;
     let mut record = playback::parse_player_with_id(&answer, Some(video_id))?.video();
     let player = &answer;

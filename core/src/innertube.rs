@@ -83,6 +83,7 @@ pub fn player(
     signature_timestamp: i64,
     html5_preference: &str,
     signed_in: Option<bool>,
+    delivery_av1: bool,
 ) -> Result<Value> {
     let account = match credential {
         Some(credential) if signed_in != Some(false) => Some(credential),
@@ -144,6 +145,7 @@ pub fn player(
                                 signature_timestamp,
                                 fetched_script,
                                 video_id,
+                                delivery_av1,
                             );
                         }
                         Ok(_) => return Err(error),
@@ -213,6 +215,7 @@ pub fn player(
         signature_timestamp,
         fetched_script,
         video_id,
+        delivery_av1,
     )
 }
 
@@ -225,6 +228,7 @@ fn finish_player(
     signature_timestamp: i64,
     fetched_script: Option<crate::script::PlayerScript>,
     video_id: &str,
+    delivery_av1: bool,
 ) -> Result<Value> {
     let received_at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -262,7 +266,7 @@ fn finish_player(
     // One manifest address a player opens directly, for a playback the core can mux. The
     // delivery is also named on `streamingData.hlsManifestUrl` and `playback.hls_manifest_url`
     // so a host that plays the answer's manifest gets the fast path without choosing it.
-    crate::delivery::attach(&mut answer);
+    crate::delivery::attach(&mut answer, delivery_av1);
     Ok(answer)
 }
 

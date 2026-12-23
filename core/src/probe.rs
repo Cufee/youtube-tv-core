@@ -380,7 +380,7 @@ mod tests {
         delivered.formats[1].index_range = Some("700-1699".into());
         delivered.formats[1].content_length = Some(10_000_000);
         delivered.formats[1].codecs = Some("mp4a.40.2".into());
-        let (url, _, _, _) = crate::delivery::start(&delivered, true).expect("delivery");
+        let (url, _, _, _) = crate::delivery::start(&delivered, true, true).expect("delivery");
         delivered.hls_manifest_url = Some(url);
         let chosen = choose(&delivered, &hls::HlsOptions::default()).unwrap();
         assert_eq!(chosen.kind, "delivery_source");

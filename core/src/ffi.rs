@@ -226,6 +226,9 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
             // gated); `signed_in: true` asks the account first, `signed_in: false` never
             // uses a credential.
             let signed_in = request["signed_in"].as_bool();
+            // Whether the caller's player decodes AV1 (VTIsHardwareDecodeSupported on Apple).
+            // When false, AV1 renditions are left out of the delivery ladder and its hints.
+            let delivery_av1 = request["delivery_av1"].as_bool().unwrap_or(true);
             innertube::player(
                 &config,
                 credential.as_ref(),
@@ -234,6 +237,7 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
                 timestamp,
                 preference,
                 signed_in,
+                delivery_av1,
             )
         }
         Some("browse") => catalog(&config, &request, innertube::browse),
@@ -449,8 +453,9 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
             let playback: innertube::Playback =
                 decode_input(request["playback"].clone(), "playback")?;
             let resolved = request["resolved"].as_bool() == Some(true);
+            let av1 = request["delivery_av1"].as_bool().unwrap_or(true);
             let (url, max_height, max_fps, expires_at) =
-                crate::delivery::start(&playback, !resolved).ok_or_else(|| {
+                crate::delivery::start(&playback, !resolved, av1).ok_or_else(|| {
                     Error::InvalidInput(
                         "The playback has no separate video and audio streams to deliver.".into(),
                     )
@@ -460,6 +465,7 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
                 "max_height": max_height,
                 "max_fps": max_fps,
                 "expires_at": expires_at,
+                "av1": av1,
             }))
         }
         Some("delivery_status") => {

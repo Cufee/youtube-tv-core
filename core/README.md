@@ -135,9 +135,13 @@ The
 delivery address is written to `streamingData.hlsManifestUrl` and `playback.hls_manifest_url`;
 YouTube's own manifest stays in `playback.source_hls_manifest_url`. `probe` checks the source
 media behind a delivery manifest (`kind: "delivery_source"`) rather than the loopback origin.
-The `delivery` operation `{type, playback, resolved?}` starts the origin for a playback and
-returns `{url, max_height, max_fps, expires_at}`; `delivery_status` `{type, url}` returns
-`{valid, expires_at}`.
+The `delivery` operation `{type, playback, resolved?, delivery_av1?}` starts the origin for a
+playback and returns `{url, max_height, max_fps, expires_at, av1}`; `delivery_status`
+`{type, url}` returns `{valid, expires_at}`. `delivery_av1: bool` (default `true`) is the
+caller's player AV1 decode capability: when `false`, AV1 renditions are left out of the
+delivery master, its quality hints and the delivery source probe, so a player that cannot
+decode AV1 never selects an AV1 variant; the answer's own `formats` stay intact, and the
+answer echoes `delivery_av1`.
 
 `player` also returns `playback` (the same typed model as `parse_player`) and `challenges`:
 the addresses that still carry an `n` value (query or path form) or an encrypted signature,

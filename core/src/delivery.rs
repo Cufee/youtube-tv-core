@@ -106,6 +106,8 @@ struct Delivery {
     source_expires_at: Option<u64>,
     /// The last request this delivery answered, so a playback in use keeps its origin alive.
     last_used: Mutex<u64>,
+    /// Whether the player decodes AV1; the delivery ladder excludes AV1 renditions when not.
+    av1: bool,
 }
 
 impl Delivery {
@@ -132,7 +134,7 @@ impl Delivery {
                 _ => return None,
             }
         };
-        let (video, audio) = choose_streams(&playback)?;
+        let (video, audio) = choose_streams(&playback, self.av1)?;
         let streams = Arc::new(Streams { video, audio });
         if let Ok(mut slot) = self.streams.lock() {
             *slot = Some(streams.clone());
@@ -395,8 +397,9 @@ fn codec_rank(codecs: &str) -> u8 {
 
 /// The streams a playback can deliver: every muxable video rendition best first (height, then
 /// codec, frame rate, bitrate; one per height and codec family) and every distinct audio
-/// track, default first.
-fn choose_streams(playback: &Playback) -> Option<(Vec<Stream>, Vec<Stream>)> {
+/// track, default first. When the player does not decode AV1, AV1 renditions are left out of
+/// the delivery ladder (the answer's own `formats` stay intact).
+fn choose_streams(playback: &Playback, av1: bool) -> Option<(Vec<Stream>, Vec<Stream>)> {
     let mut video = Vec::new();
     let mut audio = Vec::new();
     for format in &playback.formats {
@@ -410,6 +413,9 @@ fn choose_streams(playback: &Playback) -> Option<(Vec<Stream>, Vec<Stream>)> {
             continue;
         };
         if format.content == "video_only" {
+            if !av1 && stream.codecs.starts_with("av01") {
+                continue;
+            }
             video.push(stream);
         } else if format.content == "audio_only" {
             audio.push(stream);
@@ -544,7 +550,7 @@ fn stream_of(format: &crate::innertube::StreamFormat, url: &str) -> Option<Strea
 
 /// Whether a challenged playback has at least one muxable video and audio candidate by
 /// metadata alone (its addresses are not resolved yet, so the URL check is skipped).
-fn has_candidates(playback: &Playback) -> bool {
+fn has_candidates(playback: &Playback, av1: bool) -> bool {
     let mut video = false;
     let mut audio = false;
     for format in &playback.formats {
@@ -554,10 +560,13 @@ fn has_candidates(playback: &Playback) -> bool {
         if !format.mime_type.starts_with("video/mp4") && !format.mime_type.starts_with("audio/mp4") {
             continue;
         }
-        if stream_of(format, "https://candidate.example/stream").is_none() {
+        let Some(stream) = stream_of(format, "https://candidate.example/stream") else {
             continue;
-        }
+        };
         if format.content == "video_only" {
+            if !av1 && stream.codecs.starts_with("av01") {
+                continue;
+            }
             video = true;
         } else if format.content == "audio_only" {
             audio = true;
@@ -644,7 +653,11 @@ fn now_secs() -> u64 {
 /// Registers a playback with the origin and returns the address a player opens, its quality
 /// hints and when the origin forgets it. `None` when the playback has no separate MP4 video
 /// and audio streams to serve.
-pub fn start(playback: &Playback, resolve: bool) -> Option<(String, Option<i64>, Option<f64>, u64)> {
+pub fn start(
+    playback: &Playback,
+    resolve: bool,
+    av1: bool,
+) -> Option<(String, Option<i64>, Option<f64>, u64)> {
     if playback.is_live || playback.duration_seconds.is_none_or(|seconds| seconds <= 0.0) {
         return None;
     }
@@ -654,9 +667,9 @@ pub fn start(playback: &Playback, resolve: bool) -> Option<(String, Option<i64>,
     // (a progressive fallback, or only WebM/DRM/broken ranges) is left to its own manifest:
     // before resolve, a challenged answer's eligibility is its candidates' metadata.
     let eligible = if challenged {
-        has_candidates(playback)
+        has_candidates(playback, av1)
     } else {
-        choose_streams(playback).is_some()
+        choose_streams(playback, av1).is_some()
     };
     if !eligible {
         return None;
@@ -677,7 +690,7 @@ pub fn start(playback: &Playback, resolve: bool) -> Option<(String, Option<i64>,
     // The ladder is cached only when its addresses are already final: a challenged answer's
     // raw addresses still carry `n`/signature and must not be served before `resolve` solves
     // them. The hints come from the same selection either way.
-    let ladder = choose_streams(playback);
+    let ladder = choose_streams(playback, av1);
     let cached = if challenged { None } else { ladder.clone() };
     let now = now_secs();
     let delivery = Arc::new(Delivery {
@@ -688,6 +701,7 @@ pub fn start(playback: &Playback, resolve: bool) -> Option<(String, Option<i64>,
         expires_at,
         source_expires_at: playback.expires_at,
         last_used: Mutex::new(now),
+        av1,
     });
     {
         let mut deliveries = server.deliveries.lock().ok()?;
@@ -786,7 +800,7 @@ fn token_of(url: &str) -> Option<&str> {
 /// manifest gets the fast path without choosing it. YouTube's own manifest stays as
 /// `source_hls_manifest_url` on the typed playback. A playback the origin cannot serve (a live
 /// stream, no separate MP4 streams, no complete pair) is left as it was.
-pub fn attach(answer: &mut serde_json::Value) {
+pub fn attach(answer: &mut serde_json::Value, av1: bool) {
     let Some(playback) = answer
         .get("playback")
         .cloned()
@@ -794,7 +808,7 @@ pub fn attach(answer: &mut serde_json::Value) {
     else {
         return;
     };
-    let Some((url, max_height, max_fps, expires_at)) = start(&playback, true) else {
+    let Some((url, max_height, max_fps, expires_at)) = start(&playback, true, av1) else {
         return;
     };
     let Some(object) = answer.as_object_mut() else {
@@ -807,6 +821,7 @@ pub fn attach(answer: &mut serde_json::Value) {
     object.insert("delivery_max_height".into(), serde_json::json!(max_height));
     object.insert("delivery_max_fps".into(), serde_json::json!(max_fps));
     object.insert("delivery_expires_at".into(), serde_json::json!(expires_at));
+    object.insert("delivery_av1".into(), serde_json::json!(av1));
     if let Some(streaming) = object
         .get_mut("streamingData")
         .and_then(|value| value.as_object_mut())
@@ -991,13 +1006,33 @@ mod tests {
             format("137", "video_only", "video/mp4; codecs=\"avc1.640028\"", Some(1080), "https://x/137"),
             format("140", "audio_only", "audio/mp4; codecs=\"mp4a.40.2\"", None, "https://x/140"),
         ]);
-        let (video, audio) = choose_streams(&playback).expect("streams");
+        let (video, audio) = choose_streams(&playback, true).expect("streams");
         assert_eq!(
             video.iter().map(|s| s.itag.as_str()).collect::<Vec<_>>(),
             vec!["401", "137"]
         );
         assert_eq!(audio.len(), 1);
         assert_eq!(audio[0].itag, "140");
+    }
+
+    #[test]
+    fn a_player_without_av1_decode_gets_an_avc_ladder_and_avc_hints() {
+        let playback = playback_of(vec![
+            format("401", "video_only", "video/mp4; codecs=\"av01.0.12M.08\"", Some(2160), "https://x/401"),
+            format("399", "video_only", "video/mp4; codecs=\"av01.0.08M.08\"", Some(1080), "https://x/399"),
+            format("137", "video_only", "video/mp4; codecs=\"avc1.640028\"", Some(1080), "https://x/137"),
+            format("140", "audio_only", "audio/mp4; codecs=\"mp4a.40.2\"", None, "https://x/140"),
+        ]);
+        // With AV1: the AV1 2160p rendition is the top; at 1080p AVC wins the height tie.
+        let (video, _) = choose_streams(&playback, true).expect("streams");
+        assert_eq!(video.iter().map(|s| s.itag.as_str()).collect::<Vec<_>>(), vec!["401", "137", "399"]);
+        // Without AV1: every AV1 rendition is left out; AVC 1080p is the top.
+        let (video, _) = choose_streams(&playback, false).expect("streams");
+        assert_eq!(video.iter().map(|s| s.itag.as_str()).collect::<Vec<_>>(), vec!["137"]);
+        let (_, max_height, _, _) = start(&playback, true, false).expect("delivery");
+        assert_eq!(max_height, Some(1080));
+        // The answer's own formats are not touched by the capability.
+        assert_eq!(playback.formats.len(), 4);
     }
 
     #[test]
@@ -1012,7 +1047,7 @@ mod tests {
         })).unwrap());
         let video = format("137", "video_only", "video/mp4; codecs=\"avc1.640028\"", Some(1080), "https://x/137");
         let playback = playback_of(vec![video, german, english]);
-        let (video, audio) = choose_streams(&playback).expect("streams");
+        let (video, audio) = choose_streams(&playback, true).expect("streams");
         assert_eq!(audio.len(), 2);
         assert_eq!(audio[0].language, "en", "the default track is first");
         assert_eq!(audio[1].language, "de");
@@ -1070,7 +1105,7 @@ mod tests {
             },
             "streamingData": {"hlsManifestUrl": "https://manifest.example/master.m3u8"},
         });
-        attach(&mut answer);
+        attach(&mut answer, true);
         let url = answer["delivery_manifest_url"].as_str().expect("delivery url");
         assert!(url.starts_with("http://127.0.0.1:"), "{url}");
         assert_eq!(answer["delivery_max_height"], 1080);
@@ -1108,6 +1143,7 @@ mod tests {
             expires_at,
             source_expires_at,
             last_used: Mutex::new(last_used),
+            av1: true,
         };
         // A VOD with a known source expiry is kept until then, however long the player goes
         // without a playlist request: its EXT-X-ENDLIST playlist plays direct media, and the
@@ -1173,7 +1209,7 @@ mod tests {
             },
             "streamingData": {"hlsManifestUrl": "https://manifest.example/master.m3u8"},
         });
-        attach(&mut answer);
+        attach(&mut answer, true);
         assert!(answer.get("delivery_manifest_url").is_none());
         assert_eq!(answer["playback"]["hls_manifest_url"], "https://manifest.example/master.m3u8");
         assert!(answer["playback"].get("source_hls_manifest_url").is_none());
