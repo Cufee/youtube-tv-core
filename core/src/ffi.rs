@@ -78,6 +78,7 @@ impl Surface {
                 | "probe"
                 | "hls_media"
                 | "delivery"
+                | "delivery_status"
         );
         let control = matches!(
             operation,
@@ -448,12 +449,25 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
             let playback: innertube::Playback =
                 decode_input(request["playback"].clone(), "playback")?;
             let resolved = request["resolved"].as_bool() == Some(true);
-            let url = crate::delivery::start(&playback, !resolved).ok_or_else(|| {
-                Error::InvalidInput(
-                    "The playback has no separate video and audio streams to deliver.".into(),
-                )
-            })?;
-            Ok(json!({"url": url}))
+            let (url, max_height, max_fps, expires_at) =
+                crate::delivery::start(&playback, !resolved).ok_or_else(|| {
+                    Error::InvalidInput(
+                        "The playback has no separate video and audio streams to deliver.".into(),
+                    )
+                })?;
+            Ok(json!({
+                "url": url,
+                "max_height": max_height,
+                "max_fps": max_fps,
+                "expires_at": expires_at,
+            }))
+        }
+        Some("delivery_status") => {
+            let url = request["url"]
+                .as_str()
+                .ok_or_else(|| missing("url"))?;
+            let (valid, expires_at) = crate::delivery::status(url);
+            Ok(json!({"valid": valid, "expires_at": expires_at}))
         }
         Some("probe") => {
             let playback: innertube::Playback =

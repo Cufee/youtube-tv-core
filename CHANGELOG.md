@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.10.9
+
+Delivery path corrections (v0.10.8's muxed loopback origin is replaced by a standard HLS master
+served from the loopback origin, built from the streams' metadata alone):
+
+- `player` now delivers a standard HLS master from the core's loopback origin: one audio group
+  with every distinct audio track as an `EXT-X-MEDIA` rendition (language, label, DEFAULT on
+  the declared default), and every muxable video rendition ordered height-first (AV1 2160p above
+  AVC 1080p; AVC wins ties) with one entry per height and codec family. Each media playlist is
+  that stream's `sidx` fragments as byte-range segments of the stream's own address, so the
+  player fetches the media straight from YouTube and seeking and quality switches work at each
+  fragment; a stream whose index cannot be read keeps one whole-stream segment. No stream is
+  muxed or re-encoded. WebM (VP9) is not range-servable and stays out.
+- A stream is only delivered when its address is an absolute http(s) URL, its index starts
+  after its init, and at least one media byte follows the index; otherwise it is skipped, and
+  an answer with no complete video+audio pair keeps its own manifest untouched.
+- Fragment tables are cached per resolved address and index range (two audio tracks share an
+  itag), not per itag.
+- A delivery is kept until `delivery_expires_at` (the earlier of the source media expiry and
+  the origin's 30-minute idle lifetime): a new start never evicts a delivery before its
+  expiry, so a cached address stays valid for its stated lifetime.
+- A challenged (signed-in) answer resolves in the origin's background thread and its raw
+  addresses are never cached or served before `resolve`; a fresh answer's 403/429 on an index
+  range is retried on the same address.
+- Answer contract: `delivery_manifest_url`, `delivery_max_height`, `delivery_max_fps` and
+  `delivery_expires_at` on the top-level answer; `streamingData.hlsManifestUrl` and
+  `playback.hls_manifest_url` name the origin's master, with YouTube's own manifest in
+  `playback.source_hls_manifest_url`. `delivery` returns `{url, max_height, max_fps,
+  expires_at}`; `delivery_status` `{type, url}` returns `{valid, expires_at}`.
+- `probe` checks the source media behind a delivery manifest (`kind: "delivery_source"`,
+  the first video rendition's source address, with the same 403/429 retry) instead of the
+  loopback origin's always-200 master.
+
 ## 0.10.8
 
 - `player` returns `delivery_manifest_url`: one HLS manifest address served from the core's own

@@ -115,19 +115,24 @@ instead. Playback returns all offered adaptive formats; the host chooses the cod
 supports. When YouTube still refuses a video, or offers no stream, the answer carries
 `playabilityStatus` and the reason rather than an error.
 
-`player` also returns `delivery_manifest_url`: one HLS manifest address the core serves from
-its own loopback origin for the video, so a player opens the best available quality from its
-first frame. The origin muxes the video's top AVC rendition and the default audio track into
-one fragmented MP4 and serves a media playlist for it (or a master ladder when AVC is not the
-video's top quality, with AV1/HEVC renditions in it); segments are byte ranges fetched from
-YouTube's own addresses as the player asks, with the first segment prefetched at click time.
-The same address is written to `streamingData.hlsManifestUrl` and
-`playback.hls_manifest_url`; the typed playback keeps YouTube's own address as
-`source_hls_manifest_url`. A host plays the manifest the answer names and needs no choice,
-format selection or resource loader. The `delivery` operation `{type, playback, resolved?}`
-starts the same origin for a playback directly and returns `{url}`; `resolved: true` says the
-playback's addresses are already final. The origin is the core process's, so it lives while
-the process does and serves up to 16 recent deliveries for 30 minutes each.
+`player` also returns `delivery_manifest_url`: one HLS master address the core serves from its
+own loopback origin for the video. The origin builds the master from the answer's own stream
+metadata: an audio group with every distinct audio track as an `EXT-X-MEDIA` rendition, and
+every muxable video rendition ordered height-first (AV1 2160p above AVC 1080p; AVC wins
+ties). Each media playlist is the stream's `sidx` fragments as byte-range segments of
+YouTube's own address, so the player fetches the media directly and seeking and quality
+switches work at each fragment; nothing is muxed or re-encoded. WebM (VP9) is not
+range-servable and stays out; a stream needs an absolute http(s) address, an index after its
+init and media bytes after the index, and an answer with no complete video+audio pair keeps
+its own manifest. The answer also carries `delivery_max_height`, `delivery_max_fps` and
+`delivery_expires_at` (Unix seconds, the earlier of the source media expiry and the origin's
+30-minute idle lifetime; a delivery is kept until then and a new start never evicts it). The
+delivery address is written to `streamingData.hlsManifestUrl` and `playback.hls_manifest_url`;
+YouTube's own manifest stays in `playback.source_hls_manifest_url`. `probe` checks the source
+media behind a delivery manifest (`kind: "delivery_source"`) rather than the loopback origin.
+The `delivery` operation `{type, playback, resolved?}` starts the origin for a playback and
+returns `{url, max_height, max_fps, expires_at}`; `delivery_status` `{type, url}` returns
+`{valid, expires_at}`.
 
 `player` also returns `playback` (the same typed model as `parse_player`) and `challenges`:
 the addresses that still carry an `n` value (query or path form) or an encrypted signature,

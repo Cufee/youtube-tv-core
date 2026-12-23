@@ -26,6 +26,7 @@ pub struct Probe {
     /// Whether the chosen address answered 2xx.
     pub served: bool,
     /// Which asset was checked: `hls_manifest` (the playback's own manifest),
+    /// `delivery_source` (the source media behind a core delivery manifest),
     /// `generated_hls_video` (the first video rendition of the core's generated master) or
     /// `progressive` (the last progressive stream).
     pub kind: String,
@@ -66,6 +67,24 @@ struct Chosen {
 /// stream is checked. When none of those exists there is no asset to check.
 fn choose(playback: &Playback, options: &hls::HlsOptions) -> Option<Chosen> {
     if let Some(url) = playback.hls_manifest_url.as_deref() {
+        // A delivery manifest is the core's own loopback origin, which always answers: check
+        // the source media the player would actually receive instead.
+        if crate::delivery::is_delivery_url(url) {
+            if let Some((itag, source)) = crate::delivery::source_asset(url) {
+                return Some(Chosen {
+                    kind: "delivery_source",
+                    itag,
+                    url: source,
+                });
+            }
+            if let Some(source) = playback.source_hls_manifest_url.as_deref() {
+                return Some(Chosen {
+                    kind: "delivery_source",
+                    itag: None,
+                    url: source.to_string(),
+                });
+            }
+        }
         return Some(Chosen {
             kind: "hls_manifest",
             itag: None,
@@ -342,6 +361,31 @@ mod tests {
         let chosen = choose(&with_manifest, &hls::HlsOptions::default()).unwrap();
         assert_eq!(chosen.kind, "hls_manifest");
         assert_eq!(chosen.url, "https://v.example/master.m3u8");
+
+        // A delivery manifest names the core's loopback origin, which always answers: the
+        // source media behind it is what gets checked.
+        let mut delivered = playback_of(
+            vec![
+                format("137", "video_only", "video/mp4", "https://v.example/137"),
+                format("140", "audio_only", "audio/mp4", "https://v.example/140"),
+            ],
+            None,
+        );
+        delivered.formats[0].init_range = Some("0-699".into());
+        delivered.formats[0].index_range = Some("700-1699".into());
+        delivered.formats[0].content_length = Some(10_000_000);
+        delivered.formats[0].height = Some(1080);
+        delivered.formats[0].codecs = Some("avc1.640028".into());
+        delivered.formats[1].init_range = Some("0-699".into());
+        delivered.formats[1].index_range = Some("700-1699".into());
+        delivered.formats[1].content_length = Some(10_000_000);
+        delivered.formats[1].codecs = Some("mp4a.40.2".into());
+        let (url, _, _, _) = crate::delivery::start(&delivered, true).expect("delivery");
+        delivered.hls_manifest_url = Some(url);
+        let chosen = choose(&delivered, &hls::HlsOptions::default()).unwrap();
+        assert_eq!(chosen.kind, "delivery_source");
+        assert_eq!(chosen.itag.as_deref(), Some("137"));
+        assert_eq!(chosen.url, "https://v.example/137");
 
         // Without a manifest, the first video rendition of the generated master.
         let generated = playback_of(
