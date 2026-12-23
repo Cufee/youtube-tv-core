@@ -7,9 +7,14 @@
   HTTP status and every address tried. The selection order matches the Apple adapter: the
   generated HLS video stream, then the HLS manifest, then the progressive stream, then the
   remaining formats.
-- `hls_master` adds `max_height` and `max_fps` (the tallest/highest video rendition) and each
-  media entry names its `itag` and `kind` (`audio` or `video`), so a host resource loader can
-  route a playlist to its stream without re-deriving it.
+- `hls_master` adds `max_height` and `max_fps` as the tallest rendition's own pair, a
+  `renditions` list, `format_index` and `url` on each media entry, unique rendition names
+  with one `AUTOSELECT=YES`, and `options` (`codecs`, `preferred_languages`) so the core
+  applies the player's codec capability and language preference.
+- `probe` checks only the chosen asset: the playback's own HLS manifest when present, else
+  the first video rendition of the generated master, else the last progressive stream. A
+  refusal is `served: false` with its status and never falls through to another stream; a
+  transport failure is returned as the error.
 
 ## 0.9.26
 

@@ -292,13 +292,14 @@ fn resolve_keeps_every_other_query_byte_of_a_signed_in_tv_address() {
 }
 
 #[test]
-fn probe_checks_the_served_address_and_reports_which_answered() {
-    // A local server answers the generated video stream with 200 and the manifest with 206.
+fn probe_checks_only_the_chosen_asset() {
+    // A server that would answer 200 for anything; the probe must make exactly one request,
+    // for the chosen asset, with a small Range and the answer's request headers.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        for status in [200u16, 206u16] {
+        for status in [206u16, 403u16, 200u16, 200u16] {
             let (mut stream, _) = listener.accept().unwrap();
             let mut bytes = [0u8; 4096];
             use std::io::{Read, Write};
@@ -320,7 +321,7 @@ fn probe_checks_the_served_address_and_reports_which_answered() {
         "request_headers": {"User-Agent": "TestAgent/1"},
         "formats": [
             {"itag": "137", "content": "video_only", "mime_type": "video/mp4", "url": format!("{base}/v137"),
-             "width": 1920, "height": 1080, "fps": 60.0, "bitrate": 5000000,
+             "width": 1920, "height": 1080, "fps": 30.0, "bitrate": 5000000,
              "init_range": "0-699", "index_range": "700-1200", "content_length": 50000000},
             {"itag": "140", "content": "audio_only", "mime_type": "audio/mp4", "url": format!("{base}/a140"),
              "bitrate": 128000, "init_range": "0-599", "index_range": "600-900", "content_length": 5000000},
@@ -331,39 +332,71 @@ fn probe_checks_the_served_address_and_reports_which_answered() {
     let master = call(json!({"type": "hls_master", "playback": playback}));
     assert_eq!(master["ok"], true, "{master}");
     assert_eq!(master["result"]["max_height"], 1080);
-    assert_eq!(master["result"]["max_fps"], 60.0);
+    assert_eq!(master["result"]["max_fps"], 30.0);
     let media = master["result"]["media"].as_array().unwrap();
-    assert!(media.iter().any(|m| m["kind"] == "video" && m["itag"] == "137"));
-    assert!(media.iter().any(|m| m["kind"] == "audio" && m["itag"] == "140"));
+    assert!(media.iter().any(|m| m["kind"] == "video" && m["itag"] == "137" && m["format_index"] == 0));
+    assert!(media.iter().any(|m| m["kind"] == "audio" && m["itag"] == "140" && m["format_index"] == 1));
+    assert!(media.iter().all(|m| m["url"].is_string()));
 
-    // The probe opens the generated video stream first, with a small Range and the answer's
-    // request headers.
+    // The probe opens the generated master's first video rendition, and only it.
     let probed = call(json!({"type": "probe", "playback": playback}));
     assert_eq!(probed["ok"], true, "{probed}");
     assert_eq!(probed["result"]["served"], true);
     assert_eq!(probed["result"]["kind"], "generated_hls_video");
     assert_eq!(probed["result"]["itag"], "137");
-    assert_eq!(probed["result"]["status"], 200);
+    assert_eq!(probed["result"]["status"], 206);
     assert_eq!(probed["result"]["checked"].as_array().unwrap().len(), 1);
     let request = receiver.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
     assert!(request.starts_with("GET /v137"), "{request}");
     assert!(request.contains("Range: bytes=0-1023"), "{request}");
     assert!(request.contains("User-Agent: TestAgent/1"), "{request}");
 
-    // A refused first address falls through to the next one until one answers 2xx.
-    let playback = json!({
+    // A refused video is not papered over by an audio or progressive stream that would answer:
+    // the probe checks one address and reports its refusal.
+    let refused = call(json!({"type": "probe", "playback": playback}));
+    assert_eq!(refused["ok"], true, "{refused}");
+    assert_eq!(refused["result"]["served"], false);
+    assert_eq!(refused["result"]["kind"], "generated_hls_video");
+    assert_eq!(refused["result"]["status"], 403);
+    assert_eq!(refused["result"]["checked"].as_array().unwrap().len(), 1);
+    let request = receiver.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+    assert!(request.starts_with("GET /v137"), "{request}");
+
+    // An existing HLS manifest is the asset the player opens, so it is the one checked.
+    let with_manifest = json!({
+        "video_id": "v1",
+        "duration_seconds": 60.0,
+        "watchtime_url": null,
+        "hls_manifest_url": format!("{base}/master.m3u8"),
+        "formats": [
+            {"itag": "137", "content": "video_only", "mime_type": "video/mp4", "url": format!("{base}/v137"),
+             "width": 1920, "height": 1080, "init_range": "0-699", "index_range": "700-1200", "content_length": 50000000},
+            {"itag": "140", "content": "audio_only", "mime_type": "audio/mp4", "url": format!("{base}/a140"),
+             "init_range": "0-599", "index_range": "600-900", "content_length": 5000000}
+        ]
+    });
+    let chosen = call(json!({"type": "probe", "playback": with_manifest}));
+    assert_eq!(chosen["ok"], true, "{chosen}");
+    assert_eq!(chosen["result"]["kind"], "hls_manifest");
+
+    // A video excluded by the master (no index range) is never checked; the last progressive
+    // stream is the chosen asset when there is no manifest.
+    let excluded = json!({
         "video_id": "v1",
         "duration_seconds": 60.0,
         "watchtime_url": null,
         "formats": [
+            {"itag": "137", "content": "video_only", "mime_type": "video/mp4", "url": format!("{base}/v137"),
+             "width": 1920, "height": 1080, "init_range": "0-699", "content_length": 50000000},
+            {"itag": "140", "content": "audio_only", "mime_type": "audio/mp4", "url": format!("{base}/a140"),
+             "init_range": "0-599", "index_range": "600-900", "content_length": 5000000},
             {"itag": "18", "content": "progressive", "mime_type": "video/mp4", "url": format!("{base}/v18")}
         ]
     });
-    let probed = call(json!({"type": "probe", "playback": playback}));
-    assert_eq!(probed["ok"], true, "{probed}");
-    assert_eq!(probed["result"]["served"], true);
-    assert_eq!(probed["result"]["kind"], "progressive");
-    assert_eq!(probed["result"]["status"], 206);
+    let chosen = call(json!({"type": "probe", "playback": excluded}));
+    assert_eq!(chosen["ok"], true, "{chosen}");
+    assert_eq!(chosen["result"]["kind"], "progressive");
+    assert_eq!(chosen["result"]["itag"], "18");
 
     // No address at all is not served, with nothing checked.
     let empty = call(json!({"type": "probe", "playback": {"video_id": "v1", "duration_seconds": 60.0, "watchtime_url": null, "formats": []}}));
@@ -396,5 +429,25 @@ fn probe_reports_a_refused_address_without_failing() {
     assert_eq!(probed["ok"], true, "{probed}");
     assert_eq!(probed["result"]["served"], false);
     assert_eq!(probed["result"]["status"], 403);
+    assert_eq!(probed["result"]["checked"].as_array().unwrap().len(), 1);
     assert_eq!(probed["result"]["checked"][0]["status"], 403);
+}
+
+#[test]
+fn probe_preserves_a_transport_error() {
+    // A port with no listener: the probe reports the transport failure instead of served:false.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let playback = json!({
+        "video_id": "v1",
+        "duration_seconds": 60.0,
+        "watchtime_url": null,
+        "formats": [
+            {"itag": "18", "content": "progressive", "mime_type": "video/mp4", "url": format!("http://{address}/v18")}
+        ]
+    });
+    let probed = call(json!({"type": "probe", "playback": playback}));
+    assert_eq!(probed["ok"], false, "{probed}");
+    assert_eq!(probed["error"]["code"], "network", "{probed}");
 }

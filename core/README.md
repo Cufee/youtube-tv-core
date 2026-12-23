@@ -35,17 +35,24 @@ Call `yttv_player_call` with:
 - `parse_player`: `{type, json, video_id?}`; `video_id` names the video when a refused answer names none
 - `n_parameters`: `{type, playback}`
 - `replace_n`: `{type, playback, solved}`
-- `hls_master`: `{type, playback}`; returns `{master, media, max_height?, max_fps?}` where each
-  media entry is `{name, content, itag?, kind}` (`audio` or `video`) for the host's resource
-  loader
-- `probe`: `{type, playback, config?}`; opens the address a player will open first with a
-  `Range: bytes=0-1023` request, using the playback's `request_headers`, and returns
-  `{served, kind, itag?, status?, checked}` (`kind`: `generated_hls_video`, `hls_manifest`,
-  `progressive` or `format`; `checked` lists every address tried in order). It tries the
-  generated HLS video stream (when `hls_master` can build a master), then the HLS manifest,
-  then the progressive stream, then the remaining formats, stopping at the first 2xx. A
-  refused address is a successful answer with `served: false` and its HTTP `status`; the
-  address itself is never returned
+- `hls_master`: `{type, playback, options?}`; returns `{master, media, max_height?, max_fps?,
+  renditions}`. `options` is `{codecs?: [prefix], preferred_languages?: [tag]}`: a video or
+  audio format whose codec does not start with a listed prefix is left out (none listed means
+  every codec), and the preferred language picks the default audio track. Each media entry is
+  `{name, content, itag?, kind, format_index, url?}` (`kind` `audio` or `video`) for the
+  host's resource loader; `format_index` is the stream's index in the playback's `formats`
+  (audio tracks can share an itag). Rendition names are unique; duplicate labels get a
+  numbered suffix and only a unique title (or the default) has `AUTOSELECT=YES`. `max_height`
+  and `max_fps` are the tallest rendition's own pair (height, then frame rate), and
+  `renditions` lists every video rendition with its height, frame rate, bitrate and codecs.
+- `probe`: `{type, playback, config?, options?}`; checks the one address a player will open
+  with a `Range: bytes=0-1023` request and the playback's `request_headers`, and returns
+  `{served, kind, itag?, status?, checked}`. The chosen asset is the playback's own HLS
+  manifest when it has one, else the first video rendition of the generated master (an actual
+  member, so a stream the master excluded is never checked), else the last progressive
+  stream, else the first direct format. A refused address is a successful answer with
+  `served: false` and its HTTP `status`; a transport failure is that error; the address
+  itself is never returned
 - `resolve`: `{type, playback, n?, signatures?, player_script?}`; network-free. `n` maps a
   raw `n` value to its solved value, `signatures` maps a raw `s` value to its solved
   signature. Returns `{playback, unresolved}`: the playback with final `url`s (and the

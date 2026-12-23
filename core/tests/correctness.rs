@@ -617,3 +617,88 @@ fn a_proxy_connect_refusal_keeps_its_http_status() {
         assert_eq!(answer["error"]["status"], status, "{status}: {answer}");
     }
 }
+
+#[test]
+fn hls_gives_duplicate_audio_tracks_unique_names_and_one_autoselect() {
+    let mut english = format("140", "audio_only", "audio/mp4");
+    english["audio_track"] = json!({"id": "en.4", "language_code": "en", "label": "English",
+        "is_default": true, "is_original": true, "is_dubbed": false});
+    let mut english_dub = format("140", "audio_only", "audio/mp4");
+    english_dub["audio_track"] = json!({"id": "en.5", "language_code": "en", "label": "English",
+        "is_default": false, "is_original": false, "is_dubbed": true});
+    let mut video = format("137", "video_only", "video/mp4");
+    video["width"] = json!(1920);
+    video["height"] = json!(1080);
+    let master = hls(json!([english, english_dub, video]), 60.0);
+    assert_eq!(master["ok"], true, "{master}");
+    let text = master["result"]["master"].as_str().unwrap();
+    let names = text
+        .lines()
+        .filter(|line| line.starts_with("#EXT-X-MEDIA"))
+        .map(|line| line.split("NAME=\"").nth(1).unwrap().split('"').next().unwrap().to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(names.len(), 2, "{text}");
+    assert_ne!(names[0], names[1], "{names:?}");
+    assert_eq!(text.matches("AUTOSELECT=YES").count(), 1, "{text}");
+    assert_eq!(text.matches("DEFAULT=YES").count(), 1, "{text}");
+    // Each media entry keeps the source format's index and a distinct URI.
+    let media = master["result"]["media"].as_array().unwrap();
+    let audio_media = media.iter().filter(|m| m["kind"] == "audio").collect::<Vec<_>>();
+    assert_eq!(audio_media.len(), 2);
+    assert_ne!(audio_media[0]["name"], audio_media[1]["name"]);
+    assert_ne!(audio_media[0]["format_index"], audio_media[1]["format_index"]);
+    assert_eq!(audio_media[0]["format_index"], 0);
+    assert_eq!(audio_media[1]["format_index"], 1);
+}
+
+#[test]
+fn hls_pairs_the_tallest_height_with_its_own_frame_rate() {
+    let audio = format("140", "audio_only", "audio/mp4");
+    let mut tall = format("137", "video_only", "video/mp4");
+    tall["width"] = json!(1920);
+    tall["height"] = json!(1080);
+    tall["fps"] = json!(30.0);
+    let mut fast = format("136", "video_only", "video/mp4");
+    fast["width"] = json!(1280);
+    fast["height"] = json!(720);
+    fast["fps"] = json!(60.0);
+    let master = hls(json!([audio, tall, fast]), 60.0);
+    assert_eq!(master["ok"], true, "{master}");
+    assert_eq!(master["result"]["max_height"], 1080);
+    assert_eq!(master["result"]["max_fps"], 30.0);
+    let renditions = master["result"]["renditions"].as_array().unwrap();
+    assert_eq!(renditions.len(), 2);
+}
+
+#[test]
+fn hls_options_filter_codecs_and_pick_the_preferred_language() {
+    let mut english = format("140", "audio_only", "audio/mp4");
+    english["codecs"] = json!("mp4a.40.2");
+    english["audio_track"] = json!({"id": "en.4", "language_code": "en", "label": "English",
+        "is_default": true, "is_original": true, "is_dubbed": false});
+    let mut german = format("141", "audio_only", "audio/mp4");
+    german["codecs"] = json!("mp4a.40.2");
+    german["audio_track"] = json!({"id": "de.4", "language_code": "de", "label": "German",
+        "is_default": false, "is_original": true, "is_dubbed": false});
+    let mut avc = format("137", "video_only", "video/mp4");
+    avc["width"] = json!(1920);
+    avc["height"] = json!(1080);
+    avc["codecs"] = json!("avc1.640028");
+    let mut vp9 = format("248", "video_only", "video/webm");
+    vp9["width"] = json!(1920);
+    vp9["height"] = json!(1080);
+    vp9["codecs"] = json!("vp9");
+    let playback = json!({"video_id": "v1", "duration_seconds": 60.0, "watchtime_url": null,
+        "formats": [english, german, avc, vp9]});
+    let answer = call(json!({"type": "hls_master", "playback": playback,
+        "options": {"codecs": ["avc1", "mp4a"], "preferred_languages": ["de"]}}));
+    assert_eq!(answer["ok"], true, "{answer}");
+    let text = answer["result"]["master"].as_str().unwrap();
+    let german_line = text
+        .lines()
+        .find(|line| line.contains("NAME=\"German\""))
+        .unwrap();
+    assert!(german_line.contains("DEFAULT=YES"), "{german_line}");
+    assert!(!text.contains("video-248"), "{text}");
+    assert!(text.contains("video-137"), "{text}");
+}

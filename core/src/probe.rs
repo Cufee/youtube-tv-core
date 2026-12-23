@@ -1,8 +1,9 @@
 //! Checks that the address a player will open is actually served.
 //!
-//! YouTube sometimes issues media addresses it then refuses. The host asks the core which
-//! address answers before handing the playback to the player; the core picks the same address
-//! the player will open first and checks it with a small range request.
+//! YouTube sometimes issues media addresses it then refuses, and a fresh answer can be refused
+//! for a few seconds before it propagates. The host asks the core which address answers before
+//! handing the playback to the player; the core picks the one asset the player will open and
+//! checks that single address with a small range request.
 
 use crate::auth::{Config, agent_for};
 use crate::deadline;
@@ -15,20 +16,20 @@ use std::time::Duration;
 /// The outcome of checking the served address of one playback.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Probe {
-    /// Whether an address answered 2xx.
+    /// Whether the chosen address answered 2xx.
     pub served: bool,
-    /// Which address answered, or was checked last: `generated_hls_video`, `hls_manifest`,
-    /// `progressive` or `format`.
+    /// Which asset was checked: `hls_manifest` (the playback's own manifest),
+    /// `generated_hls_video` (the first video rendition of the core's generated master),
+    /// `progressive` (the last progressive stream), or `format` (any other direct stream).
     pub kind: String,
-    /// The itag of the format the address belongs to, when it has one.
+    /// The itag of the stream the address belongs to, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub itag: Option<String>,
-    /// The HTTP status of the last checked address, or `None` when the request failed
-    /// before a response (a transport error).
+    /// The HTTP status the address answered, when it answered at all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<u16>,
-    /// The addresses checked, in order, with their outcome. Only public facts: the kind,
-    /// itag and status, never the address itself.
+    /// The one address checked. Only public facts: the kind, itag and status, never the
+    /// address itself.
     pub checked: Vec<ProbeCheck>,
 }
 
@@ -41,39 +42,33 @@ pub struct ProbeCheck {
     pub status: Option<u16>,
 }
 
-/// One candidate address and what kind of stream it serves.
-struct Candidate<'a> {
+/// The single address a player would open for this playback.
+struct Chosen {
     kind: &'static str,
-    itag: Option<&'a str>,
-    url: &'a str,
+    itag: Option<String>,
+    url: String,
 }
 
-/// The addresses a player would open for this playback, in order: the generated HLS video
-/// stream (when the core can build a master playlist), then the served HLS manifest, then
-/// the last progressive stream, then any remaining direct format.
-fn candidates(playback: &Playback) -> Vec<Candidate<'_>> {
-    let mut candidates = Vec::new();
-    let generated = !playback.is_live && hls::master(playback).is_ok();
-    if generated {
-        for format in &playback.formats {
-            if format.content == "video_only"
-                && format.mime_type.starts_with("video/mp4")
-                && let Some(url) = format.url.as_deref()
-            {
-                candidates.push(Candidate {
-                    kind: "generated_hls_video",
-                    itag: (!format.itag.is_empty()).then_some(format.itag.as_str()),
-                    url,
-                });
-                break;
-            }
-        }
-    }
+/// The asset a player opens, chosen the way the host chooses it: the playback's own HLS
+/// manifest when it has one, else the generated master's first video rendition (an actual
+/// member, so a stream the master excluded is never checked), else the last progressive
+/// stream, else the first remaining direct stream.
+fn choose(playback: &Playback, options: &hls::HlsOptions) -> Option<Chosen> {
     if let Some(url) = playback.hls_manifest_url.as_deref() {
-        candidates.push(Candidate {
+        return Some(Chosen {
             kind: "hls_manifest",
             itag: None,
-            url,
+            url: url.to_string(),
+        });
+    }
+    if let Ok(playlist) = hls::master_with(playback, options)
+        && let Some(media) = playlist.media.iter().find(|media| media.kind == "video")
+        && let Some(url) = media.url.as_deref()
+    {
+        return Some(Chosen {
+            kind: "generated_hls_video",
+            itag: media.itag.clone(),
+            url: url.to_string(),
         });
     }
     if let Some(format) = playback
@@ -83,80 +78,65 @@ fn candidates(playback: &Playback) -> Vec<Candidate<'_>> {
         .find(|format| format.content == "progressive")
         && let Some(url) = format.url.as_deref()
     {
-        candidates.push(Candidate {
+        return Some(Chosen {
             kind: "progressive",
-            itag: (!format.itag.is_empty()).then_some(format.itag.as_str()),
-            url,
+            itag: (!format.itag.is_empty()).then(|| format.itag.clone()),
+            url: url.to_string(),
         });
     }
-    for format in &playback.formats {
-        if let Some(url) = format.url.as_deref()
-            && !candidates
-                .iter()
-                .any(|candidate| candidate.kind != "format" && candidate.url == url)
-        {
-            candidates.push(Candidate {
-                kind: "format",
-                itag: (!format.itag.is_empty()).then_some(format.itag.as_str()),
-                url,
-            });
-        }
-    }
-    candidates
+    playback.formats.iter().find_map(|format| {
+        format.url.as_deref().map(|url| Chosen {
+            kind: "format",
+            itag: (!format.itag.is_empty()).then(|| format.itag.clone()),
+            url: url.to_string(),
+        })
+    })
 }
 
-/// Checks the first address a player would open, then the others in turn until one answers
-/// 2xx. A playback with no address at all is `served: false` with nothing checked.
-pub fn probe(config: &Config, playback: &Playback) -> Result<Probe> {
-    let agent = agent_for(config, false)?;
-    let mut checked = Vec::new();
-    let mut last = Probe {
-        served: false,
-        kind: String::new(),
-        itag: None,
-        status: None,
-        checked: Vec::new(),
-    };
-    for candidate in candidates(playback) {
-        if deadline::expired() {
-            break;
-        }
-        let mut request = agent
-            .get(candidate.url)
-            .timeout(deadline::limit(Duration::from_secs(10))?)
-            .set("Range", "bytes=0-1023");
-        for (name, value) in &playback.request_headers {
-            request = request.set(name, value);
-        }
-        let status = match request.call() {
-            Ok(response) => Some(response.status()),
-            Err(ureq::Error::Status(status, _)) => Some(status),
-            Err(_) => None,
-        };
-        let served = status.is_some_and(|status| (200..300).contains(&status));
-        checked.push(ProbeCheck {
-            kind: candidate.kind.to_string(),
-            itag: candidate.itag.map(str::to_string),
-            status,
-        });
-        last = Probe {
-            served,
-            kind: candidate.kind.to_string(),
-            itag: candidate.itag.map(str::to_string),
-            status,
+/// Checks the one address a player would open, with a small range request and the playback's
+/// `request_headers`. A refusal (non-2xx) is a successful answer with `served: false` and its
+/// HTTP status; a transport failure is that error. A playback with no address at all is
+/// `served: false` with nothing checked.
+pub fn probe(config: &Config, playback: &Playback, options: &hls::HlsOptions) -> Result<Probe> {
+    let Some(chosen) = choose(playback, options) else {
+        return Ok(Probe {
+            served: false,
+            kind: String::new(),
+            itag: None,
+            status: None,
             checked: Vec::new(),
-        };
-        if served {
-            break;
-        }
+        });
+    };
+    let agent = agent_for(config, false)?;
+    let mut request = agent
+        .get(chosen.url.as_str())
+        .timeout(deadline::limit(Duration::from_secs(10))?)
+        .set("Range", "bytes=0-1023");
+    for (name, value) in &playback.request_headers {
+        request = request.set(name, value);
     }
-    last.checked = checked;
-    Ok(last)
+    let status = match request.call() {
+        Ok(response) => response.status(),
+        Err(ureq::Error::Status(status, _)) => status,
+        Err(error) => return Err(Error::from(error)),
+    };
+    let served = (200..300).contains(&status);
+    Ok(Probe {
+        served,
+        kind: chosen.kind.to_string(),
+        itag: chosen.itag.clone(),
+        status: Some(status),
+        checked: vec![ProbeCheck {
+            kind: chosen.kind.to_string(),
+            itag: chosen.itag.clone(),
+            status: Some(status),
+        }],
+    })
 }
 
-/// Whether the playback has any address to check.
-pub fn has_address(playback: &Playback) -> bool {
-    !candidates(playback).is_empty()
+/// Whether the playback has any address a player could open.
+pub fn has_address(playback: &Playback, options: &hls::HlsOptions) -> bool {
+    choose(playback, options).is_some()
 }
 
 #[cfg(test)]
@@ -226,8 +206,9 @@ mod tests {
     }
 
     #[test]
-    fn the_probe_tries_the_generated_video_stream_first_then_the_manifest_and_progressive() {
-        let mut playback = playback_of(
+    fn the_probe_chooses_one_asset() {
+        // The playback's own manifest wins when it has one.
+        let with_manifest = playback_of(
             vec![
                 format("137", "video_only", "video/mp4", "https://v.example/137"),
                 format("140", "audio_only", "audio/mp4", "https://v.example/140"),
@@ -235,29 +216,45 @@ mod tests {
             ],
             Some("https://v.example/master.m3u8"),
         );
-        playback.formats[0].width = Some(1920);
-        playback.formats[0].height = Some(1080);
-        playback.formats[1].width = None;
-        playback.formats[1].height = None;
-        let kinds = candidates(&playback)
-            .into_iter()
-            .map(|candidate| (candidate.kind, candidate.itag))
-            .collect::<Vec<_>>();
-        assert_eq!(kinds[0], ("generated_hls_video", Some("137")));
-        assert_eq!(kinds[1], ("hls_manifest", None));
-        assert_eq!(kinds[2], ("progressive", Some("18")));
-        assert!(kinds.len() >= 3);
+        let chosen = choose(&with_manifest, &hls::HlsOptions::default()).unwrap();
+        assert_eq!(chosen.kind, "hls_manifest");
+        assert_eq!(chosen.url, "https://v.example/master.m3u8");
 
-        // Without a buildable master (no audio), the manifest is first.
-        let no_audio = playback_of(
-            vec![format("137", "video_only", "video/mp4", "https://v.example/137")],
-            Some("https://v.example/master.m3u8"),
+        // Without a manifest, the first video rendition of the generated master.
+        let generated = playback_of(
+            vec![
+                format("140", "audio_only", "audio/mp4", "https://v.example/140"),
+                format("137", "video_only", "video/mp4", "https://v.example/137"),
+                format("18", "progressive", "video/mp4", "https://v.example/18"),
+            ],
+            None,
         );
-        assert_eq!(candidates(&no_audio)[0].kind, "hls_manifest");
-        assert!(has_address(&no_audio));
+        let mut generated = generated;
+        generated.formats[1].width = Some(1920);
+        generated.formats[1].height = Some(1080);
+        let chosen = choose(&generated, &hls::HlsOptions::default()).unwrap();
+        assert_eq!(chosen.kind, "generated_hls_video");
+        assert_eq!(chosen.itag.as_deref(), Some("137"));
+        assert_eq!(chosen.url, "https://v.example/137");
+
+        // A video stream the master excluded (no index range) is not checked; the next
+        // master member is.
+        let mut excluded = generated.clone();
+        excluded.formats[1].index_range = None;
+        let chosen = choose(&excluded, &hls::HlsOptions::default()).unwrap();
+        assert_eq!(chosen.kind, "progressive");
+        assert_eq!(chosen.url, "https://v.example/18");
+
+        // With no manifest and no generated master (no audio), the last progressive stream.
+        let progressive = playback_of(
+            vec![format("18", "progressive", "video/mp4", "https://v.example/18")],
+            None,
+        );
+        let chosen = choose(&progressive, &hls::HlsOptions::default()).unwrap();
+        assert_eq!(chosen.kind, "progressive");
 
         // A playback with no address has nothing to check.
         let empty = playback_of(vec![], None);
-        assert!(!has_address(&empty));
+        assert!(!has_address(&empty, &hls::HlsOptions::default()));
     }
 }

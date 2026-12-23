@@ -1,18 +1,22 @@
 use crate::error::{Error, Result};
 use crate::innertube::{Playback, StreamFormat};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// An HLS master playlist and the media playlists it names.
 #[derive(Debug, Clone, Serialize)]
 pub struct HlsPlaylist {
     pub master: String,
     pub media: Vec<HlsMedia>,
-    /// The tallest video rendition in the master, when one has a resolution.
+    /// The tallest video rendition in the master (by height, then frame rate), when one has a
+    /// resolution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_height: Option<i64>,
-    /// The highest frame rate among the video renditions, when one names it.
+    /// The frame rate of that tallest rendition, when it names one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_fps: Option<f64>,
+    /// Every video rendition the master offers, for a host that exposes the qualities.
+    #[serde(default)]
+    pub renditions: Vec<HlsRendition>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -24,6 +28,74 @@ pub struct HlsMedia {
     pub itag: Option<String>,
     /// `audio` or `video`.
     pub kind: String,
+    /// The index of the stream in the playback's `formats`, so a host can find the stream it
+    /// came from without matching itag, which audio tracks share.
+    pub format_index: usize,
+    /// The stream's resolved media address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct HlsRendition {
+    pub name: String,
+    pub format_index: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub itag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fps: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bitrate: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codecs: Option<String>,
+}
+
+/// What the host's player can decode and what languages it prefers, so the core can make the
+/// selection the player would make.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HlsOptions {
+    /// Codec prefixes the player decodes, such as `avc1`, `hvc1` or `av01`. A format whose
+    /// codec is not listed is left out. When absent, every codec is offered.
+    #[serde(default)]
+    pub codecs: Vec<String>,
+    /// BCP 47 language tags in the viewer's preference order; the first matching audio track
+    /// becomes the default.
+    #[serde(default)]
+    pub preferred_languages: Vec<String>,
+}
+
+impl HlsOptions {
+    fn accepts(&self, codecs: Option<&str>) -> bool {
+        if self.codecs.is_empty() {
+            return true;
+        }
+        let codecs = codecs.unwrap_or_default();
+        self.codecs
+            .iter()
+            .any(|prefix| !prefix.is_empty() && codecs.starts_with(prefix.as_str()))
+    }
+
+    fn language_rank(&self, track: Option<&crate::playback::AudioTrack>) -> usize {
+        let language = track
+            .map(|track| track.language_code.to_lowercase())
+            .unwrap_or_default();
+        if language.is_empty() {
+            return self.preferred_languages.len() + 1;
+        }
+        self.preferred_languages
+            .iter()
+            .position(|preferred| {
+                let preferred = preferred.to_lowercase();
+                language == preferred
+                    || language.starts_with(&format!("{preferred}-"))
+                    || preferred.starts_with(&format!("{language}-"))
+            })
+            .unwrap_or(self.preferred_languages.len())
+    }
 }
 
 /// The byte ranges of one format, as checked offsets into its media address.
@@ -76,39 +148,55 @@ fn parse_range(raw: &str) -> Option<(i64, i64)> {
     Some((start, end))
 }
 
-/// Builds an HLS master playlist from the separate video and audio streams of a playback. The
-/// host writes the media playlists beside the master, where their relative names resolve.
+/// Builds an HLS master playlist from the separate video and audio streams of a playback.
 ///
-/// Every video stream is included, so a player that decodes VP9 or AV1 can choose 1440p and
-/// 2160p; one that does not chooses the H.264 rendition. A format whose byte ranges are
-/// missing or inconsistent is skipped. The audio is the declared default track, else the
-/// original non-dubbed track, else the highest bitrate.
+/// Every video stream is included unless `options.codecs` excludes its codec; one whose byte
+/// ranges are missing or inconsistent is skipped. Every audio track with byte ranges is its
+/// own rendition; the default is the best match for `options.preferred_languages`, then the
+/// declared default, original, non-dubbed, non-DRC track, then the highest bitrate. A format
+/// with no byte ranges or DRM is skipped.
 pub fn master(playback: &Playback) -> Result<HlsPlaylist> {
+    master_with(playback, &HlsOptions::default())
+}
+
+pub fn master_with(playback: &Playback, options: &HlsOptions) -> Result<HlsPlaylist> {
     let duration = playback
         .duration_seconds
         .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
         .ok_or_else(|| Error::InvalidInput("The playback has no duration.".into()))?;
-    // Every audio track with byte ranges is offered as its own rendition; the best one is
-    // the default. Tracks are ordered best first by `audio_rank`.
     let mut audios = playback
         .formats
         .iter()
-        .filter(|format| format.content == "audio_only" && Ranges::of(format).is_some())
+        .enumerate()
+        .filter(|(_, format)| {
+            format.content == "audio_only"
+                && Ranges::of(format).is_some()
+                && options.accepts(format.codecs.as_deref().or(Some(&format.mime_type)))
+        })
         .collect::<Vec<_>>();
     if audios.is_empty() {
         return Err(Error::InvalidInput(
             "The playback has no audio stream with byte ranges.".into(),
         ));
     }
-    audios.sort_by(|left, right| audio_rank(right).cmp(&audio_rank(left)));
-    let audio = audios[0];
+    // Language preference first, then the track's own quality ranking; the best is the default.
+    audios.sort_by(|(_, left), (_, right)| {
+        options
+            .language_rank(left.audio_track.as_ref())
+            .cmp(&options.language_rank(right.audio_track.as_ref()))
+            .then_with(|| audio_rank(right).cmp(&audio_rank(left)))
+    });
+    let default_audio_index = 0;
+    let audio = audios[default_audio_index].1;
     let videos = playback
         .formats
         .iter()
-        .filter_map(|format| {
-            (format.content == "video_only")
-                .then(|| Ranges::of(format).map(|ranges| (format, ranges)))
-                .flatten()
+        .enumerate()
+        .filter_map(|(index, format)| {
+            (format.content == "video_only"
+                && options.accepts(format.codecs.as_deref().or(Some(&format.mime_type))))
+            .then(|| Ranges::of(format).map(|ranges| (index, format, ranges)))
+            .flatten()
         })
         .collect::<Vec<_>>();
     if videos.is_empty() {
@@ -117,21 +205,44 @@ pub fn master(playback: &Playback) -> Result<HlsPlaylist> {
         ));
     }
 
+    // Rendition titles must be unique inside the audio group; a duplicate label gets a
+    // numbered suffix, and only a unique title (or the default) autoselects.
+    let base_titles = audios
+        .iter()
+        .enumerate()
+        .map(|(position, (_, track))| {
+            track
+                .audio_track
+                .as_ref()
+                .map(|audio| audio.label.trim().to_string())
+                .filter(|label| !label.is_empty())
+                .unwrap_or_else(|| format!("Audio {}", position + 1))
+                .replace('"', "'")
+        })
+        .collect::<Vec<_>>();
+    let mut title_counts = std::collections::BTreeMap::<String, usize>::new();
+    for title in &base_titles {
+        *title_counts.entry(title.clone()).or_default() += 1;
+    }
+    let mut reserved = base_titles.iter().cloned().collect::<std::collections::BTreeSet<_>>();
+    let mut occurrences = std::collections::BTreeMap::<String, usize>::new();
+
     let mut media = Vec::new();
     let mut max_height: Option<i64> = None;
     let mut max_fps: Option<f64> = None;
+    let mut renditions = Vec::new();
     let mut master = String::from("#EXTM3U\n#EXT-X-VERSION:7\n");
     let mut used_names = std::collections::BTreeSet::new();
-    for (index, track) in audios.iter().enumerate() {
+    for (position, (format_index, track)) in audios.iter().enumerate() {
         let ranges = Ranges::of(track).expect("audio candidates have ranges");
         let base = if track.itag.is_empty() {
-            format!("audio-{}", index + 1)
+            format!("audio-{}", position + 1)
         } else {
             format!("audio-{}", track.itag)
         };
         let mut name = format!("{base}.m3u8");
         if !used_names.insert(name.clone()) {
-            name = format!("{base}-{}.m3u8", index + 1);
+            name = format!("{base}-{}.m3u8", position + 1);
             used_names.insert(name.clone());
         }
         media.push(HlsMedia {
@@ -139,28 +250,42 @@ pub fn master(playback: &Playback) -> Result<HlsPlaylist> {
             content: media_playlist(track, ranges, duration),
             itag: (!track.itag.is_empty()).then(|| track.itag.clone()),
             kind: "audio".into(),
+            format_index: *format_index,
+            url: track.url.clone(),
         });
-        let label = track
-            .audio_track
-            .as_ref()
-            .map(|audio| audio.label.trim().to_string())
-            .filter(|label| !label.is_empty())
-            .unwrap_or_else(|| format!("Audio {}", index + 1));
+        let base_title = &base_titles[position];
+        let title = if title_counts[base_title] == 1 {
+            base_title.clone()
+        } else {
+            let occurrence = occurrences.entry(base_title.clone()).or_insert(1);
+            let mut title = base_title.clone();
+            loop {
+                title = format!("{base_title} ({occurrence})");
+                *occurrence += 1;
+                if reserved.insert(title.clone()) {
+                    break title;
+                }
+            }
+        };
         let language = track
             .audio_track
             .as_ref()
             .map(|audio| audio.language_code.as_str())
             .filter(|code| !code.is_empty());
+        let is_default = position == default_audio_index;
+        let auto_select = title_counts[base_title] == 1 || is_default;
         let mut attributes = vec![
             "TYPE=AUDIO".to_string(),
             "GROUP-ID=\"audio\"".to_string(),
-            format!("NAME=\"{}\"", label.replace('"', "")),
-            if index == 0 {
-                "DEFAULT=YES".to_string()
-            } else {
-                "DEFAULT=NO".to_string()
-            },
-            "AUTOSELECT=YES".to_string(),
+            format!("NAME=\"{title}\""),
+            format!(
+                "DEFAULT={}",
+                if is_default { "YES" } else { "NO" }
+            ),
+            format!(
+                "AUTOSELECT={}",
+                if auto_select { "YES" } else { "NO" }
+            ),
             format!("URI=\"{name}\""),
         ];
         if let Some(language) = language {
@@ -168,15 +293,15 @@ pub fn master(playback: &Playback) -> Result<HlsPlaylist> {
         }
         master.push_str(&format!("#EXT-X-MEDIA:{}\n", attributes.join(",")));
     }
-    for (index, (video, ranges)) in videos.into_iter().enumerate() {
+    for (position, (format_index, video, ranges)) in videos.into_iter().enumerate() {
         let base = if video.itag.is_empty() {
-            format!("video-{}", index + 1)
+            format!("video-{}", position + 1)
         } else {
             format!("video-{}", video.itag)
         };
         let mut name = format!("{base}.m3u8");
         if !used_names.insert(name.clone()) {
-            name = format!("{base}-{}.m3u8", index + 1);
+            name = format!("{base}-{}.m3u8", position + 1);
             used_names.insert(name.clone());
         }
         media.push(HlsMedia {
@@ -184,13 +309,9 @@ pub fn master(playback: &Playback) -> Result<HlsPlaylist> {
             content: media_playlist(video, ranges, duration),
             itag: (!video.itag.is_empty()).then(|| video.itag.clone()),
             kind: "video".into(),
+            format_index,
+            url: video.url.clone(),
         });
-        if let Some(height) = video.height.filter(|height| *height > 0) {
-            max_height = Some(max_height.map_or(height, |current| current.max(height)));
-        }
-        if let Some(fps) = video.fps.filter(|fps| fps.is_finite() && *fps > 0.0) {
-            max_fps = Some(max_fps.map_or(fps, |current| current.max(fps)));
-        }
         let mut attributes = vec![format!(
             "BANDWIDTH={}",
             (video.bitrate.unwrap_or(0) + audio.bitrate.unwrap_or(0)).max(1)
@@ -215,12 +336,37 @@ pub fn master(playback: &Playback) -> Result<HlsPlaylist> {
             "#EXT-X-STREAM-INF:{}\n{name}\n",
             attributes.join(",")
         ));
+        renditions.push(HlsRendition {
+            name,
+            format_index,
+            itag: (!video.itag.is_empty()).then(|| video.itag.clone()),
+            width: video.width,
+            height: video.height,
+            fps: video.fps,
+            bitrate: video.bitrate,
+            codecs: video.codecs.clone(),
+        });
+    }
+    // The tallest rendition (by height, then frame rate) pairs its height with its own frame
+    // rate, so a host that advertises "up to" does not claim a frame rate the height lacks.
+    if let Some(tallest) = renditions
+        .iter()
+        .filter(|rendition| rendition.height.is_some_and(|height| height > 0))
+        .max_by(|left, right| {
+            (left.height.unwrap_or(0), left.fps.unwrap_or(0.0))
+                .partial_cmp(&(right.height.unwrap_or(0), right.fps.unwrap_or(0.0)))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+    {
+        max_height = tallest.height;
+        max_fps = tallest.fps;
     }
     Ok(HlsPlaylist {
         master,
         media,
         max_height,
         max_fps,
+        renditions,
     })
 }
 

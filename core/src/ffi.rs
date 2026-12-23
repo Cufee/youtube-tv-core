@@ -383,12 +383,14 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
         Some("hls_master") => {
             let playback: innertube::Playback =
                 decode_input(request["playback"].clone(), "playback")?;
-            Ok(serde_json::to_value(hls::master(&playback)?)?)
+            let options = hls_options(&request)?;
+            Ok(serde_json::to_value(hls::master_with(&playback, &options)?)?)
         }
         Some("probe") => {
             let playback: innertube::Playback =
                 decode_input(request["playback"].clone(), "playback")?;
-            Ok(serde_json::to_value(crate::probe::probe(&config, &playback)?)?)
+            let options = hls_options(&request)?;
+            Ok(serde_json::to_value(crate::probe::probe(&config, &playback, &options)?)?)
         }
         Some("player_script") => {
             let which = match request["kind"].as_str() {
@@ -488,6 +490,13 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
             Ok(result)
         }
         _ => Err(Error::InvalidInput("Unknown request type.".into())),
+    }
+}
+
+fn hls_options(request: &Value) -> Result<hls::HlsOptions> {
+    match request.get("options") {
+        Some(value) if !value.is_null() => decode_input(value.clone(), "options"),
+        _ => Ok(hls::HlsOptions::default()),
     }
 }
 
