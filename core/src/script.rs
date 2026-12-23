@@ -128,6 +128,32 @@ pub fn fetch_script(config: &Config, which: Which) -> Result<PlayerScript> {
     Ok(script)
 }
 
+/// The TV player script whose embedded `signatureTimestamp` matches `timestamp`, so a solve
+/// uses the script the player answer's addresses were built for. Fetches the downgraded
+/// script first, then the current one; without a timestamp, the downgraded script.
+pub fn script_for_timestamp(
+    config: &Config,
+    player_id: Option<&str>,
+    timestamp: Option<i64>,
+) -> Result<PlayerScript> {
+    let fetch = |which: Which| match player_id {
+        Some(player_id) if !player_id.is_empty() => fetch_script_by_id(config, player_id, which),
+        _ => fetch_script(config, which),
+    };
+    let downgraded = fetch(Which::Downgraded)?;
+    let Some(timestamp) = timestamp else {
+        return Ok(downgraded);
+    };
+    if downgraded.signature_timestamp == Some(timestamp) {
+        return Ok(downgraded);
+    }
+    let current = fetch(Which::Current)?;
+    if current.signature_timestamp == Some(timestamp) {
+        return Ok(current);
+    }
+    Ok(downgraded)
+}
+
 /// One player script by player id and kind, with no cache.
 pub fn fetch_script_by_id(config: &Config, player_id: &str, which: Which) -> Result<PlayerScript> {
     if player_id.is_empty()

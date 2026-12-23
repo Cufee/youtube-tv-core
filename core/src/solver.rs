@@ -33,10 +33,11 @@ const ENGINE_VERSION: &str = "rquickjs-0.15/quickjs-ng-0.18";
 const SOLVE_LIMIT: Duration = Duration::from_secs(60);
 /// QuickJS heap limit for one solve; the first solve fits at 192 MB.
 const SOLVE_MEMORY: usize = 256 << 20;
-/// QuickJS stack limit for one solve. Larger values aborted the process on deep recursion.
-const SOLVE_STACK: usize = 1 << 20;
-/// Native stack of the worker thread.
-const WORKER_STACK: usize = 8 << 20;
+/// QuickJS stack limit for one solve. 1 MB overflowed on the real TV player scripts; 4 MB
+/// solves them, and much larger values aborted the process on deep recursion.
+const SOLVE_STACK: usize = 4 << 20;
+/// Native stack of the worker thread; the QuickJS stack lives inside it.
+const WORKER_STACK: usize = 16 << 20;
 
 /// The solved values for the challenges of one player script.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]

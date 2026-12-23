@@ -194,6 +194,8 @@ fn exchanged_credential_is_storable_and_usable_for_authenticated_player() {
             200,
             json!({"access_token": "stored-access", "refresh_token": "stored-refresh", "expires_in": 3600}),
         ),
+        (200, json!({"page": "/s/player/abc123def/"})),
+        (200, json!({"script": "var s={signatureTimestamp:20802};"})),
         (
             200,
             json!({
@@ -224,22 +226,30 @@ fn exchanged_credential_is_storable_and_usable_for_authenticated_player() {
 
     assert_eq!(answer["ok"], true);
     assert_eq!(answer["result"]["authenticated"], true);
-    let requests = received(&receiver, 2);
+    let requests = received(&receiver, 4);
     assert!(
         requests[0].starts_with("POST /o/oauth2/token?")
             || requests[0].starts_with("POST /o/oauth2/token ")
     );
-    assert!(requests[1].starts_with("POST /youtubei/v1/player?"));
-    assert!(requests[1].contains("Authorization: Bearer stored-access"));
+    assert!(requests[1].starts_with("GET /tv"));
+    assert!(requests[2].starts_with("GET /s/player/abc123def/tv-player-ias.vflset/"));
+    assert!(requests[3].starts_with("POST /youtubei/v1/player?"));
+    assert!(requests[3].contains("Authorization: Bearer stored-access"));
     assert_eq!(
-        request_body(&requests[1])["context"]["client"]["clientName"],
+        request_body(&requests[3])["context"]["client"]["clientName"],
         "TVHTML5"
+    );
+    assert_eq!(
+        request_body(&requests[3])["playbackContext"]["contentPlaybackContext"]["signatureTimestamp"],
+        20802
     );
 }
 
 #[test]
 fn authenticated_cipher_only_answer_uses_direct_anonymous_media() {
     let (base_url, receiver) = mock_server(vec![
+        (200, json!({"page": "/s/player/abc123def/"})),
+        (200, json!({"script": "var s={signatureTimestamp:20802};"})),
         (
             200,
             json!({
@@ -275,10 +285,10 @@ fn authenticated_cipher_only_answer_uses_direct_anonymous_media() {
         "https://media.example.invalid/master.m3u8"
     );
     assert_eq!(answer["result"]["authenticated"], false);
-    let requests = received(&receiver, 3);
-    assert!(requests[0].contains("Authorization: Bearer stored-access"));
+    let requests = received(&receiver, 5);
+    assert!(requests[2].contains("Authorization: Bearer stored-access"));
     assert!(
-        requests[1..]
+        requests[3..]
             .iter()
             .all(|request| !request.contains("Authorization:"))
     );
@@ -287,6 +297,8 @@ fn authenticated_cipher_only_answer_uses_direct_anonymous_media() {
 #[test]
 fn failed_anonymous_fallback_preserves_the_account_answer() {
     let (base_url, receiver) = mock_server(vec![
+        (200, json!({"page": "/s/player/abc123def/"})),
+        (200, json!({"script": "var s={signatureTimestamp:20802};"})),
         (
             200,
             json!({
@@ -311,7 +323,7 @@ fn failed_anonymous_fallback_preserves_the_account_answer() {
         answer["result"]["streamingData"]["adaptiveFormats"][0]["signatureCipher"],
         "cipher"
     );
-    received(&receiver, 2);
+    received(&receiver, 4);
 }
 
 #[test]
@@ -397,7 +409,11 @@ fn auth_only_operations_return_the_auth_required_sentinel() {
 
 #[test]
 fn rejected_credentials_use_the_same_auth_required_sentinel() {
-    let (base_url, receiver) = mock_server(vec![(401, json!({"error": {"message": "expired"}}))]);
+    let (base_url, receiver) = mock_server(vec![
+        (200, json!({"page": "/s/player/abc123def/"})),
+        (200, json!({"script": "var s={signatureTimestamp:20802};"})),
+        (401, json!({"error": {"message": "expired"}})),
+    ]);
     let answer = call(json!({
         "type": "player",
         "config": config(&base_url),
@@ -408,7 +424,7 @@ fn rejected_credentials_use_the_same_auth_required_sentinel() {
     assert_eq!(answer["ok"], false);
     assert_eq!(answer["error"]["code"], "auth_required");
     assert_eq!(answer["error"]["status"], 401);
-    received(&receiver, 1);
+    received(&receiver, 3);
 }
 
 #[test]

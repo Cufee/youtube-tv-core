@@ -132,6 +132,59 @@ fn player_script_fetches_the_tv_page_and_script_once_and_caches_them() {
 }
 
 #[test]
+fn player_fetches_the_script_timestamp_and_resolve_uses_the_matching_script() {
+    // The TV page names the player id; the downgraded script embeds 20802, the current
+    // script 20802001. A player answer carrying 20802001 must be solved with the current
+    // script, and one carrying 20802 with the downgraded script.
+    let (base_url, seen) = router(vec![
+        ("/tv", 200, TV_PAGE.to_string()),
+        (
+            "/s/player/abc123def/tv-player-ias.vflset/",
+            200,
+            "var s={signatureTimestamp:20802};".to_string(),
+        ),
+        (
+            "/s/player/abc123def/tv-player-ias-tcl.vflset/",
+            200,
+            "var s={signatureTimestamp:20802001};".to_string(),
+        ),
+    ]);
+    let config = json!({"auth_base_url": base_url, "site_base_url": base_url});
+    let _ = call(json!({"type": "player_script", "config": config}));
+    let _ = call(json!({"type": "player_script", "config": config, "kind": "current"}));
+    // A playback whose signature_timestamp is the current script's selects that script.
+    let playback = json!({
+        "video_id": "v1", "duration_seconds": 60.0, "watchtime_url": null,
+        "signature_timestamp": 20802001,
+        "formats": [{"itag": "137", "url": "https://stream.example.invalid/v.mp4?n=abc",
+            "mime_type": "video/mp4", "content": "video_only"}]
+    });
+    let before = seen.lock().unwrap().len();
+    let _ = call(json!({"type": "resolve", "config": config, "playback": playback}));
+    let paths = seen.lock().unwrap()[before..].to_vec();
+    assert!(
+        paths.iter().all(|path| path.contains("tv-player-ias-tcl")),
+        "the current script was used: {paths:?}"
+    );
+    // The downgraded timestamp selects the downgraded script.
+    let playback = json!({
+        "video_id": "v1", "duration_seconds": 60.0, "watchtime_url": null,
+        "signature_timestamp": 20802,
+        "formats": [{"itag": "137", "url": "https://stream.example.invalid/v.mp4?n=abc",
+            "mime_type": "video/mp4", "content": "video_only"}]
+    });
+    let before = seen.lock().unwrap().len();
+    let _ = call(json!({"type": "resolve", "config": config, "playback": playback}));
+    let paths = seen.lock().unwrap()[before..].to_vec();
+    assert!(
+        paths
+            .iter()
+            .all(|path| path.contains("tv-player-ias.vflset")),
+        "the downgraded script was used: {paths:?}"
+    );
+}
+
+#[test]
 fn resolve_fetches_the_named_script_by_player_id_and_solves_the_address() {
     let script = "var s={signatureTimestamp:20802};".to_string();
     let (base_url, seen) = router(vec![("/s/player/abc123def/", 200, script)]);

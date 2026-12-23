@@ -34,7 +34,7 @@ pub struct Channel {
 }
 
 /// Which parts of a video the caller wants. All parts are fetched by default.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Parts {
     pub details: bool,
     pub chapters: bool,
@@ -46,6 +46,13 @@ pub struct Parts {
     /// Every part was requested (no `parts`, or `watch_page`): the watch page may also fill
     /// the fields the player answer lacks.
     pub all: bool,
+}
+
+impl Default for Parts {
+    /// The same default as a request with no `parts`: every part.
+    fn default() -> Self {
+        Self::from_request(&Value::Null)
+    }
 }
 
 impl Parts {

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.9.22
+
+- Solver stack: the QuickJS stack is 4 MB on a 16 MB worker thread. 1 MB overflowed on the
+  real TV player scripts (`Maximum call stack size exceeded`) when called through `resolve`.
+- `player` fetches the downgraded TV script when a signed-in request carries no
+  `signature_timestamp`, sends the script's timestamp, and records it on the answer
+  (`signature_timestamp`, `script`). `resolve` fetches the TV script whose embedded
+  timestamp matches the answer's, so the solve uses the script the addresses were built for.
+- `Parts::default()` is every part, matching a request with no `parts`.
+- `parse_cards` rejects a non-object `json` as `invalid_input` instead of answering empty.
+- A web `videoRenderer` keeps its resume overlay (`resume_percent`) and badge labels.
+
 ## 0.9.21
 
 - A watch page without the player response's `microformat` (some proxy egresses) now takes

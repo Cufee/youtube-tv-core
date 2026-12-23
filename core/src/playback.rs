@@ -135,6 +135,10 @@ pub struct Playback {
     /// When the player answer was received, for relative expiry on a reparse.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub received_at: Option<u64>,
+    /// The `signatureTimestamp` the player request carried; `resolve` uses the TV player
+    /// script that embeds this value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature_timestamp: Option<i64>,
     #[serde(default)]
     pub request_headers: BTreeMap<String, String>,
     #[serde(default)]
@@ -650,6 +654,7 @@ pub fn parse_player_with_id(value: &Value, fallback_id: Option<&str>) -> Result<
             .map(str::to_string),
         expires_at,
         received_at: value["received_at"].as_u64(),
+        signature_timestamp: value["signature_timestamp"].as_i64(),
         request_headers: value["request_headers"]
             .as_object()
             .into_iter()

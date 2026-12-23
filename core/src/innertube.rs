@@ -67,6 +67,19 @@ pub fn player(
     signature_timestamp: i64,
     html5_preference: &str,
 ) -> Result<Value> {
+    // A signed-in TV client must echo the timestamp inside the TV player script it will be
+    // solved with. When the host did not supply one, the core fetches the downgraded TV
+    // script and uses its timestamp; `resolve` then picks the script with that timestamp.
+    let mut fetched_script = None;
+    let mut signature_timestamp = signature_timestamp;
+    if credential.is_some() && signature_timestamp == 0 {
+        if let Ok(script) = crate::script::fetch_script(config, crate::script::Which::Downgraded)
+            && let Some(timestamp) = script.signature_timestamp
+        {
+            signature_timestamp = timestamp;
+            fetched_script = Some(script);
+        }
+    }
     let (mut answer, user_agent, authenticated) = match credential {
         Some(credential) => {
             let account = authenticated_player(
@@ -110,6 +123,19 @@ pub fn player(
         // Relative expiry counts from when YouTube answered, not from when a host later
         // parses a cached answer.
         object.insert("received_at".into(), json!(received_at));
+        // The timestamp the player request carried, so `resolve` can use the matching script.
+        object.insert("signature_timestamp".into(), json!(signature_timestamp));
+        if let Some(script) = &fetched_script {
+            object.insert(
+                "script".into(),
+                json!({
+                    "player_id": script.player_id,
+                    "kind": script.kind,
+                    "signature_timestamp": script.signature_timestamp,
+                    "url": script.url,
+                }),
+            );
+        }
     }
     let playback = parse_player_with_id(&answer, Some(video_id))?;
     let challenges = playback.challenges();

@@ -540,6 +540,13 @@ fn video(node: &Value) -> Option<Card> {
         .or_else(|| avatar.as_ref().and_then(|avatar| avatar.1.clone()));
     let view_count =
         text_or_str(&node["shortViewCountText"]).or_else(|| text_or_str(&node["viewCountText"]));
+    let resume_percent = node["thumbnailOverlays"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|overlay| {
+            overlay["thumbnailOverlayResumePlaybackRenderer"]["percentDurationWatched"].as_i64()
+        });
     let watching = view_count.as_deref().is_some_and(is_watching);
     let shorts_url = node["navigationEndpoint"]["commandMetadata"]["webCommandMetadata"]["url"]
         .as_str()
@@ -554,13 +561,22 @@ fn video(node: &Value) -> Option<Card> {
         thumbnails: thumbnails(&node["thumbnail"]["thumbnails"]),
         view_count_label: view_count,
         published_label: text_or_str(&node["publishedTimeText"]),
-        resume_percent: None,
+        resume_percent,
         content_kind: card_kind(
             None, false, live, upcoming, style, true, shorts_url, watching,
         ),
         content_type: None,
         is_playable: node["isPlayable"].as_bool(),
-        badge_labels: Vec::new(),
+        badge_labels: node["badges"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|badge| {
+                badge["metadataBadgeRenderer"]["label"]
+                    .as_str()
+                    .map(str::to_string)
+            })
+            .collect(),
         shelf: None,
     })
 }

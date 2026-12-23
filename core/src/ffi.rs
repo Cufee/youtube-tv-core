@@ -332,6 +332,11 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
                 .get("json")
                 .or_else(|| request.get("answer"))
                 .ok_or_else(|| missing("json"))?;
+            if !answer.is_object() {
+                return Err(Error::InvalidInput(
+                    "The request's json is not a catalog object.".into(),
+                ));
+            }
             Ok(serde_json::to_value(cards::parse_cards(answer))?)
         }
         Some("parse_player") => {
@@ -412,26 +417,29 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
                 Some(script) if !script.is_empty() => Some(script.to_string()),
                 _ => match request.get("script") {
                     Some(script) if !script.is_null() => {
-                        let url = script["url"].as_str();
-                        let which = url
-                            .map(crate::script::which_from_url)
-                            .unwrap_or(crate::script::Which::Downgraded);
                         let player_id = script["player_id"].as_str();
-                        Some(match player_id {
-                            Some(player_id) if !player_id.is_empty() => {
-                                crate::script::fetch_script_by_id(&config, player_id, which)?.source
-                            }
-                            _ => crate::script::fetch_script(&config, which)?.source,
-                        })
+                        Some(
+                            crate::script::script_for_timestamp(
+                                &config,
+                                player_id,
+                                playback.signature_timestamp,
+                            )?
+                            .source,
+                        )
                     }
-                    // No script named: the core fetches the TV player script the answer was
-                    // built for, unless the host asked for no network (`"fetch": false`).
+                    // No script named: the core fetches the TV player script whose timestamp
+                    // matches the one the player request carried, unless the host asked for
+                    // no network (`"fetch": false`).
                     _ if request["fetch"] != false
                         && !playback.unresolved(&n, &signatures).is_empty() =>
                     {
                         Some(
-                            crate::script::fetch_script(&config, crate::script::Which::Downgraded)?
-                                .source,
+                            crate::script::script_for_timestamp(
+                                &config,
+                                None,
+                                playback.signature_timestamp,
+                            )?
+                            .source,
                         )
                     }
                     _ => None,

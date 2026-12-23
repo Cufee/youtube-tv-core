@@ -322,6 +322,9 @@ fn video_with_a_rejected_credential_answers_anonymously() {
     let address = listener.local_addr().unwrap();
     thread::spawn(move || {
         let responses: Vec<(u16, Value)> = vec![
+            // The core fetches the TV page and script for the timestamp it sends.
+            (200, json!({"page": "/s/player/abc123def/"})),
+            (200, json!({"script": "var s={signatureTimestamp:20802};"})),
             // The authenticated player rejects the credential.
             (401, json!({"error": {"message": "expired"}})),
             // The anonymous visitor and player succeed.
@@ -479,4 +482,37 @@ fn a_channel_browse_transport_failure_does_not_try_the_page() {
     assert_eq!(answer["ok"], false, "{answer}");
     assert_eq!(answer["error"]["code"], "network", "{answer}");
     assert!(started.elapsed() < std::time::Duration::from_secs(5));
+}
+
+#[test]
+fn parse_cards_rejects_a_non_object_answer() {
+    for json in [json!(null), json!([]), json!("text")] {
+        let answer = call(json!({"type": "parse_cards", "json": json}));
+        assert_eq!(answer["ok"], false, "{answer}");
+        assert_eq!(answer["error"]["code"], "invalid_input", "{answer}");
+    }
+}
+
+#[test]
+fn parts_default_is_every_part() {
+    let parts = youtube_tv_core::metadata::Parts::default();
+    assert!(parts.details && parts.chapters && parts.storyboard && parts.all);
+}
+
+#[test]
+fn a_web_video_renderer_keeps_its_resume_and_badges() {
+    let answer = call(json!({"type": "parse_cards", "json": {"contents": [
+        {"videoRenderer": {"videoId": "abcdefghijk", "title": {"runs": [{"text": "A video"}]},
+            "thumbnail": {"thumbnails": []},
+            "thumbnailOverlays": [
+                {"thumbnailOverlayResumePlaybackRenderer": {"percentDurationWatched": 42}},
+                {"thumbnailOverlayTimeStatusRenderer": {"text": {"simpleText": "10:00"}, "style": "DEFAULT"}}
+            ],
+            "badges": [{"metadataBadgeRenderer": {"label": "4K"}}]}}
+    ]}}));
+    assert_eq!(answer["ok"], true, "{answer}");
+    let card = &answer["result"][0];
+    assert_eq!(card["resume_percent"], 42, "{card}");
+    assert_eq!(card["badge_labels"], json!(["4K"]), "{card}");
+    assert_eq!(card["duration_seconds"], 600.0, "{card}");
 }
