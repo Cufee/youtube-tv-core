@@ -72,7 +72,10 @@ Call `yttv_player_call` with:
   other refusal is final at once. A refusal is a successful answer with
   `served: false` and its last HTTP `status` (`attempts` says how many requests were made);
   a transport failure is that error; the address itself is never returned
-- `resolve`: `{type, playback, n?, signatures?, player_script?}`; network-free. `n` maps a
+- `resolve`: `{type, playback, n?, signatures?, player_script?}`; network-free unless the core
+  fetches the player script itself, which is bounded to one second (a changed script format
+  stays inside the playback budget); a host-supplied `player_script` uses the operation's
+  deadline. `n` maps a
   raw `n` value to its solved value, `signatures` maps a raw `s` value to its solved
   signature. Returns `{playback, unresolved}`: the playback with final `url`s (and the
   manifest address) and the addresses still missing a solution. When `player_script` is
@@ -110,6 +113,13 @@ parameter and path byte of an address is kept as YouTube sent it.
 the best (MP4, default, original, non-dubbed, non-DRC, then bitrate) marked `DEFAULT=YES`,
 and skips any format whose byte ranges are missing or inconsistent. A
 missing or non-positive duration is an error. Unknown optional attributes are omitted.
+
+`player` defaults to the anonymous fast path: an anonymous answer first (no credential, no
+script timestamp, no player script, so a click reaches media in one player request). When the
+anonymous answer is gated (`LOGIN_REQUIRED`, or `OK` with no direct streams) and a credential
+is present, the core then asks the authenticated TV client, fetching the TV script timestamp
+itself. `signed_in: true` asks the account first (the old behavior); `signed_in: false` never
+uses a credential. `authenticated` says which answer was returned.
 
 `html5_preference` defaults to `HTML5_PREF_WANTS`. A returned HLS manifest is available at
 `streamingData.hlsManifestUrl`. Use the response's `request_headers` when opening its media URLs.

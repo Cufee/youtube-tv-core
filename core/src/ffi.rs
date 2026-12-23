@@ -209,6 +209,10 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
             let preference = request["html5_preference"]
                 .as_str()
                 .unwrap_or("HTML5_PREF_WANTS");
+            // The default is the fast path (anonymous first, signed in only when that is
+            // gated); `signed_in: true` asks the account first, `signed_in: false` never
+            // uses a credential.
+            let signed_in = request["signed_in"].as_bool();
             innertube::player(
                 &config,
                 credential.as_ref(),
@@ -216,6 +220,7 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
                 visitor_data,
                 timestamp,
                 preference,
+                signed_in,
             )
         }
         Some("browse") => catalog(&config, &request, innertube::browse),
@@ -470,6 +475,21 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
             // challenges itself; host-supplied values still win where both are present. A
             // host may pass the script source (`player_script`), or name it (`script` with a
             // `player_id` or `url`) and let the core fetch and cache it.
+            //
+            // The script-format edge case is bounded to one second when the core fetches the
+            // script itself (a changed script format), so a click's resolve stays inside the
+            // playback budget; a host-supplied script uses the operation's own deadline.
+            let host_script = request["player_script"]
+                .as_str()
+                .is_some_and(|script| !script.is_empty());
+            let _script_budget = if host_script {
+                None
+            } else {
+                let left = crate::deadline::remaining()
+                    .map(|remaining| remaining.min(std::time::Duration::from_secs(1)))
+                    .unwrap_or(std::time::Duration::from_secs(1));
+                Some(crate::deadline::scope(Some(left.as_millis() as u64)))
+            };
             let mut script_signature_timestamp = None;
             let script_source = match request["player_script"].as_str() {
                 Some(script) if !script.is_empty() => Some(script.to_string()),

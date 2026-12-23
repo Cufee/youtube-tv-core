@@ -371,3 +371,40 @@ fn resolve_finds_the_other_deployed_player_script_when_the_page_rotates() {
     assert_eq!(rotated["ok"], true, "{rotated}");
     assert_eq!(rotated["result"]["signature_timestamp"], 20809);
 }
+
+#[test]
+fn resolve_bounds_a_core_fetched_script_to_one_second() {
+    // A slow TV page: the core's own script fetch for resolve is bounded to one second, so
+    // the call returns a clear failure inside the playback budget instead of waiting.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        for stream in listener.incoming().take(2) {
+            let mut stream = stream.unwrap();
+            let _ = read_request(&mut stream);
+            thread::sleep(std::time::Duration::from_millis(2500));
+            let body = TV_PAGE;
+            let text = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(text.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+    let base_url = format!("http://{address}");
+    let config = json!({"auth_base_url": base_url, "site_base_url": base_url});
+    let playback = json!({
+        "video_id": "v1", "duration_seconds": 60.0, "watchtime_url": null,
+        "formats": [{"itag": "137", "url": "https://stream.example.invalid/v.mp4?n=abc",
+            "mime_type": "video/mp4", "content": "video_only"}]
+    });
+    let started = std::time::Instant::now();
+    let answer = call(json!({"type": "resolve", "config": config, "playback": playback}));
+    let elapsed = started.elapsed();
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert!(
+        elapsed < std::time::Duration::from_millis(1800),
+        "resolve waited {elapsed:?}: {answer}"
+    );
+}

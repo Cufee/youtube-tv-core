@@ -57,8 +57,15 @@ fn authenticated_player(
     )
 }
 
-/// Asks for a video with one optional stored credential. An omitted credential uses anonymous
-/// playback; a supplied credential keeps the authenticated TV-client behavior.
+/// Asks for a video with one optional stored credential.
+///
+/// The default is the fast path: an anonymous answer first, which YouTube serves without a
+/// credential, a script timestamp or a player script, so a click reaches media at once. When
+/// the anonymous answer is gated (`LOGIN_REQUIRED`, or `OK` with no direct streams) and a
+/// credential is present, the core then asks the authenticated TV client, fetching the TV
+/// script timestamp when the host did not supply one. `signed_in: true` skips the anonymous
+/// attempt and asks the account first (the old behavior); a credential with `signed_in: false`
+/// is never used.
 pub fn player(
     config: &Config,
     credential: Option<&Credential>,
@@ -66,45 +73,84 @@ pub fn player(
     visitor_data: &str,
     signature_timestamp: i64,
     html5_preference: &str,
+    signed_in: Option<bool>,
 ) -> Result<Value> {
-    // A signed-in TV client must echo the timestamp inside the TV player script it will be
-    // solved with. When the host did not supply one, the core fetches the downgraded TV
-    // script and uses its timestamp; `resolve` then picks the script with that timestamp.
+    let account = match credential {
+        Some(credential) if signed_in != Some(false) => Some(credential),
+        _ => None,
+    };
+    let fast_path = signed_in != Some(true);
     let mut fetched_script = None;
     let mut signature_timestamp = signature_timestamp;
-    if credential.is_some() && signature_timestamp == 0 {
-        if let Ok(script) = crate::script::fetch_script(config, crate::script::Which::Downgraded)
+
+    let authenticated_answer = |credential: &Credential,
+                                signature_timestamp: &mut i64,
+                                fetched_script: &mut Option<crate::script::PlayerScript>|
+     -> Result<Value> {
+        // A signed-in TV client must echo the timestamp inside the TV player script it will
+        // be solved with. When the host did not supply one, the core fetches the downgraded
+        // TV script and uses its timestamp; `resolve` then picks the script with that timestamp.
+        if *signature_timestamp == 0
+            && let Ok(script) = crate::script::fetch_script(config, crate::script::Which::Downgraded)
             && let Some(timestamp) = script.signature_timestamp
         {
-            signature_timestamp = timestamp;
-            fetched_script = Some(script);
+            *signature_timestamp = timestamp;
+            *fetched_script = Some(script);
         }
-    }
-    let (mut answer, user_agent, authenticated) = match credential {
-        Some(credential) => {
-            let account = authenticated_player(
-                config,
-                credential,
-                video_id,
-                visitor_data,
-                signature_timestamp,
-                html5_preference,
-            )?;
-            if has_direct_media(&account) {
-                (account, USER_AGENT, true)
+        authenticated_player(
+            config,
+            credential,
+            video_id,
+            visitor_data,
+            *signature_timestamp,
+            html5_preference,
+        )
+    };
+
+    let (mut answer, user_agent, authenticated) = match (fast_path, account) {
+        // Fast path: anonymous first. No credential, no script, no timestamp.
+        (true, account) => {
+            let anonymous = anonymous_player(config, video_id, visitor_data, html5_preference)?;
+            if has_direct_media(&anonymous) || account.is_none() {
+                (anonymous, ANONYMOUS_USER_AGENT, false)
             } else {
-                // Account responses can offer only streams that still need player-script work.
-                // Prefer a directly playable anonymous answer, but retain the account answer when
-                // the anonymous path cannot serve the video either.
+                let credential = account.expect("account is present");
+                match authenticated_answer(credential, &mut signature_timestamp, &mut fetched_script)
+                {
+                    Ok(account_answer) if has_direct_media(&account_answer) => {
+                        (account_answer, USER_AGENT, true)
+                    }
+                    // The account answer did not serve it either; keep the anonymous answer
+                    // (its refusal is the verdict on the video) unless the account named a
+                    // playable account-only state.
+                    Ok(account_answer) => {
+                        if anonymous["playabilityStatus"]["status"].as_str() == Some("OK") {
+                            (anonymous, ANONYMOUS_USER_AGENT, false)
+                        } else {
+                            (account_answer, USER_AGENT, true)
+                        }
+                    }
+                    Err(_) => (anonymous, ANONYMOUS_USER_AGENT, false),
+                }
+            }
+        }
+        // Explicit signed-in path: the account first, anonymous as the fallback when the
+        // account answer offers only streams that still need player-script work.
+        (false, Some(credential)) => {
+            let account_answer =
+                authenticated_answer(credential, &mut signature_timestamp, &mut fetched_script)?;
+            if has_direct_media(&account_answer) {
+                (account_answer, USER_AGENT, true)
+            } else {
                 match anonymous_player(config, video_id, visitor_data, html5_preference) {
                     Ok(anonymous) if has_direct_media(&anonymous) => {
                         (anonymous, ANONYMOUS_USER_AGENT, false)
                     }
-                    _ => (account, USER_AGENT, true),
+                    _ => (account_answer, USER_AGENT, true),
                 }
             }
         }
-        None => (
+        (false, None) => (
             anonymous_player(config, video_id, visitor_data, html5_preference)?,
             ANONYMOUS_USER_AGENT,
             false,

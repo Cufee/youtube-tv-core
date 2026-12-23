@@ -221,6 +221,7 @@ fn exchanged_credential_is_storable_and_usable_for_authenticated_player() {
         "type": "player",
         "config": config(&base_url),
         "credential": storage,
+        "signed_in": true,
         "video_id": "public-video"
     }));
 
@@ -241,6 +242,122 @@ fn exchanged_credential_is_storable_and_usable_for_authenticated_player() {
     );
     assert_eq!(
         request_body(&requests[3])["playbackContext"]["contentPlaybackContext"]["signatureTimestamp"],
+        20802
+    );
+}
+
+#[test]
+fn player_defaults_to_the_anonymous_fast_path_with_a_credential() {
+    // A credential is present, but the default is anonymous first: one direct player
+    // request, no TV page or script fetch, and the answer is the anonymous one.
+    let (base_url, receiver) = mock_server(vec![
+        (200, json!({"responseContext": {"visitorData": "anonymous-visitor"}})),
+        (
+            200,
+            json!({
+                "playabilityStatus": {"status": "OK"},
+                "videoDetails": {"videoId": "public-video", "lengthSeconds": "60"},
+                "streamingData": {"hlsManifestUrl": "https://media.example.invalid/master.m3u8"}
+            }),
+        ),
+    ]);
+    let answer = call(json!({
+        "type": "player",
+        "config": config(&base_url),
+        "credential": {"access_token": "stored-access", "expires_at": 1_900_000_000},
+        "video_id": "public-video"
+    }));
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(answer["result"]["authenticated"], false);
+    assert_eq!(
+        answer["result"]["streamingData"]["hlsManifestUrl"],
+        "https://media.example.invalid/master.m3u8"
+    );
+    let requests = received(&receiver, 2);
+    assert!(requests[0].starts_with("POST /youtubei/v1/visitor_id"));
+    assert!(requests[1].starts_with("POST /youtubei/v1/player?"));
+    assert!(requests.iter().all(|request| !request.contains("Authorization:")));
+    assert!(requests.iter().all(|request| !request.contains("/tv")));
+    assert_eq!(
+        request_body(&requests[1])["context"]["client"]["clientName"],
+        "VISIONOS"
+    );
+
+    // `signed_in: false` never uses the credential even when the anonymous answer is gated.
+    let (base_url, receiver) = mock_server(vec![
+        (200, json!({"responseContext": {"visitorData": "anonymous-visitor"}})),
+        (
+            200,
+            json!({
+                "playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "Sign in"},
+                "videoDetails": {"videoId": "public-video", "lengthSeconds": "60"}
+            }),
+        ),
+    ]);
+    let answer = call(json!({
+        "type": "player",
+        "config": config(&base_url),
+        "credential": {"access_token": "stored-access", "expires_at": 1_900_000_000},
+        "signed_in": false,
+        "video_id": "public-video"
+    }));
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(answer["result"]["authenticated"], false);
+    assert_eq!(answer["result"]["playabilityStatus"]["status"], "LOGIN_REQUIRED");
+    let requests = received(&receiver, 2);
+    assert!(requests.iter().all(|request| !request.contains("Authorization:")));
+}
+
+#[test]
+fn player_uses_the_credential_when_the_anonymous_answer_is_gated() {
+    // The anonymous answer is gated; the default then asks the authenticated TV client,
+    // fetching the TV script timestamp itself, and returns the account's answer.
+    let gate = (
+        200,
+        json!({
+            "playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "Sign in to confirm"},
+            "videoDetails": {"videoId": "public-video", "lengthSeconds": "60"}
+        }),
+    );
+    // Each anonymous challenge retry asks for a fresh visitor first.
+    let visitor = (200, json!({"responseContext": {"visitorData": "anonymous-visitor"}}));
+    let (base_url, receiver) = mock_server(vec![
+        visitor.clone(),
+        gate.clone(),
+        visitor.clone(),
+        gate.clone(),
+        visitor,
+        gate,
+        (200, json!({"page": "/s/player/abc123def/"})),
+        (200, json!({"script": "var s={signatureTimestamp:20802};"})),
+        (
+            200,
+            json!({
+                "playabilityStatus": {"status": "OK"},
+                "videoDetails": {"videoId": "public-video", "lengthSeconds": "60"},
+                "streamingData": {"hlsManifestUrl": "https://media.example.invalid/master.m3u8"}
+            }),
+        ),
+    ]);
+    let answer = call(json!({
+        "type": "player",
+        "config": config(&base_url),
+        "credential": {"access_token": "stored-access", "expires_at": 1_900_000_000},
+        "video_id": "public-video"
+    }));
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(answer["result"]["authenticated"], true);
+    // The anonymous answer is retried with fresh visitors, then the account is asked.
+    let requests = received(&receiver, 9);
+    assert!(requests[0].starts_with("POST /youtubei/v1/visitor_id"));
+    assert!(requests[1].starts_with("POST /youtubei/v1/player?"));
+    assert!(requests[3].starts_with("POST /youtubei/v1/player?"));
+    assert!(requests[5].starts_with("POST /youtubei/v1/player?"));
+    assert!(requests[6].starts_with("GET /tv"));
+    assert!(requests[7].starts_with("GET /s/player/abc123def/tv-player-ias.vflset/"));
+    assert!(requests[8].contains("Authorization: Bearer stored-access"));
+    assert_eq!(
+        request_body(&requests[8])["playbackContext"]["contentPlaybackContext"]["signatureTimestamp"],
         20802
     );
 }
@@ -276,6 +393,7 @@ fn authenticated_cipher_only_answer_uses_direct_anonymous_media() {
         "type": "player",
         "config": config(&base_url),
         "credential": {"access_token": "stored-access", "expires_at": 1_900_000_000},
+        "signed_in": true,
         "video_id": "public-video"
     }));
 
@@ -314,6 +432,7 @@ fn failed_anonymous_fallback_preserves_the_account_answer() {
         "type": "player",
         "config": config(&base_url),
         "credential": {"access_token": "stored-access", "expires_at": 1_900_000_000},
+        "signed_in": true,
         "video_id": "public-video"
     }));
 
@@ -418,6 +537,7 @@ fn rejected_credentials_use_the_same_auth_required_sentinel() {
         "type": "player",
         "config": config(&base_url),
         "credential": {"access_token": "expired-access", "expires_at": 1_700_000_000},
+        "signed_in": true,
         "video_id": "public-video"
     }));
 
