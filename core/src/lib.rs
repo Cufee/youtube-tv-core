@@ -4,6 +4,7 @@
 //! request/response shapes, and runs YouTube's player script in its embedded JavaScript engine
 //! to solve `n` and signature challenges. Hosts keep credentials wherever they choose.
 
+mod account;
 pub mod auth;
 pub mod cards;
 pub mod chapters;

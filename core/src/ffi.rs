@@ -90,6 +90,8 @@ impl Surface {
                 | "credential_decode"
                 | "accounts_list"
                 | "member_access"
+                | "recommendation_menu"
+                | "not_interested"
                 | "browse"
                 | "search"
                 | "next"
@@ -174,10 +176,18 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
         ),
     };
     let _deadline = crate::deadline::scope(timeout_ms);
-    let config: Config = match request.get("config") {
-        Some(value) if !value.is_null() => decode_input(value.clone(), "config")?,
-        _ => Config::default(),
+    let config = match request.get("config") {
+        Some(value) if !value.is_null() => decode_input(value.clone(), "config"),
+        _ => Ok(Config::default()),
     };
+    if matches!(operation, "recommendation_menu" | "not_interested") {
+        // Both input decoding and an upstream refusal can echo private request values.
+        return guarded(|| {
+            crate::account::recommendation(&config?, &required_auth(&request)?, &request)
+        })
+        .map_err(crate::account::public_error);
+    }
+    let config = config?;
     match request["type"].as_str() {
         Some("device_code") => {
             let device_id = request["device_id"].as_str().unwrap_or("youtube-tv-core");
@@ -520,7 +530,10 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
                 .as_str()
                 .ok_or_else(|| missing("url"))?;
             let (valid, expires_at) = crate::delivery::status(url);
-            Ok(json!({"valid": valid, "expires_at": expires_at}))
+            Ok(json!({
+                "valid": valid, "expires_at": expires_at,
+                "delivery_listener_restarts": crate::delivery::listener_restarts(),
+            }))
         }
         Some("probe") => {
             let playback: innertube::Playback =

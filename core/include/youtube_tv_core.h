@@ -56,6 +56,10 @@ extern "C" {
 char *yttv_player_call(const char *request_json);
 
 /// Calls credential, account, catalog, and account-action operations.
+/// With a credential, "recommendation_menu" takes "panel_params" and returns
+/// "feedback_token" (null when Not interested is unavailable). "not_interested"
+/// takes that token as "feedback_token" and returns "processed":true on success.
+/// Both accept the same visitor_data, client_version and user_agent as browse.
 char *yttv_control_call(const char *request_json);
 
 /// Releases a string returned by any of the call functions.

@@ -4027,3 +4027,224 @@ fn an_anonymous_http_refusal_asks_the_account_before_giving_up() {
     let requests = received(&receiver, 2);
     assert_eq!(requests.len(), 2, "a 404 did not ask the account");
 }
+
+mod recommendation {
+    use super::*;
+
+    fn request(base: &str, operation: &str) -> Value {
+        let mut input = json!({
+            "type": operation, "config": config(base), "timeout_ms": 2000,
+            "credential": {"access_token":"test-access", "page_id":"page","expires_at":4_000_000_000u64},
+            "visitor_data": "test-visitor", "client_version": "7.test", "user_agent": "test-agent",
+        });
+        if operation == "recommendation_menu" {
+            input["panel_params"] = json!("opaque-panel+/=");
+        } else {
+            input["feedback_token"] = json!("opaque-token+/=");
+        }
+        input
+    }
+
+    fn panel(items: Value) -> Value {
+        json!({"content":{"engagementPanelSectionListRenderer":{"content":{
+            "listViewModel":{"listItems":items}
+        }}}})
+    }
+
+    fn item(title: &str, token: &str) -> Value {
+        json!({"listItemViewModel":{
+            "title":{"content":title},
+            "rendererContext":{"commandContext":{"onTap":{"innertubeCommand":{
+                "feedbackEndpoint":{
+                    "feedbackToken":token,
+                    "actions":[{"openClientOverlayAction":{
+                        "type":"CLIENT_OVERLAY_TYPE_DISMISSAL_FOLLOW_UP",
+                        "feedbackEndpoint":{"feedbackToken":"nested-channel-token"}
+                    }}]
+                }
+            }}}}
+        }})
+    }
+
+    fn check(operation: &str, status: u16, answer: Value) -> Value {
+        let (base, requests) = mock_server(vec![(status, answer)]);
+        let result = call(request(&base, operation));
+        received(&requests, 1);
+        result
+    }
+
+    #[test]
+    fn menu_and_feedback_use_only_the_direct_video_command_and_account() {
+        let items = json!([
+            item("Don't recommend channel", "wrong"),
+            item("Not interested", "opaque-token+/=")
+        ]);
+        let (base, requests) = mock_server(vec![
+            (200, panel(items)),
+            (
+                200,
+                json!({"feedbackResponses":[{"isProcessed":true,"feedbackToken":"do-not-echo"}]}),
+            ),
+        ]);
+        let menu = call(request(&base, "recommendation_menu"));
+        assert_eq!(
+            menu,
+            json!({"ok":true,"result":{"feedback_token":"opaque-token+/="}})
+        );
+        let mut dismiss = request(&base, "not_interested");
+        dismiss["feedback_token"] = menu["result"]["feedback_token"].clone();
+        assert_eq!(
+            call(dismiss),
+            json!({"ok":true,"result":{"processed":true}})
+        );
+        let requests = received(&requests, 2);
+        for (wire, endpoint) in requests.iter().zip(["get_panel", "feedback"]) {
+            assert!(wire.starts_with(&format!(
+                "POST /youtubei/v1/{endpoint}?prettyPrint=false HTTP/1.1"
+            )));
+            for header in [
+                "Authorization: Bearer test-access",
+                "X-Goog-Pageid: page",
+                "X-Goog-Visitor-Id: test-visitor",
+                "X-YouTube-Client-Version: 7.test",
+                "User-Agent: test-agent",
+            ] {
+                assert!(wire.lines().any(|line| line.eq_ignore_ascii_case(header)));
+            }
+            let mut body = request_body(wire);
+            let ctx = body.as_object_mut().unwrap().remove("context").unwrap();
+            assert_eq!(ctx["client"]["clientName"], "TVHTML5");
+            assert_eq!(ctx["client"]["clientVersion"], "7.test");
+            assert_eq!(ctx["client"]["userAgent"], "test-agent");
+            assert_eq!(ctx["client"]["visitorData"], "test-visitor");
+            if endpoint == "get_panel" {
+                assert_eq!(
+                    body,
+                    json!({"panelId":"PAcontext_menu","params":"opaque-panel+/="})
+                );
+            } else {
+                assert_eq!(body, json!({"feedbackTokens":["opaque-token+/="]}));
+            }
+        }
+    }
+
+    #[test]
+    fn unrelated_nested_and_ambiguous_commands_never_produce_tokens() {
+        let valid = item("Not interested", "choice");
+        let mut other = valid.clone();
+        other["listItemViewModel"]["rendererContext"]["commandContext"]["onTap"]["innertubeCommand"]
+            ["feedbackEndpoint"]["actions"][0]["openClientOverlayAction"]["type"] = json!("OTHER");
+        for items in [
+            json!([]),
+            json!([item("Don't recommend channel", "wrong")]),
+            json!([other]),
+            json!([item("Not interested", "")]),
+            json!([{"nested":valid}]),
+        ] {
+            assert_eq!(
+                check("recommendation_menu", 200, panel(items)),
+                json!({"ok":true,"result":{"feedback_token":null}})
+            );
+        }
+        for invalid in [
+            json!({}),
+            panel(json!([valid, item("Not interested", "other")])),
+        ] {
+            assert_eq!(
+                check("recommendation_menu", 200, invalid)["error"]["code"],
+                "invalid_response"
+            );
+        }
+    }
+
+    #[test]
+    fn feedback_requires_an_explicit_acknowledgment_on_the_first_response() {
+        for body in [
+            json!({}),
+            json!({"feedbackResponses":[]}),
+            json!({"feedbackResponses":[{"isProcessed":"true"}]}),
+        ] {
+            assert_eq!(
+                check("not_interested", 200, body)["error"]["code"],
+                "invalid_response"
+            );
+        }
+        let refusal = json!({"feedbackResponses":[{"isProcessed":false},{"isProcessed":true}]});
+        assert_eq!(
+            check("not_interested", 200, refusal)["error"]["code"],
+            "request_failed"
+        );
+    }
+
+    #[test]
+    fn rejects_wrong_surface_missing_auth_and_invalid_values_before_sending() {
+        for (operation, field) in [
+            ("recommendation_menu", "panel_params"),
+            ("not_interested", "feedback_token"),
+        ] {
+            let input = request("http://127.0.0.1:1", operation);
+            assert_eq!(
+                call_on(input.clone(), true)["error"]["code"],
+                "invalid_input"
+            );
+            for credential in [json!(null), json!({"access_token":"  ","expires_at":0})] {
+                let mut bad = input.clone();
+                bad["credential"] = credential;
+                assert_eq!(call(bad)["error"]["code"], "auth_required");
+            }
+            for value in [
+                json!(null),
+                json!(false),
+                json!(""),
+                json!("  "),
+                json!("opaque-\nvalue"),
+            ] {
+                let mut bad = input.clone();
+                bad[field] = value;
+                assert_eq!(call(bad)["error"]["code"], "invalid_input");
+            }
+            let mut invalid = input;
+            invalid["credential"]["expires_at"] = json!("opaque-secret");
+            let result = call(invalid);
+            assert_eq!(result["error"]["code"], "invalid_input");
+            assert!(!result.to_string().contains("opaque-"));
+        }
+    }
+
+    #[test]
+    fn action_uses_the_catalog_proxy_and_accepts_a_stored_credential() {
+        let (proxy, requests) = mock_server(vec![(200, panel(json!([])))]);
+        let mut input = request("http://127.0.0.1:9", "recommendation_menu");
+        input["config"]["proxy_url"] = json!(proxy);
+        input["credential"] = call(json!({
+            "type":"credential_encode", "credential":input["credential"]
+        }))["result"]["encoded"]
+            .clone();
+        assert_eq!(call(input)["ok"], true);
+        let wire = &received(&requests, 1)[0];
+        assert!(wire.starts_with("POST http://127.0.0.1:9/youtubei/v1/get_panel?"));
+        assert!(wire.contains("Authorization: Bearer test-access"));
+    }
+
+    #[test]
+    fn never_echoes_refusals_or_account_values() {
+        for operation in ["recommendation_menu", "not_interested"] {
+            for status in [200, 401, 403, 429] {
+                let body =
+                    json!({"error":{"message":"opaque-panel+/= opaque-token+/= test-access"}});
+                let result = check(operation, status, body);
+                assert_eq!(result["error"]["status"], status);
+                assert_eq!(
+                    result["error"]["code"],
+                    if status == 401 {
+                        "auth_required"
+                    } else {
+                        "request_failed"
+                    }
+                );
+                assert!(!result.to_string().contains("opaque-"));
+                assert!(!result.to_string().contains("test-access"));
+            }
+        }
+    }
+}

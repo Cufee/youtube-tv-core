@@ -1097,7 +1097,7 @@ pub fn watch_report(
     Ok(status)
 }
 
-fn call(
+pub(crate) fn call(
     config: &Config,
     credential: Option<&Credential>,
     command: &str,

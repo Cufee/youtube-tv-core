@@ -15,9 +15,9 @@ use crate::innertube::Playback;
 use crate::{sabr, sidx};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How long an unused delivery stays registered before its origin forgets it.
@@ -632,41 +632,143 @@ struct Server {
     port: u16,
     deliveries: Mutex<HashMap<String, Arc<Delivery>>>,
     next_token: AtomicU64,
+    check: Mutex<Option<(SocketAddr, mpsc::Sender<()>)>>,
+    retired: AtomicBool,
+}
+
+static LISTENER_RESTARTS: AtomicU64 = AtomicU64::new(0);
+
+/// Process-wide count, including restorations on the same port.
+pub(crate) fn listener_restarts() -> u64 {
+    LISTENER_RESTARTS.load(Ordering::Relaxed)
 }
 
 impl Server {
+    fn new(port: u16) -> Arc<Self> {
+        Arc::new(Self {
+            port,
+            deliveries: Mutex::new(HashMap::new()),
+            next_token: AtomicU64::new(1),
+            check: Mutex::new(None),
+            retired: AtomicBool::new(false),
+        })
+    }
+
     fn base(&self, token: &str) -> String {
         format!("http://127.0.0.1:{}/d/{token}", self.port)
     }
+
+    fn address(&self) -> SocketAddr {
+        ([127, 0, 0, 1], self.port).into()
+    }
+
+    // A suspended app can lose its listening socket without losing the in-memory
+    // delivery registry. Require our own accept loop to acknowledge the connection.
+    // No URL, header or application data goes to a potentially reassigned port.
+    fn reachable(&self) -> bool {
+        let budget = Duration::from_millis(200);
+        let start = Instant::now();
+        let mut check = self.check.lock().unwrap_or_else(|p| p.into_inner());
+        let Ok(socket) = TcpStream::connect_timeout(&self.address(), budget) else {
+            return false;
+        };
+        let Ok(local) = socket.local_addr() else {
+            return false;
+        };
+        let (send, receive) = mpsc::channel();
+        *check = Some((local, send));
+        drop(check);
+        let ready = receive
+            .recv_timeout(budget.saturating_sub(start.elapsed()))
+            .is_ok();
+        self.check.lock().unwrap_or_else(|p| p.into_inner()).take();
+        ready
+    }
+
+    fn retire(&self) {
+        if !self.retired.swap(true, Ordering::AcqRel) {
+            // Wake a blocked accept even when a previous request still owns a handle.
+            let _ = TcpStream::connect_timeout(&self.address(), Duration::from_millis(20));
+        }
+    }
+
+    fn listen(self: &Arc<Self>, listener: TcpListener) -> std::io::Result<()> {
+        let owner = Arc::downgrade(self);
+        std::thread::Builder::new()
+            .name("yttv-delivery".into())
+            .spawn(move || {
+                let mut consecutive_errors = 0;
+                for stream in listener.incoming() {
+                    let Some(server) = owner.upgrade() else { break };
+                    if server.retired.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let stream = match stream {
+                        Ok(stream) => {
+                            consecutive_errors = 0;
+                            stream
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        // Allow temporary resource pressure to pass without
+                        // spinning forever on a defunct listening socket.
+                        Err(_) if consecutive_errors < 3 => {
+                            consecutive_errors += 1;
+                            std::thread::sleep(Duration::from_millis(5));
+                            continue;
+                        }
+                        Err(_) => break,
+                    };
+                    let mut check = server.check.lock().unwrap_or_else(|p| p.into_inner());
+                    if let Some((expected, send)) = check.as_ref()
+                        && stream.peer_addr().ok() == Some(*expected)
+                    {
+                        let _ = send.send(());
+                        check.take();
+                        continue;
+                    }
+                    drop(check);
+                    let _ = std::thread::Builder::new().spawn(move || {
+                        let _ = handle(stream, &server);
+                    });
+                }
+            })?;
+        Ok(())
+    }
 }
 
-fn server() -> Option<&'static Arc<Server>> {
-    static SERVER: OnceLock<Option<Arc<Server>>> = OnceLock::new();
-    SERVER
-        .get_or_init(|| {
-            let listener = TcpListener::bind(("127.0.0.1", 0)).ok()?;
-            let port = listener.local_addr().ok()?.port();
-            let server = Arc::new(Server {
-                port,
-                deliveries: Mutex::new(HashMap::new()),
-                next_token: AtomicU64::new(1),
-            });
-            let accepting = server.clone();
-            std::thread::Builder::new()
-                .name("yttv-delivery".into())
-                .spawn(move || {
-                    for stream in listener.incoming() {
-                        let Ok(stream) = stream else { continue };
-                        let server = accepting.clone();
-                        std::thread::spawn(move || {
-                            let _ = handle(stream, &server);
-                        });
-                    }
-                })
-                .ok()?;
-            Some(server)
-        })
-        .as_ref()
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.retire();
+    }
+}
+
+fn server() -> Option<Arc<Server>> {
+    static SERVER: Mutex<Option<Arc<Server>>> = Mutex::new(None);
+    let mut slot = SERVER.lock().ok()?;
+    ensure_server(&mut slot)
+}
+
+fn ensure_server(slot: &mut Option<Arc<Server>>) -> Option<Arc<Server>> {
+    if let Some(current) = slot {
+        if current.reachable() {
+            return Some(current.clone());
+        }
+        // Keep prepared URLs and the current playhead usable whenever the port is free.
+        if let Ok(listener) = TcpListener::bind(("127.0.0.1", current.port)) {
+            current.listen(listener).ok()?;
+            LISTENER_RESTARTS.fetch_add(1, Ordering::Relaxed);
+            return Some(current.clone());
+        }
+    }
+    // Never return a URL pointing to a port now owned by another service.
+    let listener = TcpListener::bind(("127.0.0.1", 0)).ok()?;
+    let server = Server::new(listener.local_addr().ok()?.port());
+    server.listen(listener).ok()?;
+    if let Some(old) = slot.replace(server.clone()) {
+        old.retire();
+        LISTENER_RESTARTS.fetch_add(1, Ordering::Relaxed);
+    }
+    Some(server)
 }
 
 fn now_secs() -> u64 {
@@ -1039,12 +1141,15 @@ fn sabr_reply(session: &sabr::Session, streams: &Streams, base: &str, resource: 
 /// The state of one delivery address: whether the origin still serves it and when it forgets
 /// it.
 pub fn status(url: &str) -> (bool, Option<u64>) {
-    let Some(server) = server() else {
-        return (false, None);
-    };
     let Some(token) = token_of(url) else {
         return (false, None);
     };
+    let Some(server) = server() else {
+        return (false, None);
+    };
+    if !url.starts_with(&format!("{}/", server.base(token))) {
+        return (false, None);
+    }
     let delivery = server
         .deliveries
         .lock()
@@ -1067,13 +1172,19 @@ pub fn is_delivery_url(url: &str) -> bool {
 /// The first video rendition's resolved source address and itag for a delivery address: the
 /// media a player would actually receive, for `probe` to check instead of the loopback.
 pub fn source_asset(manifest_url: &str) -> Option<(Option<String>, String)> {
-    let server = server()?;
     let token = token_of(manifest_url)?;
+    let server = server()?;
+    if manifest_url != format!("{}/master.m3u8", server.base(token)) {
+        return None;
+    }
     let delivery = server
         .deliveries
         .lock()
         .ok()
         .and_then(|deliveries| deliveries.get(token).cloned())?;
+    if !delivery.is_alive(now_secs()) {
+        return None;
+    }
     let streams = delivery.streams()?;
     let stream = streams.video.first()?;
     let url = if delivery.sabr.is_some() {
@@ -1086,7 +1197,8 @@ pub fn source_asset(manifest_url: &str) -> Option<(Option<String>, String)> {
 
 /// The delivery token in an origin address, when the address names one.
 fn token_of(url: &str) -> Option<&str> {
-    let rest = url.split_once("/d/")?.1;
+    let (port, rest) = url.strip_prefix("http://127.0.0.1:")?.split_once("/d/")?;
+    port.parse::<u16>().ok()?;
     let token = rest.split('/').next()?;
     (!token.is_empty()).then_some(token)
 }
@@ -1129,6 +1241,10 @@ fn publish(
     object.insert("delivery_max_height".into(), serde_json::json!(max_height));
     object.insert("delivery_max_fps".into(), serde_json::json!(max_fps));
     object.insert("delivery_expires_at".into(), serde_json::json!(expires_at));
+    object.insert(
+        "delivery_listener_restarts".into(),
+        serde_json::json!(listener_restarts()),
+    );
     object.insert("delivery_av1".into(), serde_json::json!(av1));
     if let Some(streaming) = object
         .get_mut("streamingData")
@@ -1309,6 +1425,36 @@ fn route(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lost_listener_recovers_on_the_same_port_with_its_registered_media() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let original = Server::new(listener.local_addr().unwrap().port());
+        let mut slot = Some(original.clone());
+        drop(listener);
+        assert!(!original.reachable());
+        let recovered = ensure_server(&mut slot).unwrap();
+        assert!(Arc::ptr_eq(&original, &recovered));
+        assert!(recovered.reachable());
+        assert!(Arc::ptr_eq(&recovered, &ensure_server(&mut slot).unwrap()));
+    }
+
+    #[test]
+    fn another_service_on_the_old_port_never_receives_a_delivery() {
+        let other = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let old_port = other.local_addr().unwrap().port();
+        let mut slot = Some(Server::new(old_port));
+        let foreign = other.try_clone().unwrap();
+        let request = std::thread::spawn(move || {
+            let (mut socket, _) = foreign.accept().unwrap();
+            let mut byte = [0; 1];
+            assert_eq!(socket.read(&mut byte).unwrap(), 0);
+        });
+        let replacement = ensure_server(&mut slot).unwrap();
+        request.join().unwrap();
+        assert_ne!(replacement.port, old_port);
+        assert!(replacement.reachable());
+    }
 
     fn format(
         itag: &str,

@@ -68,8 +68,8 @@ struct Chosen {
 /// stream is checked. When none of those exists there is no asset to check.
 fn choose(playback: &Playback, options: &hls::HlsOptions) -> Option<Chosen> {
     if let Some(url) = playback.hls_manifest_url.as_deref() {
-        // A delivery manifest is the core's own loopback origin, which always answers: check
-        // the source media the player would actually receive instead.
+        // A delivery manifest is the core's own loopback origin. Its port may
+        // have been reassigned after suspension. Never send a stale URL to it.
         if crate::delivery::is_delivery_url(url) {
             if let Some((itag, source)) = crate::delivery::source_asset(url) {
                 return Some(Chosen {
@@ -78,13 +78,17 @@ fn choose(playback: &Playback, options: &hls::HlsOptions) -> Option<Chosen> {
                     url: source,
                 });
             }
-            if let Some(source) = playback.source_hls_manifest_url.as_deref() {
+            if let Some(source) = playback.source_hls_manifest_url.as_deref()
+                && !crate::delivery::is_delivery_url(source)
+                && crate::delivery::status(url).0
+            {
                 return Some(Chosen {
                     kind: "delivery_source",
                     itag: None,
                     url: source.to_string(),
                 });
             }
+            return None;
         }
         return Some(Chosen {
             kind: "hls_manifest",
@@ -384,8 +388,7 @@ mod tests {
         assert_eq!(chosen.kind, "hls_manifest");
         assert_eq!(chosen.url, "https://v.example/master.m3u8");
 
-        // A delivery manifest names the core's loopback origin, which always answers: the
-        // source media behind it is what gets checked.
+        // Probe the source media behind a live local delivery.
         let mut delivered = playback_of(
             vec![
                 format("137", "video_only", "video/mp4", "https://v.example/137"),
@@ -408,6 +411,15 @@ mod tests {
         assert_eq!(chosen.kind, "delivery_source");
         assert_eq!(chosen.itag.as_deref(), Some("137"));
         assert_eq!(chosen.url, "https://v.example/137");
+
+        let manifest = delivered.hls_manifest_url.as_deref().unwrap();
+        let path = manifest.split_once("/d/").unwrap().1;
+        let stale = format!("http://127.0.0.1:1/d/{path}");
+        assert_eq!(crate::delivery::status(&stale), (false, None));
+        assert!(crate::delivery::source_asset(&stale).is_none());
+        delivered.hls_manifest_url = Some(stale);
+        delivered.source_hls_manifest_url = Some("https://v.example/master.m3u8".into());
+        assert!(choose(&delivered, &hls::HlsOptions::default()).is_none());
 
         // Without a manifest, the first video rendition of the generated master.
         let generated = playback_of(

@@ -1,6 +1,6 @@
 #!/bin/zsh
 set -e
-cd "$(dirname "$0")/.."
+cd -P "$(dirname "$0")/.."
 ROOT="$PWD"
 export ROOT
 CORE="$ROOT/core"
