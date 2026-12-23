@@ -140,12 +140,19 @@ impl Delivery {
         Some(streams)
     }
 
-    /// Whether the delivery may still be served: not past the source media's expiry, and used
-    /// within the idle lifetime. It is never forgotten before its announced `expires_at`.
+    /// Whether the delivery may still be served. A VOD with a known source expiry is kept
+    /// until then: its media playlist has `EXT-X-ENDLIST`, so the player plays direct media
+    /// for the whole video and its next playlist request (a quality or language switch, or a
+    /// re-fetch) can come long after the last one. With no source expiry in the answer, it is
+    /// kept while used within the idle lifetime, and never before its announced `expires_at`.
     fn is_alive(&self, now: u64) -> bool {
-        let source_ok = self.source_expires_at.is_none_or(|expires| now < expires);
-        let used = *self.last_used.lock().unwrap_or_else(|p| p.into_inner());
-        source_ok && now < self.expires_at.max(used.saturating_add(IDLE_LIFETIME.as_secs()))
+        match self.source_expires_at {
+            Some(expires) => now < expires,
+            None => {
+                let used = *self.last_used.lock().unwrap_or_else(|p| p.into_inner());
+                now < self.expires_at.max(used.saturating_add(IDLE_LIFETIME.as_secs()))
+            }
+        }
     }
 
     /// Records that a request used the delivery.
@@ -1102,27 +1109,25 @@ mod tests {
             source_expires_at,
             last_used: Mutex::new(last_used),
         };
-        // Announced lifetime is the minimum: 30 minutes here, and it is never cut short.
+        // A VOD with a known source expiry is kept until then, however long the player goes
+        // without a playlist request: its EXT-X-ENDLIST playlist plays direct media, and the
+        // first quality/language switch can come 31+ minutes later.
         let delivery = make(now + 1800, Some(now + 86_400), now);
         assert!(delivery.is_alive(now));
         assert!(delivery.is_alive(now + 1799));
-        // A request at 29 minutes keeps it alive past the announced lifetime, until source
-        // expiry: the announced expiry is a minimum, not a cap.
-        delivery.touch(now + 1740);
         assert!(delivery.is_alive(now + 1801));
-        assert!(delivery.is_alive(now + 1740 + 1799));
-        // Idle for the whole idle lifetime: forgotten even before source expiry.
-        assert!(!delivery.is_alive(now + 1740 + 1800));
+        assert!(delivery.is_alive(now + 31 * 60));
+        assert!(delivery.is_alive(now + 86_399));
         // Past the source media's expiry: never served.
-        let long = make(now + 1800, Some(now + 2000), now + 1900);
-        assert!(long.is_alive(now + 1999));
-        assert!(!long.is_alive(now + 2000));
-        // No source expiry in the answer: kept while used, and the announced lifetime holds.
+        assert!(!delivery.is_alive(now + 86_400));
+        // No source expiry in the answer: kept while used within the idle lifetime, and never
+        // before the announced minimum.
         let unknown = make(now + 1800, None, now);
         assert!(unknown.is_alive(now + 1799));
         unknown.touch(now + 1799);
-        assert!(unknown.is_alive(now + 3000));
+        assert!(unknown.is_alive(now + 1799 + 1799));
         assert!(!unknown.is_alive(now + 1799 + 1800));
+        assert!(!unknown.is_alive(now + 10_000));
     }
 
     #[test]
