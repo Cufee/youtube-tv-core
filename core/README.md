@@ -90,8 +90,12 @@ Call `yttv_player_call` with:
   the `signature_timestamp` the player request carried (the downgraded script for 20802, the
   current one for its eight-digit value), across every player id the TV page has named
   since YouTube rotates deployments, so the solve uses the script the answer's addresses
-  were built for; `script: {player_id}` names a specific script, and `"fetch": false` keeps
-  the call network-free (the script is still fetched when a named `script` is given). The `player_script`
+  were built for; `script: {player_id}` or `script: {url}` names a specific script
+  (`kind` selects `current` or `downgraded` when the URL does not say), and `"fetch": false`
+  keeps the call network-free unless a named `script` is given. The same policy is available
+  without the C interface as `youtube_tv_core::resolve::resolve(&config, &playback,
+  ResolveOptions)`, returning `Resolved { playback, unresolved, script_signature_timestamp }`.
+  A script is cached per base URL, player id and kind for six hours. The `player_script`
   operation `{type, config?, kind?}` returns the cached script's `{player_id, kind,
   signature_timestamp, url, source}` without solving anything.
 

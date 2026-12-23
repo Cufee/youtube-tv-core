@@ -477,116 +477,35 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
         Some("resolve") => {
             let playback: innertube::Playback =
                 decode_input(request["playback"].clone(), "playback")?;
-            let mut n: BTreeMap<String, String> = match request.get("n") {
+            let n: BTreeMap<String, String> = match request.get("n") {
                 Some(value) if !value.is_null() => decode_input(value.clone(), "n")?,
                 _ => BTreeMap::new(),
             };
-            let mut signatures: BTreeMap<String, String> = match request.get("signatures") {
+            let signatures: BTreeMap<String, String> = match request.get("signatures") {
                 Some(value) if !value.is_null() => decode_input(value.clone(), "signatures")?,
                 _ => BTreeMap::new(),
             };
-            // With the player script the answer was built with, the core solves the remaining
-            // challenges itself; host-supplied values still win where both are present. A
-            // host may pass the script source (`player_script`), or name it (`script` with a
-            // `player_id` or `url`) and let the core fetch and cache it.
-            //
-            // The script-format edge case is bounded to one second when the core fetches the
-            // script itself (a changed script format), so a click's resolve stays inside the
-            // playback budget; a host-supplied script uses the operation's own deadline.
-            // The fetch is bounded to one second; the solve is bounded to one second for a
-            // script this process has already compiled (warm) and to the operation's own
-            // deadline for a script's first compile (cold), which the library pays once per
-            // script version when it first sees it (`player_script`, or this call).
-            let host_script = request["player_script"]
+            let player_script = request["player_script"]
                 .as_str()
-                .is_some_and(|script| !script.is_empty());
-            let fetch_budget = |left: std::time::Duration| {
-                Some(crate::deadline::scope(Some(
-                    left.min(std::time::Duration::from_secs(1)).as_millis() as u64,
-                )))
+                .filter(|script| !script.is_empty())
+                .map(str::to_string);
+            let script: Option<crate::resolve::ScriptChoice> = match request.get("script") {
+                Some(value) if !value.is_null() => Some(decode_input(value.clone(), "script")?),
+                _ => None,
             };
-            let mut script_signature_timestamp = None;
-            let script_source = match request["player_script"].as_str() {
-                Some(script) if !script.is_empty() => Some(script.to_string()),
-                _ => {
-                    let left = crate::deadline::remaining()
-                        .unwrap_or(std::time::Duration::from_secs(1));
-                    let _fetch_budget = if host_script { None } else { fetch_budget(left) };
-                    match request.get("script") {
-                        Some(script) if !script.is_null() => {
-                            let player_id = script["player_id"].as_str();
-                            Some(
-                                crate::script::script_for_timestamp(
-                                    &config,
-                                    player_id,
-                                    playback.signature_timestamp,
-                                )?
-                                .source,
-                            )
-                        }
-                        // No script named: the core fetches the TV player script whose
-                        // timestamp matches the one the player request carried, unless the
-                        // host asked for no network (`"fetch": false`).
-                        _ if request["fetch"] != false
-                            && !playback.unresolved(&n, &signatures).is_empty() =>
-                        {
-                            Some(
-                                crate::script::script_for_timestamp(
-                                    &config,
-                                    None,
-                                    playback.signature_timestamp,
-                                )?
-                                .source,
-                            )
-                        }
-                        _ => None,
-                    }
-                }
+            let options = crate::resolve::ResolveOptions {
+                n,
+                signatures,
+                player_script,
+                script,
+                fetch: request["fetch"] != false,
             };
-            if let Some(script) = script_source.as_deref()
-                && !script.is_empty()
-            {
-                let challenges = playback.challenges();
-                let mut wanted_n = Vec::new();
-                let mut wanted_s = Vec::new();
-                for challenge in &challenges {
-                    for value in &challenge.n {
-                        if !n.contains_key(value) && !wanted_n.contains(value) {
-                            wanted_n.push(value.clone());
-                        }
-                    }
-                    if let Some(signature) = &challenge.signature
-                        && !signatures.contains_key(&signature.s)
-                        && !wanted_s.contains(&signature.s)
-                    {
-                        wanted_s.push(signature.s.clone());
-                    }
-                }
-                // A warm script solves within one second; a script's first compile gets the
-                // operation's own deadline (or the solver's limit without one).
-                let solve_limit = if crate::solver::is_warm(script) {
-                    crate::deadline::remaining()
-                        .map(|left| left.min(std::time::Duration::from_secs(1)))
-                        .unwrap_or(std::time::Duration::from_secs(1))
-                } else {
-                    crate::deadline::remaining()
-                        .unwrap_or(std::time::Duration::from_secs(60))
-                };
-                let _solve_budget =
-                    crate::deadline::scope(Some(solve_limit.as_millis() as u64));
-                let solved = crate::solver::solve(script, &wanted_n, &wanted_s)?;
-                script_signature_timestamp = solved.script_signature_timestamp;
-                for (raw, solved) in solved.n {
-                    n.entry(raw).or_insert(solved);
-                }
-                for (raw, solved) in solved.signatures {
-                    signatures.entry(raw).or_insert(solved);
-                }
-            }
-            let unresolved = playback.unresolved(&n, &signatures);
-            let resolved = playback.resolve(&n, &signatures);
-            let mut result = json!({"playback": resolved, "unresolved": unresolved});
-            if let Some(timestamp) = script_signature_timestamp {
+            let resolved = crate::resolve::resolve(&config, &playback, options)?;
+            let mut result = json!({
+                "playback": resolved.playback,
+                "unresolved": resolved.unresolved,
+            });
+            if let Some(timestamp) = resolved.script_signature_timestamp {
                 result["script_signature_timestamp"] = json!(timestamp);
             }
             Ok(result)

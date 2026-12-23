@@ -15,6 +15,7 @@ pub mod innertube;
 pub mod metadata;
 pub mod playback;
 pub mod probe;
+pub mod resolve;
 pub mod script;
 pub mod sidx;
 pub mod solver;

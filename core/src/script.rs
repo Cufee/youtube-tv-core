@@ -149,24 +149,119 @@ pub fn player_id_from_page(html: &str) -> Option<String> {
 
 /// The TV player script of the given kind, fetched and cached per base URL.
 pub fn fetch_script(config: &Config, which: Which) -> Result<PlayerScript> {
-    static SCRIPTS: OnceLock<Mutex<HashMap<(String, bool), Cached<PlayerScript>>>> =
-        OnceLock::new();
-    let scripts = SCRIPTS.get_or_init(|| Mutex::new(HashMap::new()));
-    let key = (config.auth_base_url.clone(), which == Which::Current);
-    if let Some(cached) = scripts.lock().unwrap_or_else(|p| p.into_inner()).get(&key)
-        && fresh(Some(cached))
-    {
-        return Ok(cached.value.clone());
-    }
     let player_id = player_id(config)?;
-    let script = fetch_script_by_id(config, &player_id, which)?;
-    scripts.lock().unwrap_or_else(|p| p.into_inner()).insert(
-        key,
+    fetch_script_by_id(config, &player_id, which)
+}
+
+/// Fetched scripts, keyed by base URL, player id and kind. YouTube rotates between a few
+/// player deployments, so several scripts stay cached at once.
+fn scripts() -> &'static Mutex<HashMap<(String, String, bool), Cached<PlayerScript>>> {
+    static SCRIPTS: OnceLock<Mutex<HashMap<(String, String, bool), Cached<PlayerScript>>>> =
+        OnceLock::new();
+    SCRIPTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn script_key(config: &Config, player_id: &str, which: Which) -> (String, String, bool) {
+    (
+        config.auth_base_url.clone(),
+        player_id.to_string(),
+        which == Which::Current,
+    )
+}
+
+fn cached_script(
+    config: &Config,
+    player_id: &str,
+    which: Which,
+) -> Option<PlayerScript> {
+    let scripts = scripts().lock().unwrap_or_else(|p| p.into_inner());
+    scripts
+        .get(&script_key(config, player_id, which))
+        .filter(|cached| fresh(Some(cached)))
+        .map(|cached| cached.value.clone())
+}
+
+fn remember_script(config: &Config, player_id: &str, which: Which, script: &PlayerScript) {
+    scripts().lock().unwrap_or_else(|p| p.into_inner()).insert(
+        script_key(config, player_id, which),
         Cached {
             value: script.clone(),
             fetched_at: now(),
         },
     );
+}
+
+/// One player script by player id and kind, fetched once and cached.
+pub fn fetch_script_by_id(config: &Config, player_id: &str, which: Which) -> Result<PlayerScript> {
+    if player_id.is_empty()
+        || !player_id.chars().all(|character| {
+            character.is_ascii_alphanumeric() || character == '_' || character == '-'
+        })
+    {
+        return Err(Error::InvalidInput(
+            "The player_id is not a YouTube player id.".into(),
+        ));
+    }
+    if let Some(script) = cached_script(config, player_id, which) {
+        return Ok(script);
+    }
+    let path = format!("/s/player/{player_id}/{}", which.file());
+    let source = fetch(config, &path, "application/javascript,*/*")?;
+    let script = PlayerScript {
+        player_id: player_id.to_string(),
+        kind: kind_name(which).into(),
+        signature_timestamp: crate::solver::signature_timestamp(&source),
+        url: format!("{}{path}", config.auth_base_url.trim_end_matches('/')),
+        source,
+    };
+    remember_script(config, player_id, which, &script);
+    Ok(script)
+}
+
+fn kind_name(which: Which) -> &'static str {
+    match which {
+        Which::Downgraded => "downgraded",
+        Which::Current => "current",
+    }
+}
+
+/// The player script a script URL names, fetched and cached like one named by player id.
+/// The player id and kind are read from the URL; a URL that names no player is invalid
+/// input.
+pub fn script_from_url(config: &Config, url: &str, fallback: Which) -> Result<PlayerScript> {
+    let parsed = url::Url::parse(url)
+        .map_err(|_| Error::InvalidInput("The script url is not a valid URL.".into()))?;
+    let segments = parsed
+        .path_segments()
+        .map(|segments| segments.collect::<Vec<_>>())
+        .unwrap_or_default();
+    let player_id = segments
+        .iter()
+        .position(|segment| *segment == "player")
+        .and_then(|index| segments.get(index + 1).copied())
+        .filter(|id| !id.is_empty());
+    let Some(player_id) = player_id else {
+        return Err(Error::InvalidInput(
+            "The script url names no player id.".into(),
+        ));
+    };
+    let which = match segments.last() {
+        Some(file) if file.contains("tv-player-ias-tcl") => Which::Current,
+        Some(file) if file.contains("tv-player-ias") => Which::Downgraded,
+        _ => fallback,
+    };
+    if let Some(script) = cached_script(config, player_id, which) {
+        return Ok(script);
+    }
+    let source = fetch(config, parsed.path(), "application/javascript,*/*")?;
+    let script = PlayerScript {
+        player_id: player_id.to_string(),
+        kind: kind_name(which).into(),
+        signature_timestamp: crate::solver::signature_timestamp(&source),
+        url: url.to_string(),
+        source,
+    };
+    remember_script(config, player_id, which, &script);
     Ok(script)
 }
 
@@ -181,7 +276,8 @@ pub fn script_for_timestamp(
     timestamp: Option<i64>,
 ) -> Result<PlayerScript> {
     let named = player_id.filter(|id| !id.is_empty()).map(str::to_string);
-    if let Some(timestamp) = timestamp {
+    // A player request that carried no timestamp writes `0`; that names no script version.
+    if let Some(timestamp) = timestamp.filter(|timestamp| *timestamp > 0) {
         let ids = match &named {
             Some(id) => vec![id.clone()],
             None => known_player_ids(config),
@@ -216,32 +312,6 @@ pub fn script_for_timestamp(
         Some(id) => fetch_script_by_id(config, id, Which::Downgraded),
         None => fetch_script(config, Which::Downgraded),
     }
-}
-
-/// One player script by player id and kind, with no cache.
-pub fn fetch_script_by_id(config: &Config, player_id: &str, which: Which) -> Result<PlayerScript> {
-    if player_id.is_empty()
-        || !player_id.chars().all(|character| {
-            character.is_ascii_alphanumeric() || character == '_' || character == '-'
-        })
-    {
-        return Err(Error::InvalidInput(
-            "The player_id is not a YouTube player id.".into(),
-        ));
-    }
-    let path = format!("/s/player/{player_id}/{}", which.file());
-    let source = fetch(config, &path, "application/javascript,*/*")?;
-    let signature_timestamp = crate::solver::signature_timestamp(&source);
-    Ok(PlayerScript {
-        player_id: player_id.to_string(),
-        kind: match which {
-            Which::Downgraded => "downgraded".into(),
-            Which::Current => "current".into(),
-        },
-        signature_timestamp,
-        url: format!("{}{path}", config.auth_base_url.trim_end_matches('/')),
-        source,
-    })
 }
 
 /// The script named by a player script's URL, when it is one of the TV player scripts.

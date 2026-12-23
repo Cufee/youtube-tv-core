@@ -543,3 +543,27 @@ fn probe_preserves_a_transport_error() {
     assert_eq!(probed["ok"], false, "{probed}");
     assert_eq!(probed["error"]["code"], "network", "{probed}");
 }
+
+#[test]
+fn the_typed_resolve_returns_final_addresses_without_the_c_interface() {
+    use youtube_tv_core::resolve::{ResolveOptions, resolve};
+    let config = youtube_tv_core::auth::Config::default();
+    let playback = innertube::parse_player_with_id(&player_answer(), Some("v1")).unwrap();
+    let mut options = ResolveOptions {
+        fetch: false,
+        ..Default::default()
+    };
+    options.n.insert("first".into(), "solved1".into());
+    options.n.insert("second".into(), "solved2".into());
+    options.n.insert("cipherchallenge".into(), "solved3".into());
+    options.n.insert("pathchallenge".into(), "solved4".into());
+    options.signatures.insert("cipherSig".into(), "SIG".into());
+    let resolved = resolve(&config, &playback, options).unwrap();
+    assert!(resolved.unresolved.is_empty(), "{:?}", resolved.unresolved);
+    let url = resolved.playback.formats[0].url.as_deref().unwrap();
+    assert!(url.contains("n=solved1") && url.contains("n=solved2"), "{url}");
+    let cipher_url = resolved.playback.formats[1].url.as_deref().unwrap();
+    assert!(cipher_url.contains("n=solved3") && cipher_url.contains("sig=SIG"), "{cipher_url}");
+    let manifest = resolved.playback.hls_manifest_url.as_deref().unwrap();
+    assert!(manifest.contains("/n/solved4/"), "{manifest}");
+}

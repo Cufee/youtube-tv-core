@@ -208,40 +208,35 @@ fn player_fetches_the_script_timestamp_and_resolve_uses_the_matching_script() {
         ),
     ]);
     let config = json!({"auth_base_url": base_url, "site_base_url": base_url});
-    let _ = call(json!({"type": "player_script", "config": config}));
-    let _ = call(json!({"type": "player_script", "config": config, "kind": "current"}));
-    // A playback whose signature_timestamp is the current script's selects that script.
+    // A playback whose signature_timestamp is the current script's selects that script:
+    // the page names the player, the downgraded script (20802) does not match, the current
+    // script (20802001) does, and that is the last script fetched.
     let playback = json!({
         "video_id": "v1", "duration_seconds": 60.0, "watchtime_url": null,
         "signature_timestamp": 20802001,
         "formats": [{"itag": "137", "url": "https://stream.example.invalid/v.mp4?n=abc",
             "mime_type": "video/mp4", "content": "video_only"}]
     });
-    let before = seen.lock().unwrap().len();
     let _ = call(json!({"type": "resolve", "config": config, "playback": playback}));
-    let paths = seen.lock().unwrap()[before..].to_vec();
+    let paths = seen.lock().unwrap().clone();
     assert!(
         paths
             .last()
             .is_some_and(|path| path.contains("tv-player-ias-tcl")),
         "the current script was used: {paths:?}"
     );
-    // The downgraded timestamp selects the downgraded script.
+    // Both scripts are now cached: a second resolve with the downgraded timestamp makes no
+    // new request at all.
+    let before = seen.lock().unwrap().len();
     let playback = json!({
         "video_id": "v1", "duration_seconds": 60.0, "watchtime_url": null,
         "signature_timestamp": 20802,
         "formats": [{"itag": "137", "url": "https://stream.example.invalid/v.mp4?n=abc",
             "mime_type": "video/mp4", "content": "video_only"}]
     });
-    let before = seen.lock().unwrap().len();
     let _ = call(json!({"type": "resolve", "config": config, "playback": playback}));
     let paths = seen.lock().unwrap()[before..].to_vec();
-    assert!(
-        paths
-            .last()
-            .is_some_and(|path| path.contains("tv-player-ias.vflset")),
-        "the downgraded script was used: {paths:?}"
-    );
+    assert!(paths.is_empty(), "the cached scripts were reused: {paths:?}");
 }
 
 #[test]
@@ -407,4 +402,72 @@ fn resolve_bounds_a_core_fetched_script_to_one_second() {
         elapsed < std::time::Duration::from_millis(1800),
         "resolve waited {elapsed:?}: {answer}"
     );
+}
+
+#[test]
+fn resolve_with_a_zero_timestamp_fetches_each_script_once() {
+    // A player answer that carried no timestamp writes `0`; that names no script version, so
+    // resolve uses the page's downgraded script without searching every known script.
+    let (base_url, seen) = router(vec![
+        ("/tv", 200, TV_PAGE.to_string()),
+        (
+            "/s/player/abc123def/",
+            200,
+            "var s={signatureTimestamp:20802};".to_string(),
+        ),
+    ]);
+    let config = json!({"auth_base_url": base_url, "site_base_url": base_url});
+    let playback = json!({
+        "video_id": "v1", "duration_seconds": 60.0, "watchtime_url": null,
+        "signature_timestamp": 0,
+        "formats": [{"itag": "137", "url": "https://stream.example.invalid/v.mp4?n=abc",
+            "mime_type": "video/mp4", "content": "video_only"}]
+    });
+    let answer = call(json!({"type": "resolve", "config": config, "playback": playback}));
+    // The fake script cannot solve; the fetch is what is checked.
+    assert_eq!(answer["ok"], false, "{answer}");
+    let paths = seen.lock().unwrap().clone();
+    assert_eq!(
+        paths,
+        vec![
+            "/tv".to_string(),
+            "/s/player/abc123def/tv-player-ias.vflset/tv-player-ias.js".to_string()
+        ],
+        "one page read and one script read: {paths:?}"
+    );
+}
+
+#[test]
+fn resolve_fetches_a_script_named_by_url() {
+    let (base_url, seen) = router(vec![(
+        "/s/player/abc123def/tv-player-ias-tcl.vflset/tv-player-ias-tcl.js",
+        200,
+        "var s={signatureTimestamp:20802001};".to_string(),
+    )]);
+    let config = json!({"auth_base_url": base_url, "site_base_url": base_url});
+    let playback = json!({
+        "video_id": "v1", "duration_seconds": 60.0, "watchtime_url": null,
+        "formats": [{"itag": "137", "url": "https://stream.example.invalid/v.mp4?n=abc",
+            "mime_type": "video/mp4", "content": "video_only"}]
+    });
+    let url = format!(
+        "{base_url}/s/player/abc123def/tv-player-ias-tcl.vflset/tv-player-ias-tcl.js"
+    );
+    let answer = call(json!({
+        "type": "resolve", "config": config, "playback": playback,
+        "script": {"url": url}
+    }));
+    assert_eq!(answer["ok"], false, "{answer}");
+    let paths = seen.lock().unwrap().clone();
+    assert_eq!(
+        paths,
+        vec!["/s/player/abc123def/tv-player-ias-tcl.vflset/tv-player-ias-tcl.js".to_string()],
+        "the named script url was fetched, not the TV page: {paths:?}"
+    );
+    // A url that names no player is invalid input.
+    let answer = call(json!({
+        "type": "resolve", "config": config, "playback": playback,
+        "script": {"url": "https://example.invalid/not-a-script.js"}
+    }));
+    assert_eq!(answer["error"]["code"], "invalid_input", "{answer}");
 }

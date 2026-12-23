@@ -2,6 +2,21 @@
 
 ## 0.10.6
 
+Round-2 review fixes:
+- Typed playback resolution in the library (`youtube_tv_core::resolve::resolve`), with
+  `Resolved { playback, unresolved, script_signature_timestamp? }` and `ResolveOptions`;
+  `resolve` in the C interface now calls it, so script selection, challenge collection,
+  solving and merging live in the library, not in the adapter.
+- `resolve` honours `script: {url}` (fetches the script the URL names); `script: {kind}`
+  selects the script kind; a `signature_timestamp` of `0` (a player request that carried
+  none) names no script version instead of matching every known script.
+- Player scripts are cached per base URL, player id and kind in one cache, so `resolve`
+  reuses the script `player_script` or a previous `resolve` fetched, and the scripts of
+  every rotated player deployment stay cached (previously every `resolve` re-downloaded the
+  script).
+- `deadline::Scope` is bound to the thread that created it (not `Send`), so a guard dropped
+  on another thread cannot restore the wrong thread's deadline.
+
 Round-2 review fixes in the metadata and playlist surfaces:
 - `sidx`: a short box no longer reads past its end (version-specific fixed-length check).
 - `hls_master`/`hls_media`: init and index ranges must not overlap; a `sidx`'s fragments

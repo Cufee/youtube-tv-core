@@ -663,7 +663,7 @@ pub fn parse_player_with_id(value: &Value, fallback_id: Option<&str>) -> Result<
             .map(str::to_string),
         expires_at,
         received_at: value["received_at"].as_u64(),
-        signature_timestamp: value["signature_timestamp"].as_i64(),
+        signature_timestamp: value["signature_timestamp"].as_i64().filter(|value| *value > 0),
         request_headers: value["request_headers"]
             .as_object()
             .into_iter()
