@@ -375,7 +375,7 @@ pub struct WatchPage {
 pub fn watch_page(html: &str, video_id: &str) -> Option<WatchPage> {
     let player = embedded_json(html, "ytInitialPlayerResponse");
     let data = embedded_json(html, "ytInitialData");
-    if player.is_none() && data.is_none() {
+    if player.is_none() && data.is_none() && !html_names_video(html, video_id) {
         return None;
     }
     let player = player.unwrap_or(Value::Null);
@@ -387,14 +387,23 @@ pub fn watch_page(html: &str, video_id: &str) -> Option<WatchPage> {
     if named.is_some_and(|named| named != video_id) {
         return None;
     }
+    // A page whose canonical or og:url address names another video belongs to that video.
+    if page_names_other_video(html, video_id) {
+        return None;
+    }
     let microformat = &player["microformat"]["playerMicroformatRenderer"];
     let duration = text_or_str(&details["lengthSeconds"])
         .and_then(|seconds| seconds.parse::<f64>().ok())
         .filter(|seconds| *seconds > 0.0);
-    let published_date = microformat["publishDate"]
+    let mut published_date = microformat["publishDate"]
         .as_str()
         .or_else(|| microformat["uploadDate"].as_str())
         .map(str::to_string);
+    // A proxied watch page can arrive without the player response's `microformat`; the
+    // page head still carries the publish date as structured metadata.
+    if published_date.is_none() {
+        published_date = html_publish_date(html, video_id);
+    }
     let published_at = published_date
         .as_deref()
         .and_then(|date| timestamp(Some(date)));
@@ -475,8 +484,17 @@ pub fn watch_page(html: &str, video_id: &str) -> Option<WatchPage> {
             expires_at: None,
         })
         .collect::<Vec<_>>();
-    let content_kind =
+    let mut content_kind =
         playback::content_kind(is_live_content, is_live, is_upcoming, microformat, &formats);
+    if content_kind.is_unknown() {
+        // Without the player microformat, the page itself says what the video is: a Short
+        // redirects to `/shorts/{id}`, and any other page with a publish date is a video.
+        if html_is_shorts(html, video_id) {
+            content_kind = ContentKind::new("short", "shorts_url");
+        } else if published_date.is_some() {
+            content_kind = ContentKind::new("video", "page_metadata");
+        }
+    }
     let thumbnails = chapters::thumbnails(&details["thumbnail"]["thumbnails"])
         .into_iter()
         .chain(chapters::thumbnails(
@@ -494,6 +512,135 @@ pub fn watch_page(html: &str, video_id: &str) -> Option<WatchPage> {
         is_upcoming,
         scheduled_start,
     })
+}
+
+/// The video id a page's canonical or `og:url` address names, when it names one.
+fn page_video_id(html: &str) -> Option<String> {
+    for marker in [
+        "<link rel=\"canonical\" href=\"",
+        "<meta property=\"og:url\" content=\"",
+    ] {
+        if let Some(start) = html.find(marker) {
+            let rest = &html[start + marker.len()..];
+            let end = rest.find('"')?;
+            let url = &rest[..end];
+            if !url.starts_with("https://www.youtube.com/") {
+                continue;
+            }
+            for prefix in ["/watch?v=", "/shorts/"] {
+                if let Some(index) = url.find(prefix) {
+                    let id = url[index + prefix.len()..]
+                        .split(['&', '/', '?'])
+                        .next()
+                        .unwrap_or_default();
+                    if !id.is_empty() {
+                        return Some(id.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Whether the page's canonical or `og:url` address names a video other than the requested
+/// one. A page with no such address is not conflicting.
+fn page_names_other_video(html: &str, video_id: &str) -> bool {
+    page_video_id(html).is_some_and(|named| named != video_id)
+}
+
+/// The publish date from the page head: the `datePublished` or `uploadDate` structured
+/// metadata, or a JSON-LD `VideoObject`'s `uploadDate` for this video. A canonical address
+/// naming another video, or a `uploadDate` found anywhere else in the page, is not used.
+fn html_publish_date(html: &str, video_id: &str) -> Option<String> {
+    if page_names_other_video(html, video_id) {
+        return None;
+    }
+    for name in ["datePublished", "uploadDate"] {
+        for marker in [
+            format!("itemprop=\"{name}\" content=\""),
+            format!("itemprop='{name}' content='"),
+        ] {
+            if let Some(start) = html.find(&marker) {
+                let rest = &html[start + marker.len()..];
+                if let Some(end) = rest.find(['"', '\'']) {
+                    let value = &rest[..end];
+                    if timestamp(Some(value)).is_some() {
+                        return Some(value.to_string());
+                    }
+                }
+            }
+        }
+    }
+    // Only a JSON-LD VideoObject for this video (or with no id of its own) counts; an
+    // `uploadDate` inside ytInitialData or another script can belong to a related video.
+    let mut rest = html;
+    while let Some(index) = rest.find("application/ld+json") {
+        let after = &rest[index..];
+        let Some(open) = after.find('>') else { break };
+        let body = &after[open + 1..];
+        let Some(close) = body.find("</script>") else {
+            break;
+        };
+        let block = &body[..close];
+        rest = &body[close..];
+        if !block.contains("\"VideoObject\"") {
+            continue;
+        }
+        let names_video = !block.contains("\"@id\"")
+            || block.contains(&format!("watch?v={video_id}"))
+            || block.contains(&format!("watch?v\\u003d{video_id}"))
+            || block.contains(&format!("/shorts/{video_id}"));
+        if !names_video {
+            continue;
+        }
+        let marker = "\"uploadDate\":\"";
+        if let Some(start) = block.find(marker) {
+            let value = &block[start + marker.len()..];
+            if let Some(end) = value.find('"') {
+                let value = &value[..end];
+                if timestamp(Some(value)).is_some() {
+                    return Some(value.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Whether the page head names this video: a canonical or `og:url` address for it, or a
+/// structured publish date for it. A page with only these still yields its date and kind.
+fn html_names_video(html: &str, video_id: &str) -> bool {
+    if page_names_other_video(html, video_id) {
+        return false;
+    }
+    html_is_shorts(html, video_id)
+        || html.contains(&format!("/watch?v={video_id}"))
+        || html_publish_date(html, video_id).is_some()
+}
+
+/// Whether the page's canonical or `og:url` address is the `/shorts/{id}` form for this
+/// video.
+fn html_is_shorts(html: &str, video_id: &str) -> bool {
+    if page_video_id(html).as_deref() != Some(video_id) {
+        return false;
+    }
+    let shorts = format!("/shorts/{video_id}");
+    for marker in [
+        "<link rel=\"canonical\" href=\"",
+        "<meta property=\"og:url\" content=\"",
+    ] {
+        if let Some(start) = html.find(marker) {
+            let rest = &html[start + marker.len()..];
+            if let Some(end) = rest.find('"') {
+                let url = &rest[..end];
+                if url.starts_with("https://www.youtube.com/") && url.contains(&shorts) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 fn merge_watch_page(record: &mut Video, watch: WatchPage) {

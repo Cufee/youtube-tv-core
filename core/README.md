@@ -131,7 +131,11 @@ page for the publish date (it lives only on the page) and merges nothing else. `
 page fills every field the player answer lacks. `sources` names what contributed. When the
 watch page is fetched and its request fails (a refused `proxy_url`, a network or HTTP error)
 the call returns the error instead of a partial answer; `sources: ["player"]` means the page
-was not needed or answered with another video.
+was not needed or answered with another video. A watch page that arrives without the player
+response's `microformat` (some proxy egresses) still yields the publish date from the page
+head (`datePublished` / `uploadDate` metadata or the video object's `uploadDate`) and a kind
+from the page itself: `/shorts/{id}` as the canonical or `og:url` address is `short`
+(`shorts_url`), and a page with a date is `video` (`page_metadata`).
 A video YouTube refuses is a successful answer carrying its `availability`. `video_id` is 11
 characters and `channel_id` is `UC` plus 22; anything else returns `invalid_input`.
 

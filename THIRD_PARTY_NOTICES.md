@@ -1,11 +1,29 @@
 # Third-party notices
 
+`third_party/notices/Core.txt` is the complete runtime dependency attribution for the
+XCFramework: every Cargo crate linked into the archive and the native engine (QuickJS-ng,
+including its Unicode table). The sections below name the directly bundled or patched pieces.
+
 ## ureq 2.12.1
 
 `third_party/ureq/` is ureq 2.12.1 (https://github.com/algesten/ureq), distributed under
 MIT OR Apache-2.0. It is vendored with one change: `Proxy::connect` sends
 `Proxy-Authorization: Basic` with the canonical scheme. The license texts are in
 `third_party/ureq/LICENSE-MIT` and `third_party/ureq/LICENSE-APACHE`.
+
+## QuickJS-ng and rquickjs
+
+The core links QuickJS-ng (https://github.com/quickjs-ng/quickjs) through rquickjs 0.15
+(https://github.com/DelSkayn/rquickjs) to run the JavaScript solver inside the library. Both
+are distributed under the MIT license. The license texts are in
+`third_party/notices/quickjs-LICENSE` and `third_party/notices/rquickjs-LICENSE`.
+
+## chunked_transfer
+
+`chunked_transfer` 1.5 (https://github.com/frewsxcv/rust-chunked-transfer), used by ureq, is
+distributed under MIT OR Apache-2.0. The license texts are in
+`third_party/notices/chunked_transfer-LICENSE-MIT` and
+`third_party/notices/chunked_transfer-LICENSE-APACHE`.
 
 The following projects are bundled in `solver-js/`:
 

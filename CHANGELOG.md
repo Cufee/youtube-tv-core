@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.17
+
+- A watch page that arrives without the player response's `microformat` (some proxy
+  egresses) still yields the publish date from the page head and a kind from the page:
+  `/shorts/{id}` as the canonical or `og:url` address is `short` (`shorts_url`); a page with
+  a date is `video` (`page_metadata`). Chapters and storyboard are unchanged.
+- Release builds remap Rust and C compiler paths (no local machine paths in the XCFramework)
+  and bundle `THIRD_PARTY_NOTICES.md`, `LICENSE` and the QuickJS-ng, rquickjs, ureq and
+  chunked_transfer license texts under `Notices/` in the XCFramework.
+
 ## 0.9.16
 
 - `resolve` can solve the playback's `n` and signature challenges itself: pass

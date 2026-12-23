@@ -2660,3 +2660,116 @@ fn base64_standard(text: &str) -> String {
     }
     out
 }
+
+#[test]
+fn watch_page_without_microformat_recovers_date_and_kind_from_the_page_head() {
+    // A proxied watch page whose player response carries no microformat: the page head
+    // still names the publish date, and a Short's canonical URL is /shorts/{id}.
+    let player = json!({
+        "playabilityStatus": {"status": "OK"},
+        "videoDetails": {"videoId": "rYmRDYC1N1A", "lengthSeconds": "17"},
+        "streamingData": {"adaptiveFormats": [{"itag": 137, "url": "https://stream.example.invalid/v.mp4", "mimeType": "video/mp4", "width": 1080, "height": 1920}]}
+    });
+    let shorts_html = format!(
+        "<html><head><link rel=\"canonical\" href=\"https://www.youtube.com/shorts/rYmRDYC1N1A\"><meta itemprop=\"datePublished\" content=\"2026-11-19T05:00:00-08:00\"><meta itemprop=\"uploadDate\" content=\"2026-11-19T05:00:00-08:00\"></head><body><script>var ytInitialPlayerResponse = {};</script></body></html>",
+        player
+    );
+    let page = youtube_tv_core::metadata::watch_page(&shorts_html, "rYmRDYC1N1A").unwrap();
+    assert_eq!(
+        page.published_date.as_deref(),
+        Some("2026-11-19T05:00:00-08:00")
+    );
+    assert_eq!(page.published_at, Some(1795093200));
+    assert_eq!(page.content_kind.kind, "short");
+    assert_eq!(page.content_kind.source.as_deref(), Some("shorts_url"));
+
+    // A regular upload without microformat: date from the head, kind from the page metadata.
+    let player = json!({
+        "playabilityStatus": {"status": "OK"},
+        "videoDetails": {"videoId": "EktGMkJeTlM", "lengthSeconds": "2416"}
+    });
+    let video_html = format!(
+        "<html><head><link rel=\"canonical\" href=\"https://www.youtube.com/watch?v=EktGMkJeTlM\"><meta itemprop=\"datePublished\" content=\"2026-12-21T08:00:16-08:00\"></head><body><script>var ytInitialPlayerResponse = {};</script></body></html>",
+        player
+    );
+    let page = youtube_tv_core::metadata::watch_page(&video_html, "EktGMkJeTlM").unwrap();
+    assert_eq!(
+        page.published_date.as_deref(),
+        Some("2026-12-21T08:00:16-08:00")
+    );
+    assert_eq!(page.published_at, Some(1797868816));
+    assert_eq!(page.content_kind.kind, "video");
+    assert_eq!(page.content_kind.source.as_deref(), Some("page_metadata"));
+
+    // A page whose head only has the JSON-LD video object still yields its upload date.
+    let ld_html = "<html><head></head><body><script type=\"application/ld+json\">{\"@type\":\"VideoObject\",\"uploadDate\":\"2026-12-22T12:12:56-08:00\"}</script></body></html>";
+    let page = youtube_tv_core::metadata::watch_page(ld_html, "aPqG5OIbiJo").unwrap();
+    assert_eq!(
+        page.published_date.as_deref(),
+        Some("2026-12-22T12:12:56-08:00")
+    );
+    assert_eq!(page.content_kind.kind, "video");
+
+    // A page with no date and no /shorts URL stays unknown.
+    let bare = "<html><head><link rel=\"canonical\" href=\"https://www.youtube.com/watch?v=aPqG5OIbiJo\"></head><body><script>var ytInitialPlayerResponse = {\"videoDetails\":{\"videoId\":\"aPqG5OIbiJo\",\"lengthSeconds\":\"60\"}};</script></body></html>";
+    let page = youtube_tv_core::metadata::watch_page(bare, "aPqG5OIbiJo").unwrap();
+    assert!(page.published_date.is_none());
+    assert_eq!(page.content_kind.kind, "unknown");
+}
+
+#[test]
+fn watch_page_ignores_a_page_for_another_video_and_unrelated_upload_dates() {
+    let player = json!({"playabilityStatus": {"status": "OK"}, "videoDetails": {"videoId": "abcdefghijk", "lengthSeconds": "60"}});
+    let embedded = format!("<script>var ytInitialPlayerResponse = {};</script>", player);
+    // A page whose canonical address names another video, even with a date, belongs to that
+    // video and is rejected.
+    let other = format!(
+        "<html><head><link rel=\"canonical\" href=\"https://www.youtube.com/watch?v=01234567890\"><meta itemprop=\"datePublished\" content=\"2026-01-01T00:00:00Z\"></head><body>{embedded}</body></html>"
+    );
+    assert!(youtube_tv_core::metadata::watch_page(&other, "abcdefghijk").is_none());
+    let og_other = format!(
+        "<html><head><meta property=\"og:url\" content=\"https://www.youtube.com/shorts/01234567890\"><meta itemprop=\"datePublished\" content=\"2026-01-01T00:00:00Z\"></head><body>{embedded}</body></html>"
+    );
+    assert!(youtube_tv_core::metadata::watch_page(&og_other, "abcdefghijk").is_none());
+
+    // An uploadDate that only appears inside ytInitialData.related belongs to a related video.
+    let unrelated = format!(
+        "<html><head></head><body>{embedded}<script>var ytInitialData = {{\"related\":[{{\"videoId\":\"01234567890\",\"uploadDate\":\"2026-01-01T00:00:00Z\"}}]}};</script></body></html>"
+    );
+    let page = youtube_tv_core::metadata::watch_page(&unrelated, "abcdefghijk").unwrap();
+    assert!(page.published_date.is_none());
+    assert_eq!(page.content_kind.kind, "unknown");
+
+    // A JSON-LD VideoObject for another video is not this video's date; one for this video is.
+    let other_object = format!(
+        "<html><head></head><body>{embedded}<script type=\"application/ld+json\">{{\"@type\":\"VideoObject\",\"@id\":\"https://www.youtube.com/watch?v=01234567890\",\"uploadDate\":\"2026-01-01T00:00:00Z\"}}</script></body></html>"
+    );
+    assert!(
+        youtube_tv_core::metadata::watch_page(&other_object, "abcdefghijk")
+            .unwrap()
+            .published_date
+            .is_none()
+    );
+    let own_object = format!(
+        "<html><head></head><body>{embedded}<script type=\"application/ld+json\">{{\"@type\":\"VideoObject\",\"@id\":\"https://www.youtube.com/watch?v\\u003dabcdefghijk\",\"uploadDate\":\"2026-01-01T00:00:00Z\"}}</script></body></html>"
+    );
+    assert_eq!(
+        youtube_tv_core::metadata::watch_page(&own_object, "abcdefghijk")
+            .unwrap()
+            .published_date
+            .as_deref(),
+        Some("2026-01-01T00:00:00Z")
+    );
+
+    // A page with a date but no address for any video is not conflicting and still gives its date.
+    let date_only = format!(
+        "<html><head><meta itemprop=\"datePublished\" content=\"2026-01-01T00:00:00Z\"></head><body>{embedded}</body></html>"
+    );
+    assert_eq!(
+        youtube_tv_core::metadata::watch_page(&date_only, "abcdefghijk")
+            .unwrap()
+            .published_date
+            .as_deref(),
+        Some("2026-01-01T00:00:00Z")
+    );
+}
