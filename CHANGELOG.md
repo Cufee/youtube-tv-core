@@ -3,6 +3,13 @@
 ## 0.10.6
 
 Round-2 review fixes:
+- The anonymous default asks the account when the anonymous player request is refused with
+  HTTP 403, 429 or 5xx and a credential is present (a rate limit or server error is about the
+  request, not the video); the account's answer is served when it carries media. A 404 or
+  other refusal, a transport failure or an unreadable answer stays the anonymous error. An
+  anonymous `LOGIN_REQUIRED` (bot gate) still falls back to the account as before.
+- A ciphered format whose signature is not yet solved keeps its `cipher` so a later `resolve`
+  completes it; a signature is inserted before any URL fragment.
 - `player` default path: an anonymous HTTP 403, 429 or 5xx refusal (about the anonymous
   request, not the video) asks the account when a credential is present, and serves the
   account's answer if it has media; a credential refusal stays `auth_required`, and any
