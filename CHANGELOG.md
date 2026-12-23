@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.9.11
+
+- `parse_channel` reads a direct WEB `ytInitialData` answer in `json` (the
+  `header.pageHeaderRenderer` / `pageHeaderViewModel` shape with
+  `metadata.channelMetadataRenderer`), with the view model taking precedence over the
+  metadata renderer and a mismatched channel id rejected. TV browse answers stay first and
+  the page `html` input still works.
+- The web header banner is read from `banner.imageBannerViewModel.image` (and `banner.image`
+  or `background.image`), preferring the largest valid image, in both the direct JSON and
+  HTML paths.
+
 ## 0.9.10
 
 - Typed address resolution: one URL traversal reads and rewrites `n` and `expire` in query and

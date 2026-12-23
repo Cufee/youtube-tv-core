@@ -538,6 +538,13 @@ pub fn parse_channel(
         sources.push("browse".into());
     }
     if channel.is_none()
+        && let Some(answer) = answer
+        && let Some(web) = channel_data(answer, channel_id)
+    {
+        channel = Some(web);
+        sources.push("web".into());
+    }
+    if channel.is_none()
         && let Some(html) = html
         && let Some(page) = channel_page(html, channel_id)
     {
@@ -596,12 +603,9 @@ pub fn channel_browse(answer: &Value, channel_id: &str) -> Option<Channel> {
             &header["selectableDescription"]["selectableTextRenderer"]["compactDescription"],
         )
         .map(|description| strip_more_prompt(&description));
-    } else {
-        let tabbed = first_descendant(answer, "c4TabbedHeaderRenderer");
+    } else if let Some(tabbed) = first_descendant(answer, "c4TabbedHeaderRenderer") {
         let metadata = &answer["metadata"]["channelMetadataRenderer"];
-        channel.title = tabbed
-            .and_then(|tabbed| text_or_str(&tabbed["title"]))
-            .or_else(|| text_or_str(&metadata["title"]));
+        channel.title = text_or_str(&tabbed["title"]).or_else(|| text_or_str(&metadata["title"]));
         channel.handle = metadata["vanityChannelUrl"]
             .as_str()
             .and_then(|url| url::Url::parse(url).ok())
@@ -610,20 +614,20 @@ pub fn channel_browse(answer: &Value, channel_id: &str) -> Option<Channel> {
                     .and_then(|mut segments| segments.next_back().map(str::to_string))
             })
             .filter(|handle| handle.starts_with('@'));
-        if let Some(tabbed) = tabbed {
-            channel.thumbnails = chapters::thumbnails(&tabbed["avatar"]["thumbnails"]);
-            channel.subscriber_label = text_or_str(&tabbed["subscriberCountText"]);
-            channel.banner = [
-                &tabbed["tvBanner"]["imageBannerViewModel"]["image"],
-                &tabbed["banner"],
-            ]
-            .into_iter()
-            .find_map(largest_banner);
-        }
+        channel.thumbnails = chapters::thumbnails(&tabbed["avatar"]["thumbnails"]);
+        channel.subscriber_label = text_or_str(&tabbed["subscriberCountText"]);
+        channel.banner = [
+            &tabbed["tvBanner"]["imageBannerViewModel"]["image"],
+            &tabbed["banner"],
+        ]
+        .into_iter()
+        .find_map(largest_banner);
         if channel.thumbnails.is_empty() {
             channel.thumbnails = chapters::thumbnails(&metadata["avatar"]["thumbnails"]);
         }
         channel.description = metadata["description"].as_str().map(strip_more_prompt);
+    } else {
+        return None;
     }
     (channel.title.is_some() || channel.description.is_some() || !channel.thumbnails.is_empty())
         .then_some(channel)
@@ -634,12 +638,19 @@ pub fn channel_browse(answer: &Value, channel_id: &str) -> Option<Channel> {
 /// renderer.
 pub fn channel_page(html: &str, channel_id: &str) -> Option<Channel> {
     let data = embedded_json(html, "ytInitialData")?;
+    channel_data(&data, channel_id)
+}
+
+/// A channel from a WEB answer's `ytInitialData` shape: the `pageHeaderViewModel` header
+/// with precedence over the channel metadata renderer, rejecting a metadata renderer that
+/// names another channel.
+pub fn channel_data(data: &Value, channel_id: &str) -> Option<Channel> {
     let metadata = &data["metadata"]["channelMetadataRenderer"];
     let external = metadata["externalId"].as_str();
     if external.is_some_and(|external| external != channel_id) {
         return None;
     }
-    let header = first_descendant(&data, "pageHeaderViewModel");
+    let header = first_descendant(data, "pageHeaderViewModel");
     let title = header
         .and_then(|header| {
             text_or_str(&header["title"]["dynamicTextViewModel"]["text"])
@@ -672,12 +683,20 @@ pub fn channel_page(html: &str, channel_id: &str) -> Option<Channel> {
     } else {
         avatar
     };
-    let banner = largest_banner(&metadata["banner"]).or_else(|| {
-        header.and_then(|header| {
-            largest_banner(&header["banner"]["image"])
-                .or_else(|| largest_banner(&header["background"]["image"]))
+    // The web header names its banner under `banner.imageBannerViewModel.image` (or
+    // `banner.image` and `background.image` in other shapes); the metadata renderer is the
+    // fallback.
+    let banner = header
+        .and_then(|header| {
+            [
+                &header["banner"]["imageBannerViewModel"]["image"],
+                &header["banner"]["image"],
+                &header["background"]["image"],
+            ]
+            .into_iter()
+            .find_map(largest_banner)
         })
-    });
+        .or_else(|| largest_banner(&metadata["banner"]));
     let description = header
         .and_then(|header| {
             text_or_str(&header["description"]["descriptionPreviewViewModel"]["description"])

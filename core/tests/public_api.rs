@@ -2303,3 +2303,102 @@ fn owner_link_survives_every_supported_card_shape() {
     ));
     assert!(cards["result"][0]["channel_id"].is_null());
 }
+
+#[test]
+fn parse_channel_reads_a_direct_web_data_answer_with_header_precedence() {
+    let header = json!({"header": {"pageHeaderRenderer": {"content": {"pageHeaderViewModel": {
+        "title": {"dynamicTextViewModel": {"text": {"content": "Alpine Frame"}}},
+        "metadata": {"contentMetadataViewModel": {"metadataRows": [{"metadataParts": [
+            {"text": {"content": "@alpineframe"}}, {"text": {"content": "420K subscribers"}}
+        ]}]}}
+    }}}}});
+    // Header alone, with no metadata renderer.
+    let channel = call(
+        json!({"type": "parse_channel", "json": header, "channel_id": "UC1234567890123456789012"}),
+    );
+    assert_eq!(channel["ok"], true);
+    assert_eq!(channel["result"]["title"], "Alpine Frame");
+    assert_eq!(channel["result"]["handle"], "@alpineframe");
+    assert_eq!(channel["result"]["subscriber_label"], "420K subscribers");
+    assert_eq!(channel["result"]["sources"], json!(["web"]));
+
+    // The header wins over the metadata renderer's title and description.
+    let with_metadata = json!({
+        "header": header["header"],
+        "metadata": {"channelMetadataRenderer": {"externalId": "UC1234567890123456789012", "title": "Old Title", "description": "Metadata description"}}
+    });
+    let channel = call(
+        json!({"type": "parse_channel", "json": with_metadata, "channel_id": "UC1234567890123456789012"}),
+    );
+    assert_eq!(channel["result"]["title"], "Alpine Frame");
+    assert_eq!(channel["result"]["description"], "Metadata description");
+    assert_eq!(channel["result"]["sources"], json!(["web"]));
+
+    // A metadata renderer naming another channel rejects the answer.
+    let mismatched = json!({
+        "header": header["header"],
+        "metadata": {"channelMetadataRenderer": {"externalId": "UCother", "title": "Other"}}
+    });
+    let channel = call(
+        json!({"type": "parse_channel", "json": mismatched, "channel_id": "UC1234567890123456789012"}),
+    );
+    assert_eq!(channel["error"]["code"], "invalid_response");
+
+    // TV browse still wins over the web data shape when both are present.
+    let tv = json!({"contents": {"channelHeaderRenderer": {"title": {"simpleText": "TV Title"}}},
+        "header": header["header"]});
+    let channel = call(
+        json!({"type": "parse_channel", "json": tv, "channel_id": "UC1234567890123456789012"}),
+    );
+    assert_eq!(channel["result"]["title"], "TV Title");
+    assert_eq!(channel["result"]["sources"], json!(["browse"]));
+}
+
+#[test]
+fn parse_channel_reads_the_web_header_banner_from_html_and_direct_json() {
+    // The web header names its banner under banner.imageBannerViewModel.image.
+    let data = json!({"header": {"pageHeaderRenderer": {"content": {"pageHeaderViewModel": {
+        "title": {"dynamicTextViewModel": {"text": {"content": "Alpine Frame"}}},
+        "banner": {"imageBannerViewModel": {"image": {"sources": [
+            {"url": "https://yt3.googleusercontent.com/test.png", "width": 1280, "height": 720}
+        ]}}}
+    }}}}});
+    let html = page("ytInitialData", &data);
+    let channel = call(
+        json!({"type": "parse_channel", "html": html, "channel_id": "UC1234567890123456789012"}),
+    );
+    assert_eq!(channel["ok"], true);
+    assert_eq!(
+        channel["result"]["banner"]["url"],
+        "https://yt3.googleusercontent.com/test.png"
+    );
+    assert_eq!(channel["result"]["banner"]["width"], 1280);
+    assert_eq!(channel["result"]["banner"]["height"], 720);
+    assert_eq!(channel["result"]["title"], "Alpine Frame");
+
+    // The same header through the direct WEB JSON path.
+    let channel = call(
+        json!({"type": "parse_channel", "json": data, "channel_id": "UC1234567890123456789012"}),
+    );
+    assert_eq!(
+        channel["result"]["banner"]["url"],
+        "https://yt3.googleusercontent.com/test.png"
+    );
+    assert_eq!(channel["result"]["sources"], json!(["web"]));
+
+    // The largest valid banner wins across the shapes.
+    let data = json!({"header": {"pageHeaderRenderer": {"content": {"pageHeaderViewModel": {
+        "title": {"dynamicTextViewModel": {"text": {"content": "Alpine Frame"}}},
+        "banner": {"imageBannerViewModel": {"image": {"sources": [
+            {"url": "https://yt3.googleusercontent.com/small.png", "width": 1060, "height": 175},
+            {"url": "https://yt3.googleusercontent.com/big.png", "width": 2560, "height": 423}
+        ]}}}
+    }}}}});
+    let channel = call(
+        json!({"type": "parse_channel", "json": data, "channel_id": "UC1234567890123456789012"}),
+    );
+    assert_eq!(
+        channel["result"]["banner"]["url"],
+        "https://yt3.googleusercontent.com/big.png"
+    );
+}

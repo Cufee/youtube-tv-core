@@ -137,7 +137,8 @@ private"); a generic sign-in, age or bot refusal leaves it false. `Channel` carr
 `thumbnails`, `url`, and `sources`; it reads the TV channel browse first and the channel page
 when that fails. The channel page reads the web `pageHeaderViewModel` header (title, handle,
 subscriber label, avatar, banner and description preview) and falls back to the channel metadata
-renderer. A thumbnail is used only when its address is HTTPS with a host and a path; an entry
+renderer. The banner is read from `banner.imageBannerViewModel.image` (and `banner.image` or
+`background.image`), preferring the largest valid image. A thumbnail is used only when its address is HTTPS with a host and a path; an entry
 such as `https:///missing.png` is skipped.
 
 `parse_cards` returns `{id, title?, channel_id?, channel_title?, duration_seconds?, thumbnails,
@@ -191,7 +192,11 @@ proxy is an error, never a direct retry. OAuth token calls use the direct agent.
 
 `parse_video` takes a raw player answer as `json`, optional watch-page `html` and the same
 `parts` as `video`; `parse_channel` takes an optional browse answer as `json` and optional
-channel-page `html`. Neither makes a request. For `parse_video` the supplied player answer is
+channel-page `html`. Neither makes a request. `parse_channel`'s `json` may be a TV browse
+answer or a WEB `ytInitialData` answer (`header.pageHeaderRenderer` / `pageHeaderViewModel`
+plus `metadata.channelMetadataRenderer`): TV first, then the WEB view model (which wins over
+the metadata renderer, and a metadata renderer naming another channel rejects the answer),
+then the page `html`. For `parse_video` the supplied player answer is
 read first and the watch-page HTML fills the same fields `parts` asks for, with `["player"]`
 never reading it. For `parse_channel` a browse answer that names the channel wins as a whole;
 the channel-page HTML is read only when the browse answer names no matching channel, and does
