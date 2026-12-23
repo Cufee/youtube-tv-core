@@ -119,7 +119,44 @@ pub fn player(
     let (mut answer, user_agent, authenticated) = match (fast_path, account) {
         // Fast path: anonymous first. No credential, no script, no timestamp.
         (true, account) => {
-            let anonymous = anonymous_player(config, video_id, visitor_data, html5_preference)?;
+            // An anonymous HTTP refusal (rate limit, server error, forbidden) can be about
+            // the anonymous request rather than the video; the account is asked then too.
+            let anonymous = match anonymous_player(config, video_id, visitor_data, html5_preference)
+            {
+                Ok(answer) => answer,
+                Err(error) if account.is_some() && is_anonymous_http_refusal(&error) => {
+                    let credential = account.expect("account is present");
+                    match authenticated_answer(
+                        credential,
+                        &mut signature_timestamp,
+                        &mut fetched_script,
+                    ) {
+                        Ok(account_answer)
+                            if has_direct_media(&account_answer)
+                                || has_playable_media(&account_answer) =>
+                        {
+                            let (answer, user_agent, authenticated) =
+                                (account_answer, USER_AGENT, true);
+                            return finish_player(
+                                answer,
+                                user_agent,
+                                authenticated,
+                                signature_timestamp,
+                                fetched_script,
+                                video_id,
+                            );
+                        }
+                        Ok(_) => return Err(error),
+                        Err(account_error) => {
+                            return Err(match account_error {
+                                Error::AuthenticationRequired { .. } => account_error,
+                                _ => error,
+                            });
+                        }
+                    }
+                }
+                Err(error) => return Err(error),
+            };
             // The account is asked only when the anonymous answer is gated: a sign-in gate
             // (`LOGIN_REQUIRED`), or `OK` with no direct streams. Any other verdict
             // (`UNPLAYABLE`, `ERROR`, `LIVE_STREAM_OFFLINE`, ...) is the answer on the video
@@ -169,6 +206,26 @@ pub fn player(
             false,
         ),
     };
+    finish_player(
+        answer,
+        user_agent,
+        authenticated,
+        signature_timestamp,
+        fetched_script,
+        video_id,
+    )
+}
+
+/// Adds the request headers, receipt time, script timestamp and parsed playback to a player
+/// answer.
+fn finish_player(
+    mut answer: Value,
+    user_agent: &str,
+    authenticated: bool,
+    signature_timestamp: i64,
+    fetched_script: Option<crate::script::PlayerScript>,
+    video_id: &str,
+) -> Result<Value> {
     let received_at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -203,6 +260,13 @@ pub fn player(
         object.insert("challenges".into(), serde_json::to_value(challenges)?);
     }
     Ok(answer)
+}
+
+/// Whether an error from the anonymous player attempt is an HTTP refusal the account might
+/// get past: a 403, a 429 or a 5xx. A transport failure, an unreadable answer or a 4xx
+/// other than 403/429 is not about who is asking.
+fn is_anonymous_http_refusal(error: &Error) -> bool {
+    matches!(error, Error::Api { status: Some(status), .. } if *status == 403 || *status == 429 || *status >= 500)
 }
 
 fn has_direct_media(answer: &Value) -> bool {

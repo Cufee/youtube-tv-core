@@ -3,6 +3,11 @@
 ## 0.10.6
 
 Round-2 review fixes:
+- `player` default path: an anonymous HTTP 403, 429 or 5xx refusal (about the anonymous
+  request, not the video) asks the account when a credential is present, and serves the
+  account's answer if it has media; a credential refusal stays `auth_required`, and any
+  other failure keeps the anonymous error. A 4xx other than 403/429, a transport failure or
+  an unreadable answer is not asked about.
 - A ciphered format resolved before its signature is solved keeps its `cipher` (its `url`
   carries the solved `n` and no signature), so a later `resolve` with the signature
   completes it instead of leaving it unsigned; a solved cipher is cleared. A solved

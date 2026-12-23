@@ -3836,3 +3836,52 @@ fn rotating_proxy_urls_keep_a_bounded_agent_cache() {
     let requests = received(&receiver, 20);
     assert!(requests.iter().all(|request| request.starts_with("POST http://127.0.0.1:9/")), "{requests:?}");
 }
+
+#[test]
+fn an_anonymous_http_refusal_asks_the_account_before_giving_up() {
+    // Anonymous player answers 403 (a rate limit on the anonymous request, not a verdict on
+    // the video). With a credential the account is asked and its answer is served.
+    let (base_url, receiver) = mock_server(vec![
+        (200, json!({"responseContext": {"visitorData": "anonymous-visitor"}})),
+        (403, json!({"error": {"message": "rate limited"}})),
+        (200, json!({"page": "/s/player/abc123def/"})),
+        (200, json!({"script": "var s={signatureTimestamp:20802};"})),
+        (
+            200,
+            json!({
+                "playabilityStatus": {"status": "OK"},
+                "videoDetails": {"videoId": "public-video", "lengthSeconds": "60"},
+                "streamingData": {"hlsManifestUrl": "https://media.example.invalid/master.m3u8"}
+            }),
+        ),
+    ]);
+    let answer = call(json!({
+        "type": "player",
+        "config": config(&base_url),
+        "credential": {"access_token": "stored-access", "expires_at": 1_900_000_000},
+        "video_id": "public-video"
+    }));
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(answer["result"]["authenticated"], true);
+    let requests = received(&receiver, 5);
+    assert!(requests[1].starts_with("POST /youtubei/v1/player?"));
+    assert!(requests[4].starts_with("POST /youtubei/v1/player?"));
+    assert!(requests[4].contains("Authorization: Bearer stored-access"));
+
+    // Without a credential the refusal is the error, and a 404 is not asked about.
+    let (base_url, receiver) = mock_server(vec![
+        (200, json!({"responseContext": {"visitorData": "anonymous-visitor"}})),
+        (404, json!({"error": {"message": "not found"}})),
+    ]);
+    let answer = call(json!({
+        "type": "player",
+        "config": config(&base_url),
+        "credential": {"access_token": "stored-access", "expires_at": 1_900_000_000},
+        "video_id": "public-video"
+    }));
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert_eq!(answer["error"]["code"], "request_failed");
+    assert_eq!(answer["error"]["status"], 404);
+    let requests = received(&receiver, 2);
+    assert_eq!(requests.len(), 2, "a 404 did not ask the account");
+}
