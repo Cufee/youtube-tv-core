@@ -132,7 +132,11 @@ pub fn video(
         // caller's error, not a silently partial answer. A page that answers but names another
         // video leaves the answer as the player gave it, with `sources: ["player"]`.
         let html = fetch_page(config, &format!("/watch?v={video_id}&hl=en"))?;
+        let mut degraded_page = false;
         if let Some(watch) = watch_page(&html, video_id) {
+            // A proxied page arrives without the player microformat; that is the degraded
+            // shape that can also lose the chapter markers.
+            degraded_page = !watch.has_microformat;
             merge_watch_page_with_parts(
                 &mut record,
                 watch,
@@ -146,9 +150,10 @@ pub fn video(
             sources.push("watch_page".into());
         }
         // A proxied watch page sometimes arrives without the chapter markers. When chapters
-        // were asked for and the page carried none, one more page request gives it a chance
-        // to answer with them; a page that still has none leaves the player's chapters.
-        if want_chapters && record.chapters.is_empty() && !deadline::expired() {
+        // were asked for, the page was the degraded shape and carried none, one more page
+        // request gives it a chance to answer with them; a full page with no chapters is
+        // simply a chapterless video and is not fetched again.
+        if want_chapters && degraded_page && record.chapters.is_empty() && !deadline::expired() {
             match fetch_page(config, &format!("/watch?v={video_id}&hl=en")) {
                 Ok(html) => {
                     if let Some(watch) = watch_page(&html, video_id)
@@ -189,15 +194,7 @@ pub fn video(
 
 /// The stable code for an error, as the C envelope reports it.
 fn error_code(error: &Error) -> &'static str {
-    match error {
-        Error::Transport(_) => "network",
-        Error::InvalidResponse(_) => "invalid_response",
-        Error::Api { .. } => "request_failed",
-        Error::InvalidInput(_) => "invalid_input",
-        Error::AuthenticationRequired { .. } => "auth_required",
-        Error::Internal(_) => "internal",
-        Error::SignIn { .. } => "sign_in",
-    }
+    error.code()
 }
 
 /// Whether the record still lacks a timestamped date or a kind the page alone cannot give.
@@ -289,7 +286,7 @@ fn fill_from_web_microformat_answer(answer: &Value, video_id: &str, record: &mut
             record.content_kind.is_unknown()
                 || record.content_kind.source.as_deref() == Some("page_metadata")
         }
-        "stream" => record.content_kind.is_unknown(),
+        "stream" => record.content_kind.is_unknown() || record.content_kind.kind == "video",
         _ => false,
     };
     if stronger {
@@ -440,8 +437,13 @@ pub fn uploads(
         None => serde_json::json!({"browseId": channel_id, "params": VIDEOS_TAB_PARAMS}),
     };
     let answer = innertube::web_browse(config, &body)?;
-    let cards = cards::parse_cards(&answer);
-    let continuation = videos_tab_continuation(&answer);
+    if !answer.is_object() {
+        return Err(Error::InvalidResponse(
+            "The uploads answer is not a JSON object.".into(),
+        ));
+    }
+    let cards = cards::parse_cards(&videos_tab_content(&answer, continuation.is_some()));
+    let continuation = videos_tab_continuation(&answer, continuation.is_some());
     Ok(Uploads {
         channel_id: channel_id.to_string(),
         cards,
@@ -449,9 +451,33 @@ pub fn uploads(
     })
 }
 
+/// The part of the answer that holds the Videos tab's cards: the selected tab's
+/// `richGridRenderer` on a first page, or the whole continuation page (whose cards are under
+/// `onResponseReceivedActions`). Home shelves and other tabs are left out.
+fn videos_tab_content(answer: &Value, continuation_page: bool) -> Value {
+    if continuation_page {
+        return answer.clone();
+    }
+    let tabs = answer["contents"]["twoColumnBrowseResultsRenderer"]["tabs"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    for tab in tabs {
+        let Some(tab) = tab.get("tabRenderer") else {
+            continue;
+        };
+        if tab.get("selected").and_then(Value::as_bool) == Some(true)
+            && let Some(grid) = tab["content"]["richGridRenderer"].as_object()
+        {
+            return Value::Object(grid.clone());
+        }
+    }
+    Value::Null
+}
+
 /// The continuation token inside the selected Videos tab's `richGridRenderer`, or in a
 /// continuation page's `onResponseReceivedActions`.
-fn videos_tab_continuation(answer: &Value) -> Option<String> {
+fn videos_tab_continuation(answer: &Value, continuation_page: bool) -> Option<String> {
     fn find_token(node: &Value) -> Option<String> {
         match node {
             Value::Object(map) => {
@@ -468,20 +494,26 @@ fn videos_tab_continuation(answer: &Value) -> Option<String> {
             _ => None,
         }
     }
-    let tabs = answer["contents"]["twoColumnBrowseResultsRenderer"]["tabs"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    for tab in tabs {
-        let Some(tab) = tab.get("tabRenderer") else {
-            continue;
-        };
-        if tab.get("selected").and_then(Value::as_bool) == Some(true)
-            && let Some(token) = find_token(&tab["content"]["richGridRenderer"])
-        {
-            return Some(token);
+    // The first page names its tabs; only the selected Videos tab's grid token is used, so
+    // a Suggested shelf or another tab's token is never returned.
+    if !continuation_page {
+        let tabs = answer["contents"]["twoColumnBrowseResultsRenderer"]["tabs"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        for tab in tabs {
+            let Some(tab) = tab.get("tabRenderer") else {
+                continue;
+            };
+            if tab.get("selected").and_then(Value::as_bool) == Some(true)
+                && let Some(token) = find_token(&tab["content"]["richGridRenderer"])
+            {
+                return Some(token);
+            }
         }
+        return None;
     }
+    // A continuation page answers with `onResponseReceivedActions`; its token is the next page.
     find_token(&answer["onResponseReceivedActions"])
 }
 
@@ -530,11 +562,18 @@ pub fn channel(
             });
         }
     };
+    // A browse refusal followed by a usable page is a partial answer: keep the page's
+    // channel and say in `warnings` that the browse was refused.
+    let mut warnings = Vec::new();
+    if let Some(error) = &browse_error {
+        warnings.push(format!("browse: {}", error_code(error)));
+    }
     let mut channel = channel_page(&html, channel_id).ok_or_else(|| {
         Error::InvalidResponse("The channel page names no matching channel.".into())
     })?;
     sources.push("channel_page".into());
     channel.sources = sources;
+    channel.warnings = warnings;
     Ok(channel)
 }
 
@@ -624,6 +663,9 @@ pub fn embedded_json(html: &str, name: &str) -> Option<Value> {
 
 /// The fields a watch page adds to a player answer.
 pub struct WatchPage {
+    /// Whether the embedded player response carries its `microformat` (the full page shape;
+    /// a proxied page can arrive without it).
+    pub has_microformat: bool,
     pub published_date: Option<String>,
     pub published_at: Option<u64>,
     pub content_kind: ContentKind,
@@ -645,10 +687,17 @@ pub fn watch_page(html: &str, video_id: &str) -> Option<WatchPage> {
     let player = player.unwrap_or(Value::Null);
     let data = data.unwrap_or(Value::Null);
     let details = &player["videoDetails"];
-    let named = details["videoId"]
-        .as_str()
-        .or_else(|| player["microformat"]["playerMicroformatRenderer"]["externalVideoId"].as_str());
-    if named.is_some_and(|named| named != video_id) {
+    // Every identity the embedded player carries must name this video: a matching
+    // `videoDetails.videoId` does not excuse another `externalVideoId`'s category or date.
+    let named = [
+        details["videoId"].as_str(),
+        player["microformat"]["playerMicroformatRenderer"]["externalVideoId"].as_str(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|name| !name.is_empty())
+    .collect::<Vec<_>>();
+    if named.iter().any(|name| *name != video_id) {
         return None;
     }
     // A page whose canonical or og:url address names another video belongs to that video.
@@ -800,6 +849,7 @@ pub fn watch_page(html: &str, video_id: &str) -> Option<WatchPage> {
         ))
         .collect::<Vec<_>>();
     Some(WatchPage {
+        has_microformat: player["microformat"].is_object(),
         published_date,
         published_at,
         content_kind,

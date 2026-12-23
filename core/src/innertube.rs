@@ -267,7 +267,7 @@ pub fn player_for_metadata(
             Err(error) => return Err(error),
         }
     }
-    let visitor = if visitor_data.is_empty() {
+    let mut visitor = if visitor_data.is_empty() {
         match cached_visitor(config) {
             Some(cached) => cached,
             None => request_visitor_id(config)?,
@@ -278,6 +278,8 @@ pub fn player_for_metadata(
     let mut answer = anonymous_player_once(config, video_id, &visitor, "HTML5_PREF_WANTS")?;
     // A sign-in gate with no video details is a challenge; one retry with the named or a
     // fresh visitor may clear it. An answer with details is already usable.
+    let caller_visitor = !visitor_data.is_empty();
+    let initial_visitor = visitor.clone();
     if answer["videoDetails"].is_null() && is_retryable(&answer) && !deadline::expired() {
         let rotated = answer["responseContext"]["visitorData"]
             .as_str()
@@ -287,10 +289,13 @@ pub fn player_for_metadata(
         if let Some(next) = next
             && let Ok(retried) = anonymous_player_once(config, video_id, &next, "HTML5_PREF_WANTS")
         {
+            visitor = next;
             answer = retried;
         }
     }
-    remember_visitor(config, &visitor, is_retryable(&answer));
+    if !caller_visitor || visitor != initial_visitor {
+        remember_visitor(config, &visitor, is_retryable(&answer));
+    }
     let received_at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -325,6 +330,8 @@ fn anonymous_player(
     // than a verdict on the video, and YouTube localizes or rewords the gate text. Each retry
     // reuses a visitor the answer named or asks for one fresh visitor; a failed retry keeps
     // the answer already received, so a refusal stays a refusal.
+    let caller_visitor = !visitor_data.is_empty();
+    let initial_visitor = visitor.clone();
     for _ in 0..ANONYMOUS_CHALLENGE_ATTEMPTS {
         if !is_retryable(&answer) || deadline::expired() {
             break;
@@ -348,7 +355,11 @@ fn anonymous_player(
             Err(_) => break,
         }
     }
-    remember_visitor(config, &visitor, is_retryable(&answer));
+    // A caller's own visitor is not shared with other callers; a rotated one (named by
+    // YouTube) or a cache-owned one is.
+    if !caller_visitor || visitor != initial_visitor {
+        remember_visitor(config, &visitor, is_retryable(&answer));
+    }
     Ok(answer)
 }
 
@@ -415,11 +426,7 @@ fn is_gated(answer: &Value) -> bool {
 }
 
 fn is_retryable(answer: &Value) -> bool {
-    match answer["playabilityStatus"]["status"].as_str() {
-        Some("LOGIN_REQUIRED") => true,
-        Some("OK") => !has_direct_media(answer),
-        _ => false,
-    }
+    is_gated(answer)
 }
 
 fn is_visitor(value: &str) -> bool {
@@ -853,7 +860,7 @@ pub fn watch_report(
     let response = request
         .timeout(deadline::limit(Duration::from_secs(15))?)
         .call()
-        .map_err(|error| innertube_error("watch_report", error))?;
+        .map_err(|error| innertube_error("watch_report", error, true))?;
     let status = response.status();
     if !(200..300).contains(&status) {
         let message = crate::error::truncate(response.into_string().unwrap_or_default());
@@ -931,7 +938,7 @@ fn send(
     let response = request
         .timeout(deadline::limit(Duration::from_secs(15))?)
         .send_json(body)
-        .map_err(|error| innertube_error(command, error))?;
+        .map_err(|error| innertube_error(command, error, credential.is_some()))?;
     let status = response.status();
     let text = response
         .into_string()
@@ -941,11 +948,16 @@ fn send(
     // refusal, not an empty catalog.
     if (200..300).contains(&status)
         && let Some(error) = value.get("error").filter(|error| error.is_object())
-        && let Some(message) = error["message"].as_str()
     {
+        let message = error["message"]
+            .as_str()
+            .filter(|message| !message.is_empty())
+            .or_else(|| error["status"].as_str())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("YouTube {command} returned an error object (HTTP {status})"));
         return Err(Error::Api {
             status: Some(status),
-            message: crate::error::truncate(message.to_string()),
+            message: crate::error::truncate(message),
         });
     }
     if !(200..300).contains(&status) {
@@ -962,8 +974,22 @@ fn send(
     Ok(value)
 }
 
-fn innertube_error(command: &str, error: ureq::Error) -> Error {
+fn innertube_error(command: &str, error: ureq::Error, authenticated: bool) -> Error {
     match error {
+        // A 401 on an anonymous request is a refusal of the request, not the host's missing or
+        // rejected credential: report `request_failed` with status 401. A credential-bearing
+        // request's 401 is `auth_required`.
+        ureq::Error::Status(401, response) if !authenticated => {
+            let text = response.into_string().unwrap_or_default();
+            Error::Api {
+                status: Some(401),
+                message: if text.is_empty() {
+                    format!("YouTube {command} HTTP 401")
+                } else {
+                    crate::error::truncate(text)
+                },
+            }
+        }
         ureq::Error::Status(401, _) => Error::AuthenticationRequired { status: Some(401) },
         ureq::Error::Status(status, response) => {
             let text = response.into_string().unwrap_or_default();

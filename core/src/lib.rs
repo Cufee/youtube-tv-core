@@ -1,8 +1,8 @@
 //! Portable YouTube TV authentication and InnerTube client.
 //!
-//! The crate has no platform dependencies. It performs the protocol's HTTP calls and owns the
-//! request/response shapes. Hosts keep credentials wherever they choose and run the JavaScript
-//! solver for YouTube's `n` challenges in their own JavaScript runtime.
+//! The crate has no platform dependencies. It performs the protocol's HTTP calls, owns the
+//! request/response shapes, and runs YouTube's player script in its embedded JavaScript engine
+//! to solve `n` and signature challenges. Hosts keep credentials wherever they choose.
 
 pub mod auth;
 pub mod cards;

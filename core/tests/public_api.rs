@@ -1715,6 +1715,42 @@ fn uploads_lists_the_channel_videos_tab_newest_first_with_its_continuation() {
 }
 
 #[test]
+fn uploads_rejects_a_non_object_answer_and_ignores_other_tabs_continuations() {
+    // A non-object top level is an unreadable answer, not empty success.
+    let (base_url, _receiver) = mock_server(vec![(200, json!([]))]);
+    let answer = call(json!({"type": "uploads", "config": config(&base_url), "channel_id": "UCjq9ElqnV7Df6NLb4oDHKqQ"}));
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert_eq!(answer["error"]["code"], "invalid_response");
+
+    // A Suggested shelf before the Videos tab carries its own token; only the selected
+    // Videos tab's grid token is returned.
+    let answer = json!({"contents": {"twoColumnBrowseResultsRenderer": {"tabs": [
+        {"tabRenderer": {"title": "Home", "content": {"sectionListRenderer": {"contents": [
+            {"shelfRenderer": {"title": {"simpleText": "Suggested"}, "content": {"horizontalListRenderer": {"items": [
+                {"lockupViewModel": {"contentId": "sug00000001", "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                    "metadata": {"lockupMetadataViewModel": {"title": {"content": "Suggested video"}}},
+                    "contentImage": {"thumbnailViewModel": {"image": {"sources": []}}},
+                    "rendererContext": {"commandContext": {"onTap": {"innertubeCommand": {"watchEndpoint": {"videoId": "sug00000001"}}}}}}},
+                {"continuationItemRenderer": {"continuationEndpoint": {"continuationCommand": {"token": "more-suggestions"}}}}
+            ]}}}}
+        ]}}}},
+        {"tabRenderer": {"title": "Videos", "selected": true, "content": {"richGridRenderer": {"contents": [
+            {"richItemRenderer": {"content": {"lockupViewModel": {"contentId": "vid00000001", "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                "metadata": {"lockupMetadataViewModel": {"title": {"content": "Videos item"}}},
+                "contentImage": {"thumbnailViewModel": {"image": {"sources": []}}},
+                "rendererContext": {"commandContext": {"onTap": {"innertubeCommand": {"watchEndpoint": {"videoId": "vid00000001"}}}}}}}}},
+            {"continuationItemRenderer": {"continuationEndpoint": {"continuationCommand": {"token": "more-uploads"}}}}
+        ]}}}}
+    ]}}});
+    let (base_url, _receiver) = mock_server(vec![(200, answer)]);
+    let first = call(json!({"type": "uploads", "config": config(&base_url), "channel_id": "UCjq9ElqnV7Df6NLb4oDHKqQ"}));
+    assert_eq!(first["ok"], true, "{first}");
+    assert_eq!(first["result"]["continuation"], "more-uploads");
+    assert_eq!(first["result"]["cards"].as_array().unwrap().len(), 1);
+    assert_eq!(first["result"]["cards"][0]["id"], "vid00000001");
+}
+
+#[test]
 fn channel_falls_back_to_the_channel_page_when_tv_browse_is_refused() {
     let html = page(
         "ytInitialData",
@@ -2026,7 +2062,6 @@ fn archived_stream_is_not_upcoming_and_keeps_its_date_in_every_part() {
     let (base_url, receiver) = mixed_server(vec![
         visitor.clone(),
         player.clone(),
-        watch.clone(),
         watch.clone(),
         player,
     ]);

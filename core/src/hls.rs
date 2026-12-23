@@ -43,10 +43,9 @@ pub struct HlsMedia {
     /// The stream's resolved media address.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
-    /// The playlist built from this stream's `sidx`, when `hls_media` built one; `None` when
-    /// only the single whole-stream segment is known (`content` still holds it).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fragmented: Option<String>,
+    /// Whether `content` was built from the stream's `sidx` (not serialized).
+    #[serde(skip)]
+    pub fragmented: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -129,7 +128,7 @@ impl Ranges {
         }
         let content_length = format.content_length.filter(|length| *length > 0)?;
         let (init_start, init_end) = parse_range(format.init_range.as_deref()?)?;
-        let (_, index_end) = parse_range(format.index_range.as_deref()?)?;
+        let (index_start, index_end) = parse_range(format.index_range.as_deref()?)?;
         let init_length = init_end
             .checked_sub(init_start)
             .and_then(|length| length.checked_add(1))
@@ -138,7 +137,13 @@ impl Ranges {
         let media_length = content_length
             .checked_sub(media_start)
             .filter(|length| *length > 0)?;
-        if init_end >= content_length || index_end >= content_length || index_end < init_end {
+        // The init range and the index range are separate parts of the stream: the init
+        // comes first and the index starts after it.
+        if init_end >= content_length
+            || index_end >= content_length
+            || index_end < index_start
+            || index_start <= init_end
+        {
             return None;
         }
         Some(Self {
@@ -205,7 +210,22 @@ pub fn master_with(playback: &Playback, options: &HlsOptions) -> Result<HlsPlayl
             .then_with(|| audio_rank(right).cmp(&audio_rank(left)))
     });
     let default_audio_index = 0;
-    let audio = audios[default_audio_index].1;
+    // The audio group is described by all of its members: the bandwidth and codec list a
+    // stream-inf entry names cover every rendition the player may pick from the group.
+    let audio_bandwidth = audios
+        .iter()
+        .map(|(_, track)| track.bitrate.unwrap_or(0))
+        .max()
+        .unwrap_or(0);
+    let mut audio_codecs = audios
+        .iter()
+        .filter_map(|(_, track)| track.codecs.as_deref())
+        .filter(|codecs| !codecs.is_empty())
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    audio_codecs.sort();
+    audio_codecs.dedup();
+    let audio_codecs = audio_codecs.join(",");
     let videos = playback
         .formats
         .iter()
@@ -271,7 +291,7 @@ pub fn master_with(playback: &Playback, options: &HlsOptions) -> Result<HlsPlayl
             kind: "audio".into(),
             format_index: *format_index,
             url: track.url.clone(),
-            fragmented: None,
+            fragmented: false,
         });
         let base_title = &base_titles[position];
         let title = if title_counts[base_title] == 1 {
@@ -332,11 +352,11 @@ pub fn master_with(playback: &Playback, options: &HlsOptions) -> Result<HlsPlayl
             kind: "video".into(),
             format_index,
             url: video.url.clone(),
-            fragmented: None,
+            fragmented: false,
         });
         let mut attributes = vec![format!(
             "BANDWIDTH={}",
-            (video.bitrate.unwrap_or(0) + audio.bitrate.unwrap_or(0)).max(1)
+            (video.bitrate.unwrap_or(0) + audio_bandwidth).max(1)
         )];
         if let (Some(width), Some(height)) = (video.width, video.height)
             && width > 0
@@ -344,7 +364,7 @@ pub fn master_with(playback: &Playback, options: &HlsOptions) -> Result<HlsPlayl
         {
             attributes.push(format!("RESOLUTION={width}x{height}"));
         }
-        let codecs = [video.codecs.as_deref(), audio.codecs.as_deref()]
+        let codecs = [video.codecs.as_deref(), (!audio_codecs.is_empty()).then_some(audio_codecs.as_str())]
             .into_iter()
             .flatten()
             .filter(|codecs| !codecs.is_empty())
@@ -442,7 +462,8 @@ fn media_playlist(format: &StreamFormat, ranges: Ranges, duration: f64) -> Strin
 /// (their `format_index`); `None` fetches every rendition. A stream whose index cannot be
 /// fetched, validated or parsed keeps the single whole-stream segment. `segment_uri` maps a
 /// media name to the URI written into its playlist (for a host that redirects through its
-/// own origin); without it the stream's own address is written.
+/// own origin); it is applied to every returned playlist, fetched or not. Index fetches run
+/// concurrently, at most eight at a time.
 pub fn media_with(
     config: &crate::auth::Config,
     playback: &Playback,
@@ -452,28 +473,76 @@ pub fn media_with(
 ) -> Result<HlsPlaylist> {
     let mut playlist = master_with(playback, options)?;
     let agent = crate::auth::agent_for(config, false)?;
-    for media in &mut playlist.media {
-        if let Some(formats) = formats
-            && !formats.contains(&media.format_index)
-        {
-            continue;
+    let targets = playlist
+        .media
+        .iter()
+        .enumerate()
+        .filter(|(_, media)| formats.is_none_or(|formats| formats.contains(&media.format_index)))
+        .filter_map(|(index, media)| {
+            playback
+                .formats
+                .get(media.format_index)
+                .map(|format| (index, format))
+        })
+        .collect::<Vec<_>>();
+    // The host's URI mapping runs here, on the caller's thread, so it need not be `Sync`.
+    let names = playlist
+        .media
+        .iter()
+        .map(|media| media.name.clone())
+        .collect::<Vec<_>>();
+    let uris = segment_uri.map(|map| names.iter().map(|name| map(name)).collect::<Vec<_>>());
+    let results = std::thread::scope(|scope| {
+        let handles = targets
+            .chunks(8)
+            .map(|chunk| {
+                let agent = agent.clone();
+                let uris = &uris;
+                scope.spawn(move || {
+                    chunk
+                        .iter()
+                        .map(|(index, format)| {
+                            let uri = uris.as_ref().map(|uris| uris[*index].as_str());
+                            (*index, fragmented_playlist(&agent, playback, format, uri))
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect::<Vec<_>>();
+        handles
+            .into_iter()
+            .flat_map(|handle| handle.join().unwrap_or_default())
+            .collect::<Vec<_>>()
+    });
+    for (index, content) in results {
+        if let Some(content) = content {
+            playlist.media[index].content = content;
+            playlist.media[index].fragmented = true;
         }
-        let Some(format) = playback.formats.get(media.format_index) else {
-            continue;
-        };
-        let uri = segment_uri.map(|map| map(&media.name));
-        if let Some(content) = fragmented_playlist(&agent, playback, format, uri.as_deref()) {
-            media.content = content.clone();
-            media.fragmented = Some(content);
-        } else if let Some(uri) = uri.as_deref() {
-            // A host-provided URI applies to the single-segment fallback too.
-            media.content = media.content.replace(
-                format.url.as_deref().unwrap_or_default(),
-                uri,
-            );
+    }
+    if let Some(map) = segment_uri {
+        // A host-provided URI applies to every playlist, including the single-segment
+        // fallback of a stream that was not fetched or whose index could not be read.
+        for media in &mut playlist.media {
+            if media.fragmented_built() {
+                continue;
+            }
+            if let Some(format) = playback.formats.get(media.format_index)
+                && let Some(url) = format.url.as_deref()
+            {
+                media.content = media.content.replace(url, &map(&media.name));
+            }
         }
     }
     Ok(playlist)
+}
+
+impl HlsMedia {
+    /// Whether this playlist was built from a `sidx` (its segment URI is already the
+    /// host's, if one was supplied).
+    fn fragmented_built(&self) -> bool {
+        self.fragmented
+    }
 }
 
 fn fragmented_playlist(
@@ -529,6 +598,23 @@ fn fragmented_playlist(
         format.content_length.map(|length| length.max(0) as u64),
     )?;
     if fragments.is_empty() {
+        return None;
+    }
+    let duration = playback
+        .duration_seconds
+        .filter(|seconds| seconds.is_finite() && *seconds > 0.0);
+    // The fragments must cover the stream's duration: a list that stops far short (or runs
+    // far past) is not this stream's index, so the whole-stream segment is kept instead.
+    if let Some(duration) = duration {
+        let total = fragments.iter().map(|fragment| fragment.duration).sum::<f64>();
+        if total <= 0.0 || (total - duration).abs() > (duration * 0.05).max(2.0) {
+            return None;
+        }
+    }
+    if fragments
+        .iter()
+        .any(|fragment| !fragment.duration.is_finite() || fragment.duration <= 0.0)
+    {
         return None;
     }
     let (init_start, init_end) = parse_range(format.init_range.as_deref()?)?;

@@ -364,7 +364,12 @@ fn lockup(lockup: &Value) -> Option<Card> {
     let tap = &lockup["rendererContext"]["commandContext"]["onTap"]["innertubeCommand"];
     let reel = tap["reelWatchEndpoint"]["videoId"].as_str();
     let watch = &tap["watchEndpoint"];
-    let id = watch["videoId"].as_str().or(reel).or(content_id)?;
+    // The id comes from the endpoint that names it; a fallback to the lockup's content id
+    // is only a video id, never a channel (a 24-character `UC...` id) or another card kind.
+    let id = watch["videoId"]
+        .as_str()
+        .or(reel)
+        .or_else(|| content_id.filter(|id| is_video_id(id)))?;
     // A card with no watch or reel endpoint and a browse id opens a playlist or channel.
     if watch["videoId"].is_null() && reel.is_none() && !tap["browseEndpoint"]["browseId"].is_null()
     {
@@ -749,16 +754,30 @@ fn movie(node: &Value) -> Option<Card> {
     })
 }
 
+/// Whether a string is a YouTube video id (11 characters of the id alphabet).
+fn is_video_id(id: &str) -> bool {
+    id.len() == 11
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
+/// The video id inside a Shorts `entityId` such as `shorts-shelf-item-abc-de_fg12`. Only the
+/// known `shorts-shelf-item-` prefix is removed; the rest is the id, which itself can contain
+/// hyphens.
+fn shorts_entity_id(entity: &str) -> Option<String> {
+    let id = entity.strip_prefix("shorts-shelf-item-").unwrap_or(entity);
+    let id = id.trim();
+    is_video_id(id).then(|| id.to_string())
+}
+
 fn shorts(node: &Value, key: &str) -> Option<Card> {
     let tap = &node["onTap"]["innertubeCommand"];
+    let entity_id = node["entityId"].as_str().and_then(shorts_entity_id);
     let id = node["videoId"]
         .as_str()
         .or_else(|| tap["reelWatchEndpoint"]["videoId"].as_str())
-        .or_else(|| {
-            node["entityId"]
-                .as_str()
-                .and_then(|entity| entity.rsplit('-').next())
-        })
+        .or(entity_id.as_deref())
         .filter(|id| !id.is_empty())?;
     let title = text_or_str(&node["headline"])
         .or_else(|| text_or_str(&node["overlayMetadata"]["primaryText"]))

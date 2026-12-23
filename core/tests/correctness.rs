@@ -780,7 +780,7 @@ fn hls_media_expands_sidx_fragments_and_keeps_a_whole_segment_when_it_cannot() {
     });
     let base = format!("http://{address}");
     let playback = json!({
-        "video_id": "v1", "duration_seconds": 60.0, "watchtime_url": null,
+        "video_id": "v1", "duration_seconds": 5.0, "watchtime_url": null,
         "formats": [
             {"itag": "137", "content": "video_only", "mime_type": "video/mp4", "url": format!("{base}/v137"),
              "width": 1920, "height": 1080, "bitrate": 5000000,
@@ -938,4 +938,111 @@ fn a_complete_video_answer_has_no_warnings() {
     }}));
     assert_eq!(answer["ok"], true, "{answer}");
     assert!(answer["result"].get("warnings").is_none(), "{answer}");
+}
+
+#[test]
+fn a_200_with_an_error_object_and_no_message_is_a_refusal() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buffer = [0u8; 4096];
+        let _ = stream.read(&mut buffer);
+        let body = json!({"error": {"code": 403, "status": "PERMISSION_DENIED"}}).to_string();
+        let text = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(text.as_bytes());
+    });
+    let base_url = format!("http://{address}");
+    let answer = call(json!({"type": "browse", "config": {"auth_base_url": base_url, "site_base_url": base_url}, "body": {"browseId": "UCjq9ElqnV7Df6NLb4oDHKqQ"}}));
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert_eq!(answer["error"]["code"], "request_failed", "{answer}");
+    assert!(answer["error"]["message"].as_str().unwrap().contains("PERMISSION_DENIED") || answer["error"]["message"].as_str().unwrap().contains("error object"), "{answer}");
+}
+
+#[test]
+fn anonymous_metadata_401_is_a_refusal_not_auth_required() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        for stream in listener.incoming().take(4) {
+            let Ok(mut stream) = stream else { break };
+            let mut buffer = [0u8; 4096];
+            let _ = stream.read(&mut buffer);
+            let text = "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(text.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+    let base_url = format!("http://{address}");
+    let answer = call(json!({"type": "uploads", "config": {"auth_base_url": base_url, "site_base_url": base_url}, "channel_id": "UCjq9ElqnV7Df6NLb4oDHKqQ"}));
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert_eq!(answer["error"]["code"], "request_failed", "{answer}");
+    assert_eq!(answer["error"]["status"], 401, "{answer}");
+}
+
+#[test]
+fn a_shorts_entity_id_keeps_the_video_id_and_a_bare_channel_id_is_not_a_video_card() {
+    let answer = json!({"contents": [
+        {"shortsLockupViewModel": {"entityId": "shorts-shelf-item-abc-de_fg12", "accessibilityText": "A Short"}},
+        {"lockupViewModel": {"contentId": "UCabcdefghijklmnopqrstuv", "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+            "metadata": {"lockupMetadataViewModel": {"title": {"content": "A bare channel"}}},
+            "contentImage": {"thumbnailViewModel": {"image": {"sources": []}}}}}
+    ]});
+    let cards = call(json!({"type": "parse_cards", "json": answer}));
+    let arr = cards["result"].as_array().unwrap();
+    assert_eq!(arr.len(), 1, "{cards}");
+    assert_eq!(arr[0]["id"], "abc-de_fg12");
+    assert_eq!(arr[0]["content_kind"]["kind"], "short");
+}
+
+#[test]
+fn caption_tracks_with_distinct_vss_ids_keep_distinct_ids() {
+    let answer = call(json!({"type": "parse_player", "json": {
+        "playabilityStatus": {"status": "OK"},
+        "videoDetails": {"videoId": "abcdefghijk", "lengthSeconds": "60"},
+        "captions": {"playerCaptionsTracklistRenderer": {"captionTracks": [
+            {"languageCode": "en", "vssId": ".en", "baseUrl": "https://www.youtube.com/api/timedtext?v=abcdefghijk&lang=en&kind=", "name": {"simpleText": "English"}},
+            {"languageCode": "en", "vssId": "a.en", "baseUrl": "https://www.youtube.com/api/timedtext?v=abcdefghijk&lang=en&kind=asr", "name": {"simpleText": "English (auto-generated)"}}
+        ]}}
+    }}));
+    let captions = answer["result"]["captions"].as_array().unwrap();
+    assert_eq!(captions.len(), 2);
+    assert_ne!(captions[0]["id"], captions[1]["id"], "{captions:?}");
+    assert_eq!(captions[0]["id"], ".en");
+    assert_eq!(captions[1]["id"], "a.en");
+}
+
+#[test]
+fn timeout_ms_must_be_a_positive_whole_number() {
+    for bad in [json!(100.0), json!("100"), json!(-1), json!(0)] {
+        let answer = call(json!({"type": "parse_player", "timeout_ms": bad, "json": {"playabilityStatus": {"status": "OK"}, "videoDetails": {"videoId": "abcdefghijk", "lengthSeconds": "60"}}}));
+        assert_eq!(answer["ok"], false, "{bad}: {answer}");
+        assert_eq!(answer["error"]["code"], "invalid_input", "{bad}: {answer}");
+    }
+    // Absent or null means no caller deadline.
+    let answer = call(json!({"type": "parse_player", "timeout_ms": null, "json": {"playabilityStatus": {"status": "OK"}, "videoDetails": {"videoId": "abcdefghijk", "lengthSeconds": "60"}}}));
+    assert_eq!(answer["ok"], true, "{answer}");
+}
+
+#[test]
+fn an_embedded_player_with_another_external_video_id_is_rejected() {
+    // videoDetails.videoId matches, but the microformat names another video: its category
+    // and date are that video's, so the page is not accepted for this video.
+    let player = json!({
+        "playabilityStatus": {"status": "OK"},
+        "videoDetails": {"videoId": "abcdefghijk", "lengthSeconds": "60"},
+        "microformat": {"playerMicroformatRenderer": {"externalVideoId": "01234567890", "category": "Movies", "publishDate": "2000-01-01T00:00:00Z"}}
+    });
+    let html = format!("<html><body><script>var ytInitialPlayerResponse = {player};</script></body></html>");
+    let page = youtube_tv_core::metadata::watch_page(&html, "abcdefghijk");
+    assert!(page.is_none());
 }

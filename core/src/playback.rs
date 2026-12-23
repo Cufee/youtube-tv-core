@@ -955,6 +955,7 @@ fn audio_track(format: &Value) -> Option<AudioTrack> {
 }
 
 fn captions(value: &Value) -> Vec<CaptionTrack> {
+    let mut seen = std::collections::BTreeMap::<String, usize>::new();
     value["captions"]["playerCaptionsTracklistRenderer"]["captionTracks"]
         .as_array()
         .into_iter()
@@ -972,12 +973,28 @@ fn captions(value: &Value) -> Vec<CaptionTrack> {
                 .clear()
                 .extend_pairs(parameters)
                 .append_pair("fmt", "vtt");
+            // The track's own `vssId` (such as `.en` or `a.en`) distinguishes tracks that
+            // share a language; a repeated id still gets a numbered suffix.
+            let base_id = track["vssId"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    if generated {
+                        format!("auto-{language}")
+                    } else {
+                        language.clone()
+                    }
+                });
+            let count = seen.entry(base_id.clone()).or_insert(0);
+            *count += 1;
+            let id = if *count == 1 {
+                base_id
+            } else {
+                format!("{base_id}-{count}")
+            };
             Some(CaptionTrack {
-                id: if generated {
-                    format!("auto-{language}")
-                } else {
-                    language.clone()
-                },
+                id,
                 label: track["name"]["simpleText"]
                     .as_str()
                     .map(str::to_string)

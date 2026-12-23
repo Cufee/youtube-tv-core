@@ -50,6 +50,21 @@ impl fmt::Display for Error {
     }
 }
 
+impl Error {
+    /// The stable code the C envelope reports for this error.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Transport(_) => "network",
+            Self::InvalidResponse(_) => "invalid_response",
+            Self::Api { .. } => "request_failed",
+            Self::InvalidInput(_) => "invalid_input",
+            Self::AuthenticationRequired { .. } => "auth_required",
+            Self::Internal(_) => "internal",
+            Self::SignIn { code, .. } => code,
+        }
+    }
+}
+
 impl std::error::Error for Error {}
 
 impl From<ureq::Error> for Error {

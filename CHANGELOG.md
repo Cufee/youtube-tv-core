@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.10.6
+
+Round-2 review fixes in the metadata and playlist surfaces:
+- `sidx`: a short box no longer reads past its end (version-specific fixed-length check).
+- `hls_master`/`hls_media`: init and index ranges must not overlap; a `sidx`'s fragments
+  must cover the playback's duration; the audio group's bandwidth and codecs cover every
+  audio rendition; `segment_uri` applies to every returned playlist (fetched or fallback);
+  `hls_media` drops the duplicated `fragmented` copy, fetches indexes concurrently (eight at
+  a time) and its media entries keep the single `content`.
+- Visitor cache: a rejected visitor is replaced by the one that worked, a caller-supplied
+  visitor is not shared with other callers.
+- Error classification: a 2xx `error` object without a message is still `request_failed`;
+  an anonymous 401 is `request_failed` with status 401 (a credential-bearing 401 stays
+  `auth_required`); `Error::code()` is the one code table.
+- `video`: the watch page is fetched a second time only when the first was the degraded
+  shape (no player microformat) and carried no chapters; `WatchPage.has_microformat`.
+- Identity: an embedded player whose `externalVideoId` names another video is rejected even
+  when `videoDetails.videoId` matches; a WEB answer's `stream` can replace a `video` kind.
+- `uploads`: only the selected Videos tab's grid is parsed (no Home shelf cards), its token
+  is the only continuation, a non-object answer is `invalid_response`.
+- `cards`: a bare channel id is not a video card; Shorts `entityId` drops only the known
+  prefix; caption tracks keep their own `vssId` (distinct ids for same-language tracks).
+- `Channel.warnings` reports a refused browse followed by a usable page.
+- `timeout_ms` must be a positive whole number (invalid input otherwise); docs fixed
+  (`retry_ms` default 20 s, anonymous-first default, embedded solver, `script: {player_id}`).
+
 ## 0.10.5
 
 - `uploads` reads the channel's Videos tab (`browseId` the channel, params

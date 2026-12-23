@@ -132,14 +132,10 @@ fn response(result: Result<Value>) -> *mut c_char {
             Value::Object(envelope).to_string()
         }
         Err(error) => {
-            let (code, status) = match &error {
-                Error::Transport(_) => ("network", None),
-                Error::InvalidResponse(_) => ("invalid_response", None),
-                Error::Api { status, .. } => ("request_failed", *status),
-                Error::InvalidInput(_) => ("invalid_input", None),
-                Error::AuthenticationRequired { status } => ("auth_required", *status),
-                Error::Internal(_) => ("internal", None),
-                Error::SignIn { code, .. } => (*code, None),
+            let code = error.code();
+            let status = match &error {
+                Error::Api { status, .. } | Error::AuthenticationRequired { status } => *status,
+                _ => None,
             };
             json!({"ok": false, "error": {"code": code, "message": error.to_string(), "status": status}}).to_string()
         }
@@ -158,7 +154,22 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
             "The requested operation is not available on this API.".into(),
         ));
     }
-    let timeout_ms = request.get("timeout_ms").and_then(Value::as_u64);
+    // `timeout_ms` is a positive whole number of milliseconds; anything else present is
+    // invalid input, not silently "no deadline".
+    let timeout_ms = match request.get("timeout_ms") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_u64()
+                .filter(|ms| *ms > 0)
+                .ok_or_else(|| {
+                    Error::InvalidInput(
+                        "The request's timeout_ms is not a positive whole number of milliseconds."
+                            .into(),
+                    )
+                })?,
+        ),
+    };
     let _deadline = crate::deadline::scope(timeout_ms);
     let config: Config = match request.get("config") {
         Some(value) if !value.is_null() => decode_input(value.clone(), "config")?,

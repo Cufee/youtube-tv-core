@@ -53,11 +53,20 @@ pub fn parse_sidx(data: &[u8]) -> Option<Index> {
 fn parse_sidx_box(data: &[u8], box_start: usize, header: usize) -> Option<Index> {
     let payload = box_start + header;
     let end = data.len();
-    if payload + 12 > end {
+    // The fixed part is: version+flags (4), reference_id (4), timescale (4), then
+    // earliest_presentation_time and first_offset (8 for v0, 16 for v1), then reserved (2)
+    // and reference_count (2): 24 bytes for v0, 32 for v1. Check the version-specific length
+    // before reading any of it.
+    if payload + 4 > end {
         return None;
     }
     let version = data[payload];
-    if version > 1 {
+    let fixed = match version {
+        0 => 24,
+        1 => 32,
+        _ => return None,
+    };
+    if payload + fixed > end {
         return None;
     }
     let mut cursor = payload + 4;
@@ -75,9 +84,6 @@ fn parse_sidx_box(data: &[u8], box_start: usize, header: usize) -> Option<Index>
     };
     let _ = earliest;
     cursor += if version == 0 { 8 } else { 16 };
-    if cursor + 4 > end {
-        return None;
-    }
     cursor += 2;
     let count = read_u16(data, cursor) as usize;
     cursor += 2;
@@ -204,5 +210,26 @@ mod tests {
         // A truncated or foreign buffer yields nothing.
         assert!(parse_sidx(b"not a box").is_none());
         assert!(parse_sidx(&box_bytes[..box_bytes.len() - 4]).is_none());
+
+        // A short box: the 12-byte check passes but the version-specific fixed part does not
+        // fit; it yields nothing instead of reading past the end.
+        let mut short_v0 = 20u32.to_be_bytes().to_vec();
+        short_v0.extend_from_slice(b"sidx");
+        short_v0.extend_from_slice(&[0u8; 12]); // version 0, flags, reference_id, timescale
+        assert_eq!(short_v0.len(), 20);
+        assert!(parse_sidx(&short_v0).is_none());
+        let mut short_v1 = 28u32.to_be_bytes().to_vec();
+        short_v1.extend_from_slice(b"sidx");
+        short_v1.extend_from_slice(&[1u8; 16]); // version 1, too short for v1
+        assert!(parse_sidx(&short_v1).is_none());
+        // A 23-byte v0 payload (one byte short of the fixed part) is not enough either.
+        let mut tiny = 31u32.to_be_bytes().to_vec();
+        tiny.extend_from_slice(b"sidx");
+        tiny.extend_from_slice(&[0u8; 23]);
+        assert!(parse_sidx(&tiny).is_none());
+        // And the exact boundary: a 24-byte v0 payload with zero references parses.
+        let exact = sidx_box(1000, 0, &[]);
+        assert_eq!(exact.len(), 32);
+        assert!(parse_sidx(&exact).is_some());
     }
 }

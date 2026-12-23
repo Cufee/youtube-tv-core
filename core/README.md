@@ -16,7 +16,8 @@ char *playback = yttv_player_call("{\"type\":\"player\",\"video_id\":\"VIDEO_ID\
 char *answer = yttv_control_call("{\"type\":\"device_code\",\"device_id\":\"device-1\"}");
 ```
 
-Every request may carry an optional `timeout_ms`, a total budget for the whole operation:
+Every request may carry an optional `timeout_ms` (a positive whole number of milliseconds; an
+absent value means no caller deadline), a total budget for the whole operation:
 each HTTP request gets the time that remains, and optional retries or page fetches stop when
 the budget is gone. The shared agent also puts a whole-request timeout on every call, so a
 reused connection cannot block a caller past it. Calls block until they finish and may run on
@@ -65,7 +66,7 @@ Call `yttv_player_call` with:
   generated for a live playback), else the last progressive stream. When none of those
   exists there is no asset and nothing is requested (`served: false`, `checked: []`,
   `attempts: 0`). A `403` or `429` on a freshly issued address is retried on the same
-  address for up to `retry_ms` (default 12000, bounded by the operation deadline) because
+  address for up to `retry_ms` (default 20000, bounded by the operation deadline) because
   YouTube accepts a fresh answer's addresses a few seconds after issuing them; the pause
   between attempts is at most 700 ms and at most half the remaining window, no attempt starts
   once the window is spent, and a retry's timeout is capped to the remaining window. Any
@@ -89,15 +90,15 @@ Call `yttv_player_call` with:
   the `signature_timestamp` the player request carried (the downgraded script for 20802, the
   current one for its eight-digit value), across every player id the TV page has named
   since YouTube rotates deployments, so the solve uses the script the answer's addresses
-  were built for; `script: {player_id}` or `script: {url}` names a specific script, and
-  `"fetch": false` keeps the call network-free. The `player_script`
+  were built for; `script: {player_id}` names a specific script, and `"fetch": false` keeps
+  the call network-free (the script is still fetched when a named `script` is given). The `player_script`
   operation `{type, config?, kind?}` returns the cached script's `{player_id, kind,
   signature_timestamp, url, source}` without solving anything.
 
 `credential` is optional. Without one, `player` obtains and renews anonymous request credentials
 as needed, keeps the last accepted anonymous visitor for each base URL, retries a sign-in
 gate or an `OK` answer with no streams using the visitor YouTube names or a fresh one, and returns the player response's HLS manifest and direct stream URLs when
-YouTube offers them. Supplying an account credential asks the authenticated player first; when
+YouTube offers them. Supplying an account credential still uses the anonymous fast path first; when
 that answer has no directly playable media, the core can use a directly playable anonymous answer
 instead. Playback returns all offered adaptive formats; the host chooses the codecs and quality it
 supports. When YouTube still refuses a video, or offers no stream, the answer carries
