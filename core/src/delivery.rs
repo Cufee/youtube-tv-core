@@ -28,7 +28,7 @@ const RANGE_TIMEOUT: Duration = Duration::from_secs(8);
 /// How long a `403` or `429` on a freshly issued stream address is retried before it counts
 /// as refused, and the pause between attempts.
 const RANGE_RETRY: Duration = Duration::from_secs(20);
-const RANGE_PAUSE: Duration = Duration::from_millis(400);
+const RANGE_PAUSE: Duration = Duration::from_millis(150);
 
 /// One stream the origin can serve: its address, byte ranges and the fragments its index names.
 #[derive(Clone)]
@@ -688,9 +688,26 @@ pub fn start(playback: &Playback, resolve: bool) -> Option<String> {
         let Some(top) = streams.video.first().cloned() else {
             return;
         };
+        // The video index and the audio index are independent ranges; fetch both at once so a
+        // fresh answer that refuses both for a few seconds waits once, not twice.
+        let audio_stream = streams.audio.clone();
+        let audio_delivery = prefetch.clone();
+        let audio_index = std::thread::spawn(move || audio_delivery.fragments(&audio_stream));
         let _ = prefetch.fragments(&top);
-        let _ = prefetch.fragments(&streams.audio);
-        let _ = init_for(&prefetch, &streams.audio, &top);
+        let _ = audio_index.join();
+        let audio_stream = streams.audio.clone();
+        let audio_delivery = prefetch.clone();
+        let audio_init = std::thread::spawn(move || {
+            audio_delivery.range(&audio_stream, audio_stream.init_start, audio_stream.init_end)
+        });
+        let video_init = prefetch.range(&top, top.init_start, top.init_end);
+        if let (Ok(video_init), Ok(Ok(audio_init))) = (video_init, audio_init.join()) {
+            if let Some(init) = muxed_init(&video_init, &audio_init) {
+                if let Ok(mut slot) = prefetch.init.lock() {
+                    *slot = Some(Arc::new(init));
+                }
+            }
+        }
         prefetch_segment(&prefetch, &streams.audio, &top, 0);
     });
     // The top rendition's own media playlist when it is the video's top quality (AVC), so the
