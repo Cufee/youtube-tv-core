@@ -391,13 +391,47 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
             let playback: innertube::Playback =
                 decode_input(request["playback"].clone(), "playback")?;
             let options = hls_options(&request)?;
-            Ok(serde_json::to_value(hls::media_with(&config, &playback, &options)?)?)
+            let formats: Option<Vec<usize>> = match request.get("formats") {
+                Some(value) if !value.is_null() => Some(decode_input(value.clone(), "formats")?),
+                _ => None,
+            };
+            // `segment_uri` is a template with `{name}` for the media playlist's name, so a
+            // host can route segments through its own origin.
+            let template = request["segment_uri"]
+                .as_str()
+                .filter(|template| !template.is_empty())
+                .map(str::to_string);
+            let map = |name: &str| {
+                template
+                    .as_ref()
+                    .map(|template| template.replace("{name}", name))
+                    .unwrap_or_default()
+            };
+            let segment_uri = template.as_ref().map(|_| {
+                &map as &dyn Fn(&str) -> String
+            });
+            Ok(serde_json::to_value(hls::media_with(
+                &config,
+                &playback,
+                &options,
+                formats.as_deref(),
+                segment_uri,
+            )?)?)
         }
         Some("probe") => {
             let playback: innertube::Playback =
                 decode_input(request["playback"].clone(), "playback")?;
             let options = hls_options(&request)?;
-            Ok(serde_json::to_value(crate::probe::probe(&config, &playback, &options)?)?)
+            let retry_wait = request["retry_wait_ms"]
+                .as_u64()
+                .map(std::time::Duration::from_millis)
+                .unwrap_or(crate::probe::DEFAULT_RETRY_WAIT);
+            Ok(serde_json::to_value(crate::probe::probe_with(
+                &config,
+                &playback,
+                &options,
+                retry_wait,
+            )?)?)
         }
         Some("player_script") => {
             let which = match request["kind"].as_str() {

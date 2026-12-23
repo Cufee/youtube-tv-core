@@ -353,7 +353,7 @@ fn probe_checks_only_the_chosen_asset() {
 
     // A refused video is not papered over by an audio or progressive stream that would answer:
     // the probe checks one address and reports its refusal.
-    let refused = call(json!({"type": "probe", "playback": playback}));
+    let refused = call(json!({"type": "probe", "playback": playback, "retry_wait_ms": 0}));
     assert_eq!(refused["ok"], true, "{refused}");
     assert_eq!(refused["result"]["served"], false);
     assert_eq!(refused["result"]["kind"], "generated_hls_video");
@@ -425,12 +425,104 @@ fn probe_reports_a_refused_address_without_failing() {
             {"itag": "18", "content": "progressive", "mime_type": "video/mp4", "url": format!("http://{address}/v18")}
         ]
     });
-    let probed = call(json!({"type": "probe", "playback": playback}));
+    let probed = call(json!({"type": "probe", "playback": playback, "retry_wait_ms": 0}));
     assert_eq!(probed["ok"], true, "{probed}");
     assert_eq!(probed["result"]["served"], false);
     assert_eq!(probed["result"]["status"], 403);
     assert_eq!(probed["result"]["checked"].as_array().unwrap().len(), 1);
     assert_eq!(probed["result"]["checked"][0]["status"], 403);
+}
+
+#[test]
+fn probe_retries_a_403_on_the_same_address_until_it_is_served() {
+    // The first two answers are 403 (a fresh address not yet live), the third is 206.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for status in [403u16, 403u16, 206u16] {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut bytes = [0u8; 4096];
+            use std::io::{Read, Write};
+            let count = stream.read(&mut bytes).unwrap();
+            sender
+                .send(String::from_utf8_lossy(&bytes[..count]).to_string())
+                .unwrap();
+            let response = format!(
+                "HTTP/1.1 {status} Test\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbody"
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        }
+    });
+    let playback = json!({
+        "video_id": "v1",
+        "duration_seconds": 60.0,
+        "watchtime_url": null,
+        "formats": [
+            {"itag": "18", "content": "progressive", "mime_type": "video/mp4", "url": format!("http://{address}/v18")}
+        ]
+    });
+    let probed = call(json!({"type": "probe", "playback": playback, "retry_wait_ms": 3000}));
+    assert_eq!(probed["ok"], true, "{probed}");
+    assert_eq!(probed["result"]["served"], true, "{probed}");
+    assert_eq!(probed["result"]["status"], 206);
+    assert_eq!(probed["result"]["checked"][0]["attempts"], 3);
+    // Every attempt asked for the same address.
+    for _ in 0..3 {
+        let request = receiver.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        assert!(request.starts_with("GET /v18"), "{request}");
+    }
+
+    // A 404 or 429 is final at once (one attempt); a 403 that never clears stops at the wait.
+    for status in [404u16, 429u16] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut bytes = [0u8; 4096];
+            use std::io::{Read, Write};
+            let count = stream.read(&mut bytes).unwrap();
+            sender
+                .send(String::from_utf8_lossy(&bytes[..count]).to_string())
+                .unwrap();
+            let response = format!(
+                "HTTP/1.1 {status} Test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        });
+        let playback = json!({"video_id": "v1", "duration_seconds": 60.0, "watchtime_url": null,
+            "formats": [{"itag": "18", "content": "progressive", "mime_type": "video/mp4", "url": format!("http://{address}/v18")}]});
+        let probed = call(json!({"type": "probe", "playback": playback, "retry_wait_ms": 3000}));
+        assert_eq!(probed["ok"], true, "{probed}");
+        assert_eq!(probed["result"]["served"], false);
+        assert_eq!(probed["result"]["status"], status);
+        assert_eq!(probed["result"]["checked"][0]["attempts"], 1);
+        let _ = receiver.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+    }
+
+    // A 403 that never clears is reported unserved after the wait.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for _ in 0..10 {
+            let Ok((mut stream, _)) = listener.accept() else { break };
+            let mut bytes = [0u8; 4096];
+            let _ = stream.read(&mut bytes);
+            let response = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    let playback = json!({"video_id": "v1", "duration_seconds": 60.0, "watchtime_url": null,
+        "formats": [{"itag": "18", "content": "progressive", "mime_type": "video/mp4", "url": format!("http://{address}/v18")}]});
+    let started = std::time::Instant::now();
+    let probed = call(json!({"type": "probe", "playback": playback, "retry_wait_ms": 600}));
+    assert_eq!(probed["ok"], true, "{probed}");
+    assert_eq!(probed["result"]["served"], false);
+    assert_eq!(probed["result"]["status"], 403);
+    assert!(probed["result"]["checked"][0]["attempts"].as_u64().unwrap() >= 2, "{probed}");
+    assert!(started.elapsed() >= std::time::Duration::from_millis(500), "{probed}");
 }
 
 #[test]

@@ -7,6 +7,12 @@ use serde::{Deserialize, Serialize};
 pub struct HlsPlaylist {
     pub master: String,
     pub media: Vec<HlsMedia>,
+    /// Per-format playlist names: `index-<format_index>` is the playlist of the stream at
+    /// `format_index` in the playback's `formats`. A host loads one on demand from
+    /// `hls_media` with `formats: [format_index]`, so a stream's `sidx` is fetched only when
+    /// its playlist is requested.
+    #[serde(default)]
+    pub media_by_format: std::collections::BTreeMap<String, String>,
     /// The tallest video rendition in the master (by height, then frame rate), when one has a
     /// resolution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -23,6 +29,9 @@ pub struct HlsPlaylist {
 pub struct HlsMedia {
     pub name: String,
     pub content: String,
+    /// The playlist of the stream at `format_index`, named `index-<format_index>`; it is the
+    /// same playlist as `name`, keyed so a host can load one stream's playlist on demand.
+    pub index_name: String,
     /// The itag of the stream the playlist serves, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub itag: Option<String>,
@@ -34,6 +43,10 @@ pub struct HlsMedia {
     /// The stream's resolved media address.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// The playlist built from this stream's `sidx`, when `hls_media` built one; `None` when
+    /// only the single whole-stream segment is known (`content` still holds it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fragmented: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -253,10 +266,12 @@ pub fn master_with(playback: &Playback, options: &HlsOptions) -> Result<HlsPlayl
         media.push(HlsMedia {
             name: name.clone(),
             content: media_playlist(track, ranges, duration),
+            index_name: format!("index-{format_index}"),
             itag: (!track.itag.is_empty()).then(|| track.itag.clone()),
             kind: "audio".into(),
             format_index: *format_index,
             url: track.url.clone(),
+            fragmented: None,
         });
         let base_title = &base_titles[position];
         let title = if title_counts[base_title] == 1 {
@@ -312,10 +327,12 @@ pub fn master_with(playback: &Playback, options: &HlsOptions) -> Result<HlsPlayl
         media.push(HlsMedia {
             name: name.clone(),
             content: media_playlist(video, ranges, duration),
+            index_name: format!("index-{format_index}"),
             itag: (!video.itag.is_empty()).then(|| video.itag.clone()),
             kind: "video".into(),
             format_index,
             url: video.url.clone(),
+            fragmented: None,
         });
         let mut attributes = vec![format!(
             "BANDWIDTH={}",
@@ -366,9 +383,14 @@ pub fn master_with(playback: &Playback, options: &HlsOptions) -> Result<HlsPlayl
         max_height = tallest.height;
         max_fps = tallest.fps;
     }
+    let media_by_format = media
+        .iter()
+        .map(|item| (format!("index-{}", item.format_index), item.name.clone()))
+        .collect();
     Ok(HlsPlaylist {
         master,
         media,
+        media_by_format,
         max_height,
         max_fps,
         renditions,
@@ -415,24 +437,41 @@ fn media_playlist(format: &StreamFormat, ranges: Ranges, duration: f64) -> Strin
     )
 }
 
-/// Builds the master and each media playlist from the streams' `sidx` boxes, fetched with a
-/// range request on each stream's `indexRange`. A stream whose index cannot be fetched or
-/// parsed keeps the single whole-stream segment.
+/// Builds the master and the media playlists from the streams' `sidx` boxes, fetched with a
+/// range request on each stream's `indexRange`. `formats` limits which streams are fetched
+/// (their `format_index`); `None` fetches every rendition. A stream whose index cannot be
+/// fetched, validated or parsed keeps the single whole-stream segment. `segment_uri` maps a
+/// media name to the URI written into its playlist (for a host that redirects through its
+/// own origin); without it the stream's own address is written.
 pub fn media_with(
     config: &crate::auth::Config,
     playback: &Playback,
     options: &HlsOptions,
+    formats: Option<&[usize]>,
+    segment_uri: Option<&dyn Fn(&str) -> String>,
 ) -> Result<HlsPlaylist> {
     let mut playlist = master_with(playback, options)?;
     let agent = crate::auth::agent_for(config, false)?;
     for media in &mut playlist.media {
+        if let Some(formats) = formats
+            && !formats.contains(&media.format_index)
+        {
+            continue;
+        }
         let Some(format) = playback.formats.get(media.format_index) else {
             continue;
         };
-        let Some(content) = fragmented_playlist(&agent, playback, format) else {
-            continue;
-        };
-        media.content = content;
+        let uri = segment_uri.map(|map| map(&media.name));
+        if let Some(content) = fragmented_playlist(&agent, playback, format, uri.as_deref()) {
+            media.content = content.clone();
+            media.fragmented = Some(content);
+        } else if let Some(uri) = uri.as_deref() {
+            // A host-provided URI applies to the single-segment fallback too.
+            media.content = media.content.replace(
+                format.url.as_deref().unwrap_or_default(),
+                uri,
+            );
+        }
     }
     Ok(playlist)
 }
@@ -441,11 +480,16 @@ fn fragmented_playlist(
     agent: &ureq::Agent,
     playback: &Playback,
     format: &StreamFormat,
+    segment_uri: Option<&str>,
 ) -> Option<String> {
     let url = format.url.as_deref()?;
     let (index_start, index_end) = parse_range(format.index_range.as_deref()?)?;
+    if index_start < 0 || index_end < index_start {
+        return None;
+    }
     let index_start = index_start as u64;
     let index_end = index_end as u64;
+    let expected = index_end.checked_sub(index_start)?.checked_add(1)?;
     let mut request = agent
         .get(url)
         .timeout(crate::deadline::limit(std::time::Duration::from_secs(10)).ok()?)
@@ -454,8 +498,22 @@ fn fragmented_playlist(
         request = request.set(name, value);
     }
     let response = request.call().ok()?;
-    let mut bytes = Vec::new();
-    std::io::Read::read_to_end(&mut response.into_reader(), &mut bytes).ok()?;
+    // Only a bounded partial response that names exactly the requested range is the index.
+    // A server that ignored the Range header would send the whole stream, so it is not read
+    // to the end: the range is checked before the body is.
+    if response.status() != 206 {
+        return None;
+    }
+    let content_range = response.header("Content-Range")?;
+    if !content_range_matches(content_range, index_start, index_end) {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(expected as usize);
+    let mut reader = std::io::Read::take(response.into_reader(), expected);
+    std::io::Read::read_to_end(&mut reader, &mut bytes).ok()?;
+    if bytes.len() as u64 != expected {
+        return None;
+    }
     let fragments = crate::sidx::fragments(
         &bytes,
         index_start,
@@ -472,15 +530,31 @@ fn fragmented_playlist(
         .fold(0.0f64, f64::max)
         .ceil()
         .max(1.0) as i64;
+    let uri = segment_uri.unwrap_or(url);
     let mut text = format!(
-        "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:{target}\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-MAP:URI=\"{url}\",BYTERANGE=\"{init_length}@{init_start}\"\n"
+        "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:{target}\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-MAP:URI=\"{uri}\",BYTERANGE=\"{init_length}@{init_start}\"\n"
     );
     for fragment in fragments {
         text.push_str(&format!(
-            "#EXTINF:{:.3},\n#EXT-X-BYTERANGE:{}@{}\n{url}\n",
+            "#EXTINF:{:.3},\n#EXT-X-BYTERANGE:{}@{}\n{uri}\n",
             fragment.duration, fragment.length, fragment.start
         ));
     }
     text.push_str("#EXT-X-ENDLIST\n");
     Some(text)
+}
+
+/// Whether a `Content-Range` header names exactly `bytes <start>-<end>/...`.
+fn content_range_matches(header: &str, start: u64, end: u64) -> bool {
+    let header = header.trim();
+    let Some(rest) = header.strip_prefix("bytes ") else {
+        return false;
+    };
+    let Some((range, _total)) = rest.split_once('/') else {
+        return false;
+    };
+    let Some((first, last)) = range.split_once('-') else {
+        return false;
+    };
+    first.trim().parse::<u64>().ok() == Some(start) && last.trim().parse::<u64>().ok() == Some(end)
 }

@@ -736,13 +736,16 @@ fn hls_media_expands_sidx_fragments_and_keeps_a_whole_segment_when_it_cannot() {
             let mut bytes = [0u8; 4096];
             let count = stream.read(&mut bytes).unwrap();
             let request = String::from_utf8_lossy(&bytes[..count]).to_string();
-            let (status, body) = if request.starts_with("GET /v137") {
-                (206u16, sidx.clone())
+            let (status, body, range) = if request.starts_with("GET /v137") {
+                (206u16, sidx.clone(), Some(format!("bytes 700-{}/50000000", 700 + sidx.len() - 1)))
             } else {
-                (403u16, Vec::new())
+                (403u16, Vec::new(), None)
             };
+            let range = range
+                .map(|value| format!("Content-Range: {value}\r\n"))
+                .unwrap_or_default();
             let head = format!(
-                "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\n{range}Connection: close\r\n\r\n",
                 body.len()
             );
             stream.write_all(head.as_bytes()).unwrap();
@@ -755,7 +758,7 @@ fn hls_media_expands_sidx_fragments_and_keeps_a_whole_segment_when_it_cannot() {
         "formats": [
             {"itag": "137", "content": "video_only", "mime_type": "video/mp4", "url": format!("{base}/v137"),
              "width": 1920, "height": 1080, "bitrate": 5000000,
-             "init_range": "0-699", "index_range": "700-899", "content_length": 50000000},
+             "init_range": "0-699", "index_range": "700-755", "content_length": 50000000},
             {"itag": "140", "content": "audio_only", "mime_type": "audio/mp4", "url": format!("{base}/a140"),
              "bitrate": 128000, "init_range": "0-599", "index_range": "600-900", "content_length": 5000000}
         ]

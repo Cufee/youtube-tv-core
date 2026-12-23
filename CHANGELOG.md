@@ -18,7 +18,13 @@
   nothing progressive) makes no request and returns `served: false`. A live playback has no
   generated VOD master; only its manifest or progressive stream is chosen.
 - `hls_media`: builds each media playlist from the stream's `sidx` index (fragmented
-  byte ranges), keeping the single segment when the index cannot be read.
+  byte ranges), keeping the single segment when the index cannot be read. The index response
+  must be a `206` whose `Content-Range` and body length match the requested range exactly.
+  `formats` loads only the named streams' indexes on demand; `segment_uri` writes a
+  caller-provided URI template into the playlist.
+- `probe` retries a `403` on the same address for up to 12 s (`retry_wait_ms`) before
+  reporting it unserved, covering the few seconds YouTube takes to accept a fresh answer's
+  addresses; a `404`, `410`, `429` or other refusal is final at once.
 - `video` requests the watch page once more when chapters were asked for and the page carried
   none; `watch_page_diag` reports `data_has_chapters`.
 

@@ -11,7 +11,14 @@ use crate::error::{Error, Result};
 use crate::hls;
 use crate::innertube::Playback;
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// How long a 403 on a freshly issued address is retried before it counts as unserved. YouTube
+/// accepts a fresh answer's media addresses a few seconds after issuing them; a retry of the
+/// same address, not a new answer, is what makes it play.
+pub const DEFAULT_RETRY_WAIT: Duration = Duration::from_secs(12);
+/// The pause between attempts on the same address.
+const RETRY_INTERVAL: Duration = Duration::from_millis(500);
 
 /// The outcome of checking the served address of one playback.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -40,6 +47,9 @@ pub struct ProbeCheck {
     pub itag: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<u16>,
+    /// How many times the address was requested (more than one only after a 403 retry).
+    #[serde(default)]
+    pub attempts: u32,
 }
 
 /// The single address a player would open for this playback.
@@ -90,10 +100,23 @@ fn choose(playback: &Playback, options: &hls::HlsOptions) -> Option<Chosen> {
 }
 
 /// Checks the one address a player would open, with a small range request and the playback's
-/// `request_headers`. A refusal (non-2xx) is a successful answer with `served: false` and its
-/// HTTP status; a transport failure is that error. A playback with no address at all is
-/// `served: false` with nothing checked.
+/// `request_headers`. A 403 on a freshly issued address is retried on the same address for up
+/// to `retry_wait` (default 12 s, or the operation's remaining time if shorter) before it
+/// counts as unserved, because YouTube accepts a fresh answer's addresses a few seconds after
+/// issuing them. Any other refusal is final at once: a 401, 404, 410 or 429 is the answer.
+/// A refusal is a successful answer with `served: false` and its last HTTP status; a
+/// transport failure is that error. A playback with no eligible address is `served: false`
+/// with nothing checked.
 pub fn probe(config: &Config, playback: &Playback, options: &hls::HlsOptions) -> Result<Probe> {
+    probe_with(config, playback, options, DEFAULT_RETRY_WAIT)
+}
+
+pub fn probe_with(
+    config: &Config,
+    playback: &Playback,
+    options: &hls::HlsOptions,
+    retry_wait: Duration,
+) -> Result<Probe> {
     let Some(chosen) = choose(playback, options) else {
         return Ok(Probe {
             served: false,
@@ -104,17 +127,37 @@ pub fn probe(config: &Config, playback: &Playback, options: &hls::HlsOptions) ->
         });
     };
     let agent = agent_for(config, false)?;
-    let mut request = agent
-        .get(chosen.url.as_str())
-        .timeout(deadline::limit(Duration::from_secs(10))?)
-        .set("Range", "bytes=0-1023");
-    for (name, value) in &playback.request_headers {
-        request = request.set(name, value);
-    }
-    let status = match request.call() {
-        Ok(response) => response.status(),
-        Err(ureq::Error::Status(status, _)) => status,
-        Err(error) => return Err(Error::from(error)),
+    let started = Instant::now();
+    let mut attempts = 0u32;
+    let status = loop {
+        attempts += 1;
+        let mut request = agent
+            .get(chosen.url.as_str())
+            .timeout(deadline::limit(Duration::from_secs(10))?)
+            .set("Range", "bytes=0-1023");
+        for (name, value) in &playback.request_headers {
+            request = request.set(name, value);
+        }
+        let status = match request.call() {
+            Ok(response) => response.status(),
+            Err(ureq::Error::Status(status, _)) => status,
+            Err(error) => return Err(Error::from(error)),
+        };
+        if status != 403 {
+            break status;
+        }
+        let elapsed = started.elapsed();
+        if elapsed >= retry_wait || deadline::expired() {
+            break status;
+        }
+        let pause = RETRY_INTERVAL.min(retry_wait - elapsed);
+        // Stop once the operation's remaining budget is spent.
+        if let Some(remaining) = deadline::remaining()
+            && remaining <= pause
+        {
+            break status;
+        }
+        std::thread::sleep(pause);
     };
     let served = (200..300).contains(&status);
     Ok(Probe {
@@ -126,6 +169,7 @@ pub fn probe(config: &Config, playback: &Playback, options: &hls::HlsOptions) ->
             kind: chosen.kind.to_string(),
             itag: chosen.itag.clone(),
             status: Some(status),
+            attempts,
         }],
     })
 }
