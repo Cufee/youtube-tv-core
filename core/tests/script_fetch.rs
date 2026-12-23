@@ -221,7 +221,9 @@ fn player_fetches_the_script_timestamp_and_resolve_uses_the_matching_script() {
     let _ = call(json!({"type": "resolve", "config": config, "playback": playback}));
     let paths = seen.lock().unwrap()[before..].to_vec();
     assert!(
-        paths.iter().all(|path| path.contains("tv-player-ias-tcl")),
+        paths
+            .last()
+            .is_some_and(|path| path.contains("tv-player-ias-tcl")),
         "the current script was used: {paths:?}"
     );
     // The downgraded timestamp selects the downgraded script.
@@ -236,8 +238,8 @@ fn player_fetches_the_script_timestamp_and_resolve_uses_the_matching_script() {
     let paths = seen.lock().unwrap()[before..].to_vec();
     assert!(
         paths
-            .iter()
-            .all(|path| path.contains("tv-player-ias.vflset")),
+            .last()
+            .is_some_and(|path| path.contains("tv-player-ias.vflset")),
         "the downgraded script was used: {paths:?}"
     );
 }
@@ -295,4 +297,77 @@ fn resolve_fetches_the_named_script_by_player_id_and_solves_the_address() {
     assert_eq!(answer["ok"], true, "{answer}");
     assert_eq!(answer["result"]["unresolved"].as_array().unwrap().len(), 1);
     assert!(seen.lock().unwrap().is_empty(), "no request was made");
+}
+
+#[test]
+fn resolve_finds_the_other_deployed_player_script_when_the_page_rotates() {
+    // The TV page first names player `aaa11111` (downgraded ts 20802, current ts 20802001).
+    // Later YouTube rotates the page to `bbb22222` (downgraded ts 20809). A playback whose
+    // signature_timestamp is 20809 must solve with `bbb22222`'s downgraded script, not fall
+    // back to the page's first script.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let page = Arc::new(Mutex::new(
+        r#"<html><script>var x="/s/player/aaa11111/";</script></html>"#.to_string(),
+    ));
+    let page_for_server = page.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let request = read_request(&mut stream);
+            let path = request.split_whitespace().nth(1).unwrap_or("/").to_string();
+            let (status, body) = if path == "/tv" {
+                (200, page_for_server.lock().unwrap().clone())
+            } else if path.contains("aaa11111") && path.contains("tv-player-ias-tcl") {
+                (200, "var s={signatureTimestamp:20802001};".to_string())
+            } else if path.contains("aaa11111") {
+                (200, "var s={signatureTimestamp:20802};".to_string())
+            } else if path.contains("bbb22222") && path.contains("tv-player-ias-tcl") {
+                (200, "var s={signatureTimestamp:20809001};".to_string())
+            } else if path.contains("bbb22222") {
+                (200, "var s={signatureTimestamp:20809};".to_string())
+            } else {
+                (404, "none".to_string())
+            };
+            let text = format!(
+                "HTTP/1.1 {status} Test\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(text.as_bytes());
+            let _ = stream.flush();
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+    });
+    let base_url = format!("http://{address}");
+    let config = json!({"auth_base_url": base_url, "site_base_url": base_url});
+    // Fill the cache with the first deployment.
+    let first = call(json!({"type": "player_script", "config": config}));
+    assert_eq!(first["result"]["player_id"], "aaa11111", "{first}");
+    // The page rotates.
+    *page.lock().unwrap() =
+        r#"<html><script>var x="/s/player/bbb22222/";</script></html>"#.to_string();
+    // A playback stamped with the second deployment's timestamp resolves with its script:
+    // the fake script cannot solve, so the failure names the script's own exception rather
+    // than a missing script, and the script request for bbb22222 was made.
+    let playback = json!({
+        "video_id": "v1", "duration_seconds": 60.0, "watchtime_url": null,
+        "signature_timestamp": 20809,
+        "formats": [{"itag": "137", "url": "https://stream.example.invalid/v.mp4?n=abc",
+            "mime_type": "video/mp4", "content": "video_only"}]
+    });
+    let answer = call(json!({"type": "resolve", "config": config, "playback": playback}));
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert!(
+        answer["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("solver failed"),
+        "the 20809 script was chosen: {answer}"
+    );
+    // The rotated id is now known: asking for the current script by id works.
+    let rotated = call(json!({
+        "type": "player_script", "config": config, "player_id": "bbb22222"
+    }));
+    assert_eq!(rotated["ok"], true, "{rotated}");
+    assert_eq!(rotated["result"]["signature_timestamp"], 20809);
 }

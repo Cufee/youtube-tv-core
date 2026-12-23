@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.28
+
+- `resolve` finds the TV player script for a caller's `signature_timestamp` across every
+  player id the TV page has named (YouTube rotates between deployments), not only the page's
+  current id; when none of the cached ids matches, the page is re-read once for its current
+  id. Without a match it falls back to the page's downgraded script.
+
 ## 0.9.27
 
 - `Debug` for `Credential` and `auth::Config` keeps secrets out of logs: the access and

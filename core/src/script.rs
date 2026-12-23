@@ -69,28 +69,70 @@ fn fresh<T>(entry: Option<&Cached<T>>) -> bool {
     entry.is_some_and(|entry| now().saturating_sub(entry.fetched_at) < SCRIPT_LIFETIME.as_secs())
 }
 
+/// The TV page's player ids, newest first: the id it names now and every id it has named
+/// before (YouTube rotates between two deployments), cached per base URL.
+struct SeenIds {
+    ids: Vec<String>,
+    fetched_at: u64,
+}
+
+fn seen_ids() -> &'static Mutex<HashMap<String, SeenIds>> {
+    static IDS: OnceLock<Mutex<HashMap<String, SeenIds>>> = OnceLock::new();
+    IDS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn remember_id(config: &Config, id: &str) {
+    let mut seen = seen_ids().lock().unwrap_or_else(|p| p.into_inner());
+    let entry = seen.entry(config.auth_base_url.clone()).or_insert(SeenIds {
+        ids: Vec::new(),
+        fetched_at: 0,
+    });
+    entry.ids.retain(|known| known != id);
+    entry.ids.insert(0, id.to_string());
+    entry.ids.truncate(8);
+    entry.fetched_at = now();
+}
+
 /// The current TV player id, read from the TV page and cached per base URL.
 pub fn player_id(config: &Config) -> Result<String> {
-    static IDS: OnceLock<Mutex<HashMap<String, Cached<String>>>> = OnceLock::new();
-    let ids = IDS.get_or_init(|| Mutex::new(HashMap::new()));
-    let key = config.auth_base_url.clone();
-    if let Some(cached) = ids.lock().unwrap_or_else(|p| p.into_inner()).get(&key)
-        && fresh(Some(cached))
+    if let Some(seen) = seen_ids()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(&config.auth_base_url)
+        && now().saturating_sub(seen.fetched_at) < SCRIPT_LIFETIME.as_secs()
+        && let Some(id) = seen.ids.first()
     {
-        return Ok(cached.value.clone());
+        return Ok(id.clone());
     }
     let page = fetch(config, "/tv", "text/html,application/xhtml+xml")?;
     let id = player_id_from_page(&page).ok_or_else(|| {
         Error::InvalidResponse("The YouTube TV page names no player script.".into())
     })?;
-    ids.lock().unwrap_or_else(|p| p.into_inner()).insert(
-        key,
-        Cached {
-            value: id.clone(),
-            fetched_at: now(),
-        },
-    );
+    remember_id(config, &id);
     Ok(id)
+}
+
+/// Re-reads the TV page for its current player id (bypassing the cache) and returns every
+/// id it has named for this base URL, newest first. Used when a timestamp matches no known
+/// script, which is what a rotated deployment looks like.
+fn refreshed_player_ids(config: &Config) -> Vec<String> {
+    if let Ok(page) = fetch(config, "/tv", "text/html,application/xhtml+xml")
+        && let Some(id) = player_id_from_page(&page)
+    {
+        remember_id(config, &id);
+    }
+    known_player_ids(config)
+}
+
+/// Every player id the TV page has named for this base URL, newest first.
+pub fn known_player_ids(config: &Config) -> Vec<String> {
+    let _ = player_id(config);
+    seen_ids()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(&config.auth_base_url)
+        .map(|seen| seen.ids.clone())
+        .unwrap_or_default()
 }
 
 /// The player id the TV page names: the segment after `/s/player/`.
@@ -129,29 +171,51 @@ pub fn fetch_script(config: &Config, which: Which) -> Result<PlayerScript> {
 }
 
 /// The TV player script whose embedded `signatureTimestamp` matches `timestamp`, so a solve
-/// uses the script the player answer's addresses were built for. Fetches the downgraded
-/// script first, then the current one; without a timestamp, the downgraded script.
+/// uses the script the player answer's addresses were built for. Without a timestamp, the
+/// page's downgraded script. With one, every script of the named player (or the page's
+/// current and previously seen player ids) is tried, downgraded then current, and the one
+/// embedding the timestamp wins; when none matches, the page's downgraded script.
 pub fn script_for_timestamp(
     config: &Config,
     player_id: Option<&str>,
     timestamp: Option<i64>,
 ) -> Result<PlayerScript> {
-    let fetch = |which: Which| match player_id {
-        Some(player_id) if !player_id.is_empty() => fetch_script_by_id(config, player_id, which),
-        _ => fetch_script(config, which),
-    };
-    let downgraded = fetch(Which::Downgraded)?;
-    let Some(timestamp) = timestamp else {
-        return Ok(downgraded);
-    };
-    if downgraded.signature_timestamp == Some(timestamp) {
-        return Ok(downgraded);
+    let named = player_id.filter(|id| !id.is_empty()).map(str::to_string);
+    if let Some(timestamp) = timestamp {
+        let ids = match &named {
+            Some(id) => vec![id.clone()],
+            None => known_player_ids(config),
+        };
+        let try_ids = |ids: &[String]| -> Option<PlayerScript> {
+            for id in ids {
+                for which in [Which::Downgraded, Which::Current] {
+                    let Ok(script) = fetch_script_by_id(config, id, which) else {
+                        continue;
+                    };
+                    if script.signature_timestamp == Some(timestamp) {
+                        return Some(script);
+                    }
+                }
+            }
+            None
+        };
+        if let Some(script) = try_ids(&ids) {
+            return Ok(script);
+        }
+        // The page may have rotated to another player deployment since the cache was filled.
+        if named.is_none() {
+            let refreshed = refreshed_player_ids(config);
+            if refreshed != ids
+                && let Some(script) = try_ids(&refreshed)
+            {
+                return Ok(script);
+            }
+        }
     }
-    let current = fetch(Which::Current)?;
-    if current.signature_timestamp == Some(timestamp) {
-        return Ok(current);
+    match &named {
+        Some(id) => fetch_script_by_id(config, id, Which::Downgraded),
+        None => fetch_script(config, Which::Downgraded),
     }
-    Ok(downgraded)
 }
 
 /// One player script by player id and kind, with no cache.

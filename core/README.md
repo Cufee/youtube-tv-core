@@ -46,9 +46,12 @@ Call `yttv_player_call` with:
   (the value the script embeds) when there is one. The generated solver is cached per script
   and a solve is bounded in time and memory. Without `player_script`, `resolve` fetches
   the TV player script itself from `auth_base_url` as the TV client (the TV page names the
-  player id; the
-  page and script are cached for six hours); `script: {player_id}` or `script: {url}` names
-  a specific script, and `"fetch": false` keeps the call network-free. The `player_script`
+  player id; the page and script are cached for six hours). The script is chosen to match
+  the `signature_timestamp` the player request carried (the downgraded script for 20802, the
+  current one for its eight-digit value), across every player id the TV page has named
+  since YouTube rotates deployments, so the solve uses the script the answer's addresses
+  were built for; `script: {player_id}` or `script: {url}` names a specific script, and
+  `"fetch": false` keeps the call network-free. The `player_script`
   operation `{type, config?, kind?}` returns the cached script's `{player_id, kind,
   signature_timestamp, url, source}` without solving anything.
 
