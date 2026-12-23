@@ -259,21 +259,42 @@ pub fn channel(
 ) -> Result<Channel> {
     validate_channel_id(channel_id)?;
     let mut sources = Vec::new();
-    if let Ok(answer) = innertube::browse(
+    let browse = innertube::browse(
         config,
         credential,
         &serde_json::json!({"browseId": channel_id, "params": "EgZ2aWRlb3pyBgQKAjoA"}),
         visitor_data,
         crate::CLIENT_VERSION,
         crate::USER_AGENT,
-    ) && let Some(channel) = channel_browse(&answer, channel_id)
-    {
-        let mut channel = channel;
-        sources.push("browse".into());
-        channel.sources = sources;
-        return Ok(channel);
-    }
-    let html = fetch_page(config, &format!("/channel/{channel_id}?hl=en"))?;
+    );
+    let browse_error = match browse {
+        Ok(answer) => {
+            if let Some(channel) = channel_browse(&answer, channel_id) {
+                let mut channel = channel;
+                sources.push("browse".into());
+                channel.sources = sources;
+                return Ok(channel);
+            }
+            None
+        }
+        // A transport or credential failure means the page fallback would go through the
+        // same path; report the browse error instead of making a second request.
+        Err(error @ (Error::Transport(_) | Error::AuthenticationRequired { .. })) => {
+            return Err(error);
+        }
+        Err(error) => Some(error),
+    };
+    let html = match fetch_page(config, &format!("/channel/{channel_id}?hl=en")) {
+        Ok(html) => html,
+        // Keep the browse refusal when the page fallback also fails: it names the real
+        // reason the channel was refused.
+        Err(page_error) => {
+            return Err(match browse_error {
+                Some(browse_error @ Error::Api { .. }) => browse_error,
+                _ => page_error,
+            });
+        }
+    };
     let mut channel = channel_page(&html, channel_id).ok_or_else(|| {
         Error::InvalidResponse("The channel page names no matching channel.".into())
     })?;

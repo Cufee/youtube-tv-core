@@ -156,7 +156,11 @@ characters and `channel_id` is `UC` plus 22; anything else returns `invalid_inpu
 `authenticated`, and `sources`. `published_at` is set only when the publish date carries a
 time. `is_private` is true when YouTube's video details say so, or when a refusal says
 explicitly that the video is private (for example `LOGIN_REQUIRED` with "This video is
-private"); a generic sign-in, age or bot refusal leaves it false. `Channel` carries `id`, `title`, `description`, `handle`, `banner`, `subscriber_label`,
+private"); a generic sign-in, age or bot refusal leaves it false. A catalog answer that is an HTTP 2xx carrying an `error` object is a refusal
+(`request_failed`), not an empty page. `channel` keeps the browse refusal when the page
+fallback also fails and does not try the page after a transport failure.
+
+`Channel` carries `id`, `title`, `description`, `handle`, `banner`, `subscriber_label`,
 `thumbnails`, `url`, and `sources`; it reads the TV channel browse first and the channel page
 when that fails. The channel page reads the web `pageHeaderViewModel` header (title, handle,
 subscriber label, avatar, banner and description preview) and falls back to the channel metadata

@@ -692,6 +692,17 @@ fn send(
         .into_string()
         .map_err(|error| Error::Transport(error.to_string()))?;
     let value: Value = serde_json::from_str(&text)?;
+    // YouTube sometimes answers a 2xx with an error object instead of the page; that is a
+    // refusal, not an empty catalog.
+    if (200..300).contains(&status)
+        && let Some(error) = value.get("error").filter(|error| error.is_object())
+        && let Some(message) = error["message"].as_str()
+    {
+        return Err(Error::Api {
+            status: Some(status),
+            message: crate::error::truncate(message.to_string()),
+        });
+    }
     if !(200..300).contains(&status) {
         let message = value["error"]["message"]
             .as_str()

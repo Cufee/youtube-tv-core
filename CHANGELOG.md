@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.20
+
+- A `browse`/`search`/`next` answer that is an HTTP 2xx carrying an `error` object is a
+  refusal (`request_failed`), not an empty catalog.
+- `channel` keeps the browse refusal when the channel-page fallback also fails, and does not
+  try the page after a transport or credential failure.
+
 ## 0.9.19
 
 - Cards: a lockup metadata part that opens a channel is the channel even when its text

@@ -381,3 +381,102 @@ fn video_with_a_rejected_credential_answers_anonymously() {
     assert_eq!(answer["result"]["title"], "A video");
     assert_eq!(answer["result"]["authenticated"], false);
 }
+
+fn router(responses: Vec<(u16, &'static str, String)>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        for (status, content_type, body) in responses {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut bytes = Vec::new();
+            let mut buffer = [0; 4096];
+            loop {
+                let count = stream.read(&mut buffer).unwrap();
+                bytes.extend_from_slice(&buffer[..count]);
+                if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&bytes[..end]);
+                    let length = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().unwrap())
+                        })
+                        .unwrap_or(0);
+                    if bytes.len() >= end + 4 + length {
+                        break;
+                    }
+                }
+            }
+            let text = format!(
+                "HTTP/1.1 {status} Test\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(text.as_bytes()).unwrap();
+            stream.flush().unwrap();
+            thread::sleep(std::time::Duration::from_millis(30));
+        }
+    });
+    format!("http://{address}")
+}
+
+#[test]
+fn a_browse_answer_with_an_error_object_is_a_refusal_not_an_empty_catalog() {
+    let base_url = router(vec![(
+        200,
+        "application/json",
+        json!({"error": {"code": 400, "message": "Precondition check failed."}}).to_string(),
+    )]);
+    let answer = call(json!({
+        "type": "browse",
+        "config": {"auth_base_url": base_url, "site_base_url": base_url},
+        "body": {"browseId": "UCabcdefghijklmnopqrstuv"}
+    }));
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert_eq!(answer["error"]["code"], "request_failed", "{answer}");
+    assert_eq!(answer["error"]["status"], 200);
+    assert!(
+        answer["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Precondition")
+    );
+}
+
+#[test]
+fn a_channel_browse_refusal_is_kept_when_the_page_fallback_also_fails() {
+    let base_url = router(vec![
+        (
+            429,
+            "application/json",
+            json!({"error": {"message": "Rate limited"}}).to_string(),
+        ),
+        (503, "text/html", "busy".to_string()),
+    ]);
+    let answer = call(json!({
+        "type": "channel",
+        "config": {"auth_base_url": base_url, "site_base_url": base_url},
+        "channel_id": "UCuAXFkgsw1L7xaCfnd5JJOw"
+    }));
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert_eq!(answer["error"]["status"], 429, "{answer}");
+}
+
+#[test]
+fn a_channel_browse_transport_failure_does_not_try_the_page() {
+    // Nothing listens on the address; the browse fails at transport and the call errors
+    // without a second request that would wait on the same dead host.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let base_url = format!("http://{address}");
+    let started = std::time::Instant::now();
+    let answer = call(json!({
+        "type": "channel",
+        "config": {"auth_base_url": base_url, "site_base_url": base_url},
+        "channel_id": "UCuAXFkgsw1L7xaCfnd5JJOw"
+    }));
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert_eq!(answer["error"]["code"], "network", "{answer}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+}
