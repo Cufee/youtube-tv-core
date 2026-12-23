@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.19
+
+- Cards: a lockup metadata part that opens a channel is the channel even when its text
+  contains "view" ("Tech Reviews"); a duration with a subordinate field of 60 or more
+  (`1:99`) is rejected.
+- `video` with a credential YouTube rejects falls back to the anonymous answer instead of
+  returning `auth_required`.
+
 ## 0.9.18
 
 - New `watch_page_diag` control operation: the same anonymous lookup as `video` through the

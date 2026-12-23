@@ -97,14 +97,22 @@ pub fn video(
     parts: &Parts,
 ) -> Result<Video> {
     validate_video_id(video_id)?;
-    let answer = innertube::player(
+    // `video` answers without a credential and never returns `auth_required`: a credential
+    // YouTube rejects falls back to the anonymous answer.
+    let answer = match innertube::player(
         config,
         credential,
         video_id,
         visitor_data,
         0,
         "HTML5_PREF_WANTS",
-    )?;
+    ) {
+        Ok(answer) => answer,
+        Err(Error::AuthenticationRequired { .. }) if credential.is_some() => {
+            innertube::player(config, None, video_id, visitor_data, 0, "HTML5_PREF_WANTS")?
+        }
+        Err(error) => return Err(error),
+    };
     let mut record = parse_video_answer(&answer, None, video_id, parts)?;
     let mut sources = vec!["player".to_string()];
     // The watch page is fetched only for a requested field the player answer lacks, and

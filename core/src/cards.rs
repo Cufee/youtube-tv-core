@@ -421,15 +421,17 @@ fn lockup(lockup: &Value) -> Option<Card> {
             .and_then(|endpoint| endpoint["browseId"].as_str())
             .filter(|id| is_channel_id(id))
             .map(str::to_string);
-        if info.view_count.is_none()
-            && (is_view_count(text) || described.contains("view") || described.contains("watching"))
-        {
-            info.view_count = Some(text.to_string());
-        } else if channel_id.is_some() {
+        // A part that opens a channel is the channel, whatever its text says: "Tech Reviews"
+        // is a name, not a view count.
+        if channel_id.is_some() {
             if info.channel_title.is_none() {
                 info.channel_title = Some(text.to_string());
                 info.channel_id = channel_id;
             }
+        } else if info.view_count.is_none()
+            && (is_view_count(text) || described.contains("view") || described.contains("watching"))
+        {
+            info.view_count = Some(text.to_string());
         } else if looks_like_age(text) {
             if info.published.is_none() {
                 info.published = Some(text.to_string());
@@ -847,10 +849,14 @@ pub fn parse_duration(text: &str) -> Option<f64> {
             return None;
         }
         let mut seconds = 0_f64;
-        for part in parts {
-            seconds = seconds * 60.0 + part.trim().parse::<f64>().ok()?;
+        for (index, part) in parts.iter().enumerate() {
+            let value = part.trim().parse::<f64>().ok()?;
+            if !value.is_finite() || value < 0.0 || (index > 0 && value >= 60.0) {
+                return None;
+            }
+            seconds = seconds * 60.0 + value;
         }
-        return Some(seconds);
+        return (seconds > 0.0).then_some(seconds);
     }
     let lowered = text.to_ascii_lowercase();
     if !lowered.contains("hour") && !lowered.contains("minute") && !lowered.contains("second") {

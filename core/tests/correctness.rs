@@ -281,3 +281,103 @@ fn embedded_json_reads_the_value_before_trailing_script_text() {
     let value = youtube_tv_core::metadata::embedded_json(html, "ytInitialData").unwrap();
     assert_eq!(value["a"]["b"], 1);
 }
+
+#[test]
+fn a_lockup_channel_part_wins_over_view_text_and_bad_durations_are_rejected() {
+    // "Tech Reviews" opens a channel; it is the channel, not a view count.
+    let card = call(json!({"type": "parse_cards", "json": {"contents": [
+        {"lockupViewModel": {
+            "contentId": "abcdefghijk",
+            "rendererContext": {"commandContext": {"onTap": {"innertubeCommand": {
+                "watchEndpoint": {"videoId": "abcdefghijk"}}}}},
+            "contentImage": {"thumbnailViewModel": {"image": {"sources": [
+                {"url": "https://i.ytimg.com/vi/abcdefghijk/hq.jpg", "width": 320, "height": 180}]},
+                "overlays": [{"thumbnailOverlayBadgeViewModel": {"thumbnailBadges": [
+                    {"thumbnailBadgeViewModel": {"text": "1:99"}}]}}]}},
+            "metadata": {"lockupMetadataViewModel": {"title": {"content": "A video"},
+                "metadata": {"contentMetadataViewModel": {"metadataRows": [{"metadataParts": [
+                    {"text": {"content": "Tech Reviews"},
+                     "accessibilityLabel": "Tech Reviews",
+                     "browseEndpoint": {"browseId": "UCabcdefghijklmnopqrstuv"}},
+                    {"text": {"content": "1M views"}},
+                    {"text": {"content": "2 days ago"}}
+                ]}]}}}}
+        }}
+    ]}}));
+    assert_eq!(card["ok"], true, "{card}");
+    let card = &card["result"][0];
+    assert_eq!(card["channel_title"], "Tech Reviews", "{card}");
+    assert_eq!(card["view_count_label"], "1M views", "{card}");
+    assert_eq!(card["published_label"], "2 days ago", "{card}");
+    // `1:99` is not a duration.
+    assert_eq!(card["duration_seconds"], Value::Null, "{card}");
+}
+
+#[test]
+fn video_with_a_rejected_credential_answers_anonymously() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        let responses: Vec<(u16, Value)> = vec![
+            // The authenticated player rejects the credential.
+            (401, json!({"error": {"message": "expired"}})),
+            // The anonymous visitor and player succeed.
+            (
+                200,
+                json!({"responseContext": {"visitorData": "anon-visitor"}}),
+            ),
+            (
+                200,
+                json!({"playabilityStatus": {"status": "OK"},
+                "videoDetails": {"videoId": "abcdefghijk", "lengthSeconds": "60", "title": "A video"},
+                "microformat": {"playerMicroformatRenderer": {"category": "Science & Technology",
+                    "publishDate": "2025-01-01T00:00:00Z"}}}),
+            ),
+        ];
+        for (status, body) in responses {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut bytes = Vec::new();
+            let mut buffer = [0; 4096];
+            loop {
+                let count = stream.read(&mut buffer).unwrap();
+                bytes.extend_from_slice(&buffer[..count]);
+                if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&bytes[..end]);
+                    let length = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().unwrap())
+                        })
+                        .unwrap_or(0);
+                    if bytes.len() >= end + 4 + length {
+                        break;
+                    }
+                }
+            }
+            let body = body.to_string();
+            let text = format!(
+                "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(text.as_bytes()).unwrap();
+            stream.flush().unwrap();
+            thread::sleep(std::time::Duration::from_millis(30));
+        }
+    });
+    let base_url = format!("http://{address}");
+    let answer = call(json!({
+        "type": "video",
+        "config": {"auth_base_url": base_url, "site_base_url": base_url},
+        "credential": {"access_token": "expired", "expires_at": 1_700_000_000},
+        "video_id": "abcdefghijk",
+        "parts": ["details"]
+    }));
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(answer["result"]["title"], "A video");
+    assert_eq!(answer["result"]["authenticated"], false);
+}
