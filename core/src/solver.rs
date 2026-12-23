@@ -75,6 +75,62 @@ pub fn signature_timestamp(script: &str) -> Option<i64> {
     None
 }
 
+/// The scripts this process has compiled in the solver worker, by cache key. A script's first
+/// compile (preprocess plus bytecode) is the expensive part of a cold solve; once it is in the
+/// worker, a solve is a quick run over the cached bytecode.
+fn warmed() -> &'static Mutex<std::collections::BTreeSet<String>> {
+    static WARMED: OnceLock<Mutex<std::collections::BTreeSet<String>>> = OnceLock::new();
+    WARMED.get_or_init(|| Mutex::new(std::collections::BTreeSet::new()))
+}
+
+/// Whether this process has already compiled `script` in the solver worker.
+pub fn is_warm(script: &str) -> bool {
+    warmed()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .contains(&cache_key(script))
+}
+
+fn mark_warm(script: &str) {
+    warmed()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(cache_key(script));
+}
+
+fn mark_cold(script: &str) {
+    warmed()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(&cache_key(script));
+}
+
+/// Compiles `script` in the solver worker without solving anything, so the cold compile is paid
+/// when the library first sees a script version rather than on a click. Bounded by the
+/// operation's deadline (or [`SOLVE_LIMIT`] without one).
+pub fn warm(script: &str) -> Result<()> {
+    if is_warm(script) {
+        return Ok(());
+    }
+    let limit = match crate::deadline::remaining() {
+        Some(left) => left.min(SOLVE_LIMIT),
+        None => SOLVE_LIMIT,
+    };
+    if limit.is_zero() {
+        return Err(Error::Transport("the operation timed out".into()));
+    }
+    match worker::run(script, &[], &[], limit) {
+        Ok(_) => {
+            mark_warm(script);
+            Ok(())
+        }
+        Err(error) => {
+            mark_cold(script);
+            Err(error)
+        }
+    }
+}
+
 /// Solves the `n` and signature challenges of one player script. `n` holds raw `n` values,
 /// `s` holds raw `s` values; the result maps each raw value to its solved value. The
 /// supplied script runs in the embedded engine; the call returns when it is solved or when
@@ -94,9 +150,18 @@ pub fn solve(script: &str, n: &[String], s: &[String]) -> Result<Solved> {
     if limit.is_zero() {
         return Err(Error::Transport("the operation timed out".into()));
     }
-    let mut solved = worker::run(script, n, s, limit)?;
-    solved.script_signature_timestamp = script_timestamp;
-    Ok(solved)
+    match worker::run(script, n, s, limit) {
+        Ok(mut solved) => {
+            mark_warm(script);
+            solved.script_signature_timestamp = script_timestamp;
+            Ok(solved)
+        }
+        Err(error) => {
+            // A failed solve may have rebuilt the engine and dropped its bytecode.
+            mark_cold(script);
+            Err(error)
+        }
+    }
 }
 
 /// A content key for the solver cache: the engine build and the bundled extractor, then the
@@ -520,5 +585,18 @@ mod tests {
     fn the_cache_key_changes_with_the_script() {
         assert_ne!(cache_key("a"), cache_key("b"));
         assert_eq!(cache_key("a"), cache_key("a"));
+    }
+
+    #[test]
+    fn a_script_is_cold_until_it_is_compiled_in_this_process() {
+        let script = "var warm_marker_script = 1;";
+        mark_cold(script);
+        assert!(!is_warm(script));
+        mark_warm(script);
+        assert!(is_warm(script));
+        // Warmth is per script identity: another script is still cold.
+        assert!(!is_warm("var another_script = 2;"));
+        mark_cold(script);
+        assert!(!is_warm(script));
     }
 }

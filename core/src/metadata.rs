@@ -408,10 +408,11 @@ fn merge_watch_page_with_parts(record: &mut Video, mut watch: WatchPage, parts: 
     merge_watch_page(record, watch);
 }
 
-/// One page of a channel's uploads: the uploads playlist (`VLUU` + the channel's id suffix,
-/// the playlist browse id) listed newest first, with its own continuation. This is the uploads tab alone: no Home
-/// shelves, collaborations or "For You" rows. Both the first page and a continuation are read
-/// with the anonymous WEB client.
+/// One page of a channel's Videos tab: the channel's uploads listing (its Videos tab, the
+/// `EgZ2aWRlb3PyBgQKAjoA` params), newest first, with its own continuation. Shorts are a
+/// separate tab and are not in this listing; no Home shelves, collaborations or "For You"
+/// rows either. Both the first page and a continuation are read with the anonymous WEB
+/// client.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Uploads {
     pub channel_id: String,
@@ -422,7 +423,11 @@ pub struct Uploads {
     pub continuation: Option<String>,
 }
 
-/// Reads a channel's uploads tab. `continuation` is the token from a previous page; without
+/// The channel Videos tab's params: `EgZ2aWRlb3PyBgQKAjoA` (the Videos tab, not the
+/// uploads playlist `VLUU...`, which mixes Shorts and regular videos).
+const VIDEOS_TAB_PARAMS: &str = "EgZ2aWRlb3PyBgQKAjoA";
+
+/// Reads a channel's Videos tab. `continuation` is the token from a previous page; without
 /// it the first page is returned.
 pub fn uploads(
     config: &Config,
@@ -432,22 +437,22 @@ pub fn uploads(
     validate_channel_id(channel_id)?;
     let body = match continuation.filter(|token| !token.is_empty()) {
         Some(token) => serde_json::json!({"continuation": token}),
-        None => serde_json::json!({"browseId": format!("VLUU{}", &channel_id[2..])}),
+        None => serde_json::json!({"browseId": channel_id, "params": VIDEOS_TAB_PARAMS}),
     };
     let answer = innertube::web_browse(config, &body)?;
-    let mut cards = cards::parse_cards(&answer);
-    // A continuation page can repeat a card already seen; the caller pages by token.
-    let continuation = continuation_token(&answer);
+    let cards = cards::parse_cards(&answer);
+    let continuation = videos_tab_continuation(&answer);
     Ok(Uploads {
         channel_id: channel_id.to_string(),
-        cards: std::mem::take(&mut cards),
+        cards,
         continuation,
     })
 }
 
-/// The first continuation token in a browse answer, if any.
-fn continuation_token(answer: &Value) -> Option<String> {
-    fn find(node: &Value) -> Option<String> {
+/// The continuation token inside the selected Videos tab's `richGridRenderer`, or in a
+/// continuation page's `onResponseReceivedActions`.
+fn videos_tab_continuation(answer: &Value) -> Option<String> {
+    fn find_token(node: &Value) -> Option<String> {
         match node {
             Value::Object(map) => {
                 if let Some(token) = map
@@ -457,13 +462,27 @@ fn continuation_token(answer: &Value) -> Option<String> {
                 {
                     return Some(token.to_string());
                 }
-                map.values().find_map(find)
+                map.values().find_map(find_token)
             }
-            Value::Array(items) => items.iter().find_map(find),
+            Value::Array(items) => items.iter().find_map(find_token),
             _ => None,
         }
     }
-    find(answer)
+    let tabs = answer["contents"]["twoColumnBrowseResultsRenderer"]["tabs"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    for tab in tabs {
+        let Some(tab) = tab.get("tabRenderer") else {
+            continue;
+        };
+        if tab.get("selected").and_then(Value::as_bool) == Some(true)
+            && let Some(token) = find_token(&tab["content"]["richGridRenderer"])
+        {
+            return Some(token);
+        }
+    }
+    find_token(&answer["onResponseReceivedActions"])
 }
 
 /// Reads a channel's metadata from the TV channel browse, falling back to the channel page.

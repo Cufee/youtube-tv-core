@@ -121,7 +121,12 @@ pub fn player(
                 let credential = account.expect("account is present");
                 match authenticated_answer(credential, &mut signature_timestamp, &mut fetched_script)
                 {
-                    Ok(account_answer) if has_direct_media(&account_answer) => {
+                    // The account answer serves the video when it is OK and carries media:
+                    // directly, or as ciphered/`n`-challenged formats that `resolve` completes
+                    // with the TV player script.
+                    Ok(account_answer)
+                        if has_direct_media(&account_answer) || has_playable_media(&account_answer) =>
+                    {
                         (account_answer, USER_AGENT, true)
                     }
                     // The account answer did not serve it either; the anonymous answer stays
@@ -381,6 +386,26 @@ fn remember_visitor(config: &Config, visitor: &str, challenged: bool) {
 /// Whether an anonymous answer was gated by sign-in rather than refused on the video: a
 /// `LOGIN_REQUIRED` gate, or `OK` with no direct streams. A refusal such as `UNPLAYABLE` or
 /// `ERROR` is the verdict on the video itself.
+/// Whether an answer is `OK` and carries media the core can make playable: a direct stream
+/// or a format that needs the player script (`signatureCipher` or an `n` challenge).
+fn has_playable_media(answer: &Value) -> bool {
+    if answer["playabilityStatus"]["status"].as_str() != Some("OK") {
+        return false;
+    }
+    let streaming = &answer["streamingData"];
+    streaming["hlsManifestUrl"].as_str().is_some()
+        || streaming["formats"]
+            .as_array()
+            .into_iter()
+            .chain(streaming["adaptiveFormats"].as_array())
+            .flatten()
+            .any(|format| {
+                format["url"].as_str().is_some()
+                    || format["signatureCipher"].as_str().is_some()
+                    || format["cipher"].as_str().is_some()
+            })
+}
+
 fn is_gated(answer: &Value) -> bool {
     match answer["playabilityStatus"]["status"].as_str() {
         Some("LOGIN_REQUIRED") => true,

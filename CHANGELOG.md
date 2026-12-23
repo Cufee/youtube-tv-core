@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.10.5
+
+- `uploads` reads the channel's Videos tab (`browseId` the channel, params
+  `EgZ2aWRlb3PyBgQKAjoA`) instead of the `VLUU` uploads playlist, which mixes Shorts and
+  regular videos. Shorts (a separate tab) and Home shelves are not in the listing; the
+  Videos tab's own continuation pages it.
+- The gated account fallback in `player` accepts an account answer that is `OK` with
+  ciphered or `n`-challenged formats (as `signed_in: true` does), so an age-restricted video
+  whose account answer has only ciphered formats is served instead of returning the
+  anonymous `LOGIN_REQUIRED`.
+- `resolve` bounds only the script fetch (1 s) and a warm solve (1 s); a script's first
+  compile gets the operation's deadline, and `player_script` compiles the script once so a
+  click's resolve does not pay the cold compile.
+
 ## 0.10.4
 
 - `player` defaults to the anonymous fast path: an anonymous answer first (no credential,

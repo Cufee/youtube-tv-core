@@ -426,6 +426,56 @@ fn player_propagates_a_refused_credential_from_the_gated_fallback() {
 }
 
 #[test]
+fn player_uses_the_account_when_the_gated_fallback_is_cipher_only() {
+    // An age-restricted video: the anonymous answer is a sign-in gate, the account answer is
+    // OK with only ciphered formats. That is still the account serving the video; `resolve`
+    // completes it with the TV player script.
+    let gate = (
+        200,
+        json!({
+            "playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "Sign in to confirm your age"},
+            "videoDetails": {"videoId": "public-video", "lengthSeconds": "60"}
+        }),
+    );
+    let visitor = (200, json!({"responseContext": {"visitorData": "anonymous-visitor"}}));
+    let (base_url, receiver) = mock_server(vec![
+        visitor.clone(),
+        gate.clone(),
+        visitor.clone(),
+        gate.clone(),
+        visitor,
+        gate,
+        (200, json!({"page": "/s/player/abc123def/"})),
+        (200, json!({"script": "var s={signatureTimestamp:20802};"})),
+        (
+            200,
+            json!({
+                "playabilityStatus": {"status": "OK"},
+                "videoDetails": {"videoId": "public-video", "lengthSeconds": "60"},
+                "streamingData": {"adaptiveFormats": [
+                    {"itag": 137, "signatureCipher": "s=abc&sp=sig&url=https%3A%2F%2Fstream.example.invalid%2Fv.mp4%3Fn%3Dxyz", "mimeType": "video/mp4"}
+                ]}
+            }),
+        ),
+    ]);
+    let answer = call(json!({
+        "type": "player",
+        "config": config(&base_url),
+        "credential": {"access_token": "stored-access", "expires_at": 1_900_000_000},
+        "video_id": "public-video"
+    }));
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(answer["result"]["authenticated"], true, "{answer}");
+    assert_eq!(answer["result"]["playabilityStatus"]["status"], "OK");
+    let requests = received(&receiver, 9);
+    assert!(requests[8].contains("Authorization: Bearer stored-access"));
+    assert_eq!(
+        request_body(&requests[8])["playbackContext"]["contentPlaybackContext"]["signatureTimestamp"],
+        20802
+    );
+}
+
+#[test]
 fn authenticated_cipher_only_answer_uses_direct_anonymous_media() {
     let (base_url, receiver) = mock_server(vec![
         (200, json!({"page": "/s/player/abc123def/"})),
@@ -1612,42 +1662,47 @@ fn channel_reads_a_tv_browse_answer() {
 }
 
 #[test]
-fn uploads_lists_the_channel_uploads_playlist_newest_first_with_its_continuation() {
-    // The uploads playlist answer: a plain grid of lockup cards (no shelves), newest first,
-    // ending in a continuation item.
+fn uploads_lists_the_channel_videos_tab_newest_first_with_its_continuation() {
+    // The channel Videos tab: a rich grid of lockup cards (no shelves), newest first, ending
+    // in a continuation item. The Shorts and Home tabs are present but not selected.
     let lockup = |id: &str, title: &str| {
-        json!({"lockupViewModel": {"contentId": id, "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+        json!({"richItemRenderer": {"content": {"lockupViewModel": {"contentId": id, "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
             "metadata": {"lockupMetadataViewModel": {"title": {"content": title}}},
             "contentImage": {"thumbnailViewModel": {"image": {"sources": [{"url": format!("https://i.ytimg.com/vi/{id}/hq.jpg"), "width": 336, "height": 188}]}}},
-            "rendererContext": {"commandContext": {"onTap": {"innertubeCommand": {"watchEndpoint": {"videoId": id}}}}}}})
+            "rendererContext": {"commandContext": {"onTap": {"innertubeCommand": {"watchEndpoint": {"videoId": id}}}}}}}}})
     };
-    let contents = json!([
-        lockup("bsvEvmrlnjk", "Newest upload"),
+    let grid = json!([
+        lockup("_1BPya25E08", "Newest upload"),
         lockup("MDqZzH7ORN4", "Second upload"),
-        {"continuationItemViewModel": {"continuationCommand": {"innertubeCommand": {"continuationCommand": {"token": "next-page-token"}}}}}
+        {"continuationItemRenderer": {"continuationEndpoint": {"continuationCommand": {"token": "next-page-token"}}}}
     ]);
-    let answer = json!({"contents": {"twoColumnBrowseResultsRenderer": {"tabs": [{"tabRenderer": {"content": {"sectionListRenderer": {"contents": [{"itemSectionRenderer": {"contents": contents}}]}}}}]}}});
+    let answer = json!({"contents": {"twoColumnBrowseResultsRenderer": {"tabs": [
+        {"tabRenderer": {"title": "Home", "content": {"sectionListRenderer": {"contents": [{"shelfRenderer": {"title": {"simpleText": "For You"}}}]}}}},
+        {"tabRenderer": {"title": "Videos", "selected": true, "content": {"richGridRenderer": {"contents": grid}}}},
+        {"tabRenderer": {"title": "Shorts", "content": {"richGridRenderer": {"contents": [{"continuationItemRenderer": {"continuationEndpoint": {"continuationCommand": {"token": "shorts-token"}}}}]}}}}
+    ]}}});
     let (base_url, receiver) = mock_server(vec![(200, answer.clone()), (200, answer)]);
     let first = call(json!({"type": "uploads", "config": config(&base_url), "channel_id": "UCjq9ElqnV7Df6NLb4oDHKqQ"}));
     assert_eq!(first["ok"], true, "{first}");
     let result = &first["result"];
     assert_eq!(result["channel_id"], "UCjq9ElqnV7Df6NLb4oDHKqQ");
     let cards = result["cards"].as_array().unwrap();
-    assert_eq!(cards.len(), 2);
-    assert_eq!(cards[0]["id"], "bsvEvmrlnjk");
+    assert_eq!(cards.len(), 2, "{cards:?}");
+    assert_eq!(cards[0]["id"], "_1BPya25E08");
     assert_eq!(cards[0]["title"], "Newest upload");
     assert_eq!(cards[1]["id"], "MDqZzH7ORN4");
-    assert!(cards[0]["shelf"].is_null(), "uploads cards have no shelf");
+    assert!(cards[0]["shelf"].is_null(), "Videos tab cards have no shelf");
     assert_eq!(result["continuation"], "next-page-token");
     let requests = received(&receiver, 1);
     let body = request_body(&requests[0]);
-    assert_eq!(body["browseId"], "VLUUjq9ElqnV7Df6NLb4oDHKqQ");
+    assert_eq!(body["browseId"], "UCjq9ElqnV7Df6NLb4oDHKqQ");
+    assert_eq!(body["params"], "EgZ2aWRlb3PyBgQKAjoA");
     assert_eq!(body["context"]["client"]["clientName"], "WEB");
 
     // The continuation page asks with the token and returns the next page's cards.
     let second = call(json!({"type": "uploads", "config": config(&base_url), "channel_id": "UCjq9ElqnV7Df6NLb4oDHKqQ", "continuation": "next-page-token"}));
     assert_eq!(second["ok"], true, "{second}");
-    assert_eq!(second["result"]["cards"][0]["id"], "bsvEvmrlnjk");
+    assert_eq!(second["result"]["cards"][0]["id"], "_1BPya25E08");
     let requests = received(&receiver, 1);
     let body = request_body(&requests[0]);
     assert_eq!(body["continuation"], "next-page-token");

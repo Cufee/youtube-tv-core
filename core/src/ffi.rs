@@ -458,6 +458,9 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
                 }
                 _ => crate::script::fetch_script(&config, which)?,
             };
+            // The library pays a script version's first compile here, when it first sees the
+            // script, rather than on a click's resolve. A failed warm leaves the script cold.
+            let _ = crate::solver::warm(&script.source);
             Ok(serde_json::to_value(script)?)
         }
         Some("resolve") => {
@@ -479,49 +482,55 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
             // The script-format edge case is bounded to one second when the core fetches the
             // script itself (a changed script format), so a click's resolve stays inside the
             // playback budget; a host-supplied script uses the operation's own deadline.
+            // The fetch is bounded to one second; the solve is bounded to one second for a
+            // script this process has already compiled (warm) and to the operation's own
+            // deadline for a script's first compile (cold), which the library pays once per
+            // script version when it first sees it (`player_script`, or this call).
             let host_script = request["player_script"]
                 .as_str()
                 .is_some_and(|script| !script.is_empty());
-            let _script_budget = if host_script {
-                None
-            } else {
-                let left = crate::deadline::remaining()
-                    .map(|remaining| remaining.min(std::time::Duration::from_secs(1)))
-                    .unwrap_or(std::time::Duration::from_secs(1));
-                Some(crate::deadline::scope(Some(left.as_millis() as u64)))
+            let fetch_budget = |left: std::time::Duration| {
+                Some(crate::deadline::scope(Some(
+                    left.min(std::time::Duration::from_secs(1)).as_millis() as u64,
+                )))
             };
             let mut script_signature_timestamp = None;
             let script_source = match request["player_script"].as_str() {
                 Some(script) if !script.is_empty() => Some(script.to_string()),
-                _ => match request.get("script") {
-                    Some(script) if !script.is_null() => {
-                        let player_id = script["player_id"].as_str();
-                        Some(
-                            crate::script::script_for_timestamp(
-                                &config,
-                                player_id,
-                                playback.signature_timestamp,
-                            )?
-                            .source,
-                        )
+                _ => {
+                    let left = crate::deadline::remaining()
+                        .unwrap_or(std::time::Duration::from_secs(1));
+                    let _fetch_budget = if host_script { None } else { fetch_budget(left) };
+                    match request.get("script") {
+                        Some(script) if !script.is_null() => {
+                            let player_id = script["player_id"].as_str();
+                            Some(
+                                crate::script::script_for_timestamp(
+                                    &config,
+                                    player_id,
+                                    playback.signature_timestamp,
+                                )?
+                                .source,
+                            )
+                        }
+                        // No script named: the core fetches the TV player script whose
+                        // timestamp matches the one the player request carried, unless the
+                        // host asked for no network (`"fetch": false`).
+                        _ if request["fetch"] != false
+                            && !playback.unresolved(&n, &signatures).is_empty() =>
+                        {
+                            Some(
+                                crate::script::script_for_timestamp(
+                                    &config,
+                                    None,
+                                    playback.signature_timestamp,
+                                )?
+                                .source,
+                            )
+                        }
+                        _ => None,
                     }
-                    // No script named: the core fetches the TV player script whose timestamp
-                    // matches the one the player request carried, unless the host asked for
-                    // no network (`"fetch": false`).
-                    _ if request["fetch"] != false
-                        && !playback.unresolved(&n, &signatures).is_empty() =>
-                    {
-                        Some(
-                            crate::script::script_for_timestamp(
-                                &config,
-                                None,
-                                playback.signature_timestamp,
-                            )?
-                            .source,
-                        )
-                    }
-                    _ => None,
-                },
+                }
             };
             if let Some(script) = script_source.as_deref()
                 && !script.is_empty()
@@ -542,6 +551,18 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
                         wanted_s.push(signature.s.clone());
                     }
                 }
+                // A warm script solves within one second; a script's first compile gets the
+                // operation's own deadline (or the solver's limit without one).
+                let solve_limit = if crate::solver::is_warm(script) {
+                    crate::deadline::remaining()
+                        .map(|left| left.min(std::time::Duration::from_secs(1)))
+                        .unwrap_or(std::time::Duration::from_secs(1))
+                } else {
+                    crate::deadline::remaining()
+                        .unwrap_or(std::time::Duration::from_secs(60))
+                };
+                let _solve_budget =
+                    crate::deadline::scope(Some(solve_limit.as_millis() as u64));
                 let solved = crate::solver::solve(script, &wanted_n, &wanted_s)?;
                 script_signature_timestamp = solved.script_signature_timestamp;
                 for (raw, solved) in solved.n {

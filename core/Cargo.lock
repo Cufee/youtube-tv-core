@@ -891,7 +891,7 @@ dependencies = [
 
 [[package]]
 name = "youtube_tv_core"
-version = "0.10.4"
+version = "0.10.5"
 dependencies = [
  "base64",
  "rquickjs",

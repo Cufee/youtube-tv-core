@@ -119,7 +119,8 @@ script timestamp, no player script, so a click reaches media in one player reque
 the anonymous answer is gated (`LOGIN_REQUIRED`, or `OK` with no direct streams) and a
 credential is present does the core ask the authenticated TV client, fetching the TV script
 timestamp itself; a non-gated verdict such as `UNPLAYABLE` or `ERROR` stands without asking
-the account. A refused or expired credential on that fallback is returned as `auth_required`
+the account. The account answer is taken when it is `OK` with media, directly playable or
+ciphered/`n`-challenged formats that `resolve` completes with the TV player script. A refused or expired credential on that fallback is returned as `auth_required`
 (with its status) so the host can renew and retry; the gated anonymous answer never hides it.
 `signed_in: true` asks the account first (the old behavior); `signed_in: false` never uses a
 credential. `authenticated` says which answer was returned.
@@ -180,9 +181,10 @@ Call `yttv_control_call` with:
   reads the channel's TV browse surface (its Home layout), so its cards mix curated shelves,
   collaborations and "For You" rows; use `uploads` for the channel's uploads tab
 - `uploads`: `{type, config?, channel_id, continuation?}`; returns `{channel_id, cards,
-  continuation?}`: one page of the channel's uploads playlist (`VLUU` + the channel id's
-  suffix, read with the anonymous WEB client), newest first, with no shelves and its own
-  continuation token for the next page
+  continuation?}`: one page of the channel's Videos tab (browse id `channel_id`, params
+  `EgZ2aWRlb3PyBgQKAjoA`, read with the anonymous WEB client), newest first, with no
+  shelves and its own continuation token for the next page. Shorts are a separate tab and
+  are not in this listing
 - `parse_cards`: `{type, json}`; returns the video cards of a `browse`, `search` or `next` answer
 - `parse_video`: `{type, json, html?, video_id?, parts?}`; reads a supplied player answer and optional watch-page HTML with no network
 - `parse_channel`: `{type, json?, html?, channel_id}`; reads a supplied browse answer and optional channel-page HTML with no network
@@ -236,8 +238,9 @@ private"); a generic sign-in, age or bot refusal leaves it false. A catalog answ
 (`request_failed`), not an empty page. `channel` keeps the browse refusal when the page
 fallback also fails and does not try the page after a transport failure.
 
-`uploads` is the channel's uploads tab alone: a plain grid of video cards newest first and
-a continuation token, with no Home shelves, collaborations or "For You" rows. It answers
+`uploads` is the channel's Videos tab alone: a plain grid of video cards newest first and a
+continuation token, with no Home shelves, collaborations, "For You" rows or Shorts (the
+`VLUU` uploads playlist mixes Shorts and regular videos, so it is not used). It answers
 without a credential and never returns `auth_required`.
 
 `Channel` carries `id`, `title`, `description`, `handle`, `banner`, `subscriber_label`,
