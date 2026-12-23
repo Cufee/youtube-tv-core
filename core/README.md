@@ -45,7 +45,8 @@ Call `yttv_player_call` with:
   still win where both are supplied. The result also carries `script_signature_timestamp`
   (the value the script embeds) when there is one. The generated solver is cached per script
   and a solve is bounded in time and memory. Without `player_script`, `resolve` fetches
-  the TV player script itself from `auth_base_url` (the TV page names the player id; the
+  the TV player script itself from `auth_base_url` as the TV client (the TV page names the
+  player id; the
   page and script are cached for six hours); `script: {player_id}` or `script: {url}` names
   a specific script, and `"fetch": false` keeps the call network-free. The `player_script`
   operation `{type, config?, kind?}` returns the cached script's `{player_id, kind,

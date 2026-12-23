@@ -195,10 +195,9 @@ fn fetch(config: &Config, path: &str, accept: &str) -> Result<String> {
         .get(&url)
         .timeout(deadline::limit(Duration::from_secs(20))?)
         .set("Accept", accept)
-        .set(
-            "User-Agent",
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
-        )
+        // The TV page serves the player script only to the TV client's user agent; a desktop
+        // browser agent gets a landing page with no player script.
+        .set("User-Agent", crate::USER_AGENT)
         .call()
         .map_err(Error::from)?;
     if !(200..300).contains(&response.status()) {

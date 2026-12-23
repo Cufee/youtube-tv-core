@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.25
+
+- Player script fetch uses the TV client's user agent (`USER_AGENT`, Cobalt). A desktop
+  Safari agent got YouTube's landing page instead of the TV page, so `player_script` and
+  `resolve` auto-fetch failed live with "The YouTube TV page names no player script".
+
 ## 0.9.24
 
 - HLS: every audio track with byte ranges is its own `EXT-X-MEDIA` rendition with a unique

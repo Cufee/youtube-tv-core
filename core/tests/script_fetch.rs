@@ -93,6 +93,64 @@ fn router(routes: Vec<(&'static str, u16, String)>) -> (String, Arc<Mutex<Vec<St
 const TV_PAGE: &str = r#"<html><script>var x="/s/player/abc123def/";</script></html>"#;
 
 #[test]
+fn the_tv_page_and_script_are_fetched_as_the_tv_client() {
+    let script = "var s={signatureTimestamp:20802};".to_string();
+    let (base_url, _seen) = router(vec![
+        ("/tv", 200, TV_PAGE.to_string()),
+        ("/s/player/abc123def/", 200, script),
+    ]);
+    // A router that records the whole request so the User-Agent can be checked.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let recorded = seen.clone();
+    thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = read_request(&mut stream);
+            let is_tv = request.starts_with("GET /tv");
+            recorded.lock().unwrap().push(request);
+            let (content_type, body) = if is_tv {
+                ("text/html", TV_PAGE.to_string())
+            } else {
+                (
+                    "application/javascript",
+                    "var s={signatureTimestamp:20802};".to_string(),
+                )
+            };
+            let text = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(text.as_bytes());
+            let _ = stream.flush();
+            thread::sleep(std::time::Duration::from_millis(20));
+        }
+    });
+    let base_url = format!("http://{address}");
+    let config = json!({"auth_base_url": base_url, "site_base_url": base_url});
+    let answer = call(json!({"type": "player_script", "config": config}));
+    assert_eq!(answer["ok"], true, "{answer}");
+    let requests = seen.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2);
+    for request in &requests {
+        let agent = request
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("user-agent")
+                    .then(|| value.trim().to_string())
+            })
+            .expect("a user agent was sent");
+        assert!(
+            agent.contains("Cobalt") || agent.contains("TV"),
+            "the TV client's user agent was used: {agent}"
+        );
+    }
+    let _ = base_url;
+}
+
+#[test]
 fn player_script_fetches_the_tv_page_and_script_once_and_caches_them() {
     let script = "var s={signatureTimestamp:20802};".to_string();
     let (base_url, seen) = router(vec![
