@@ -172,6 +172,90 @@ pub fn validate_credential(config: &Config, credential: &Credential) -> Result<b
     }
 }
 
+/// Asks for a player answer for metadata only: one anonymous request (plus a visitor when
+/// none is cached). An answer that already carries video details is not retried for playable
+/// media, because metadata does not need it.
+pub fn player_for_metadata(
+    config: &Config,
+    credential: Option<&Credential>,
+    video_id: &str,
+    visitor_data: &str,
+) -> Result<Value> {
+    // With an account, the authenticated answer's details are enough; only when it carries
+    // none (or the credential is refused) does the anonymous metadata path run.
+    if let Some(credential) = credential {
+        // The signed-in TV client echoes the timestamp inside the TV player script, the same
+        // one `player` sends.
+        let signature_timestamp =
+            crate::script::fetch_script(config, crate::script::Which::Downgraded)
+                .ok()
+                .and_then(|script| script.signature_timestamp)
+                .unwrap_or(0);
+        match authenticated_player(
+            config,
+            credential,
+            video_id,
+            visitor_data,
+            signature_timestamp,
+            "HTML5_PREF_WANTS",
+        ) {
+            Ok(answer) if !answer["videoDetails"].is_null() => {
+                let received_at = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs();
+                let mut answer = answer;
+                if let Some(object) = answer.as_object_mut() {
+                    object.insert("request_headers".into(), json!({"User-Agent": USER_AGENT}));
+                    object.insert("authenticated".into(), json!(true));
+                    object.insert("received_at".into(), json!(received_at));
+                    object.insert("signature_timestamp".into(), json!(signature_timestamp));
+                }
+                return Ok(answer);
+            }
+            Ok(_) | Err(Error::AuthenticationRequired { .. }) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let visitor = if visitor_data.is_empty() {
+        match cached_visitor(config) {
+            Some(cached) => cached,
+            None => request_visitor_id(config)?,
+        }
+    } else {
+        visitor_data.to_string()
+    };
+    let mut answer = anonymous_player_once(config, video_id, &visitor, "HTML5_PREF_WANTS")?;
+    // A sign-in gate with no video details is a challenge; one retry with the named or a
+    // fresh visitor may clear it. An answer with details is already usable.
+    if answer["videoDetails"].is_null() && is_retryable(&answer) && !deadline::expired() {
+        let rotated = answer["responseContext"]["visitorData"]
+            .as_str()
+            .filter(|value| is_visitor(value) && *value != visitor)
+            .map(str::to_string);
+        let next = rotated.or_else(|| request_visitor_id(config).ok());
+        if let Some(next) = next
+            && let Ok(retried) = anonymous_player_once(config, video_id, &next, "HTML5_PREF_WANTS")
+        {
+            answer = retried;
+        }
+    }
+    remember_visitor(config, &visitor, is_retryable(&answer));
+    let received_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    if let Some(object) = answer.as_object_mut() {
+        object.insert(
+            "request_headers".into(),
+            json!({"User-Agent": ANONYMOUS_USER_AGENT}),
+        );
+        object.insert("authenticated".into(), json!(false));
+        object.insert("received_at".into(), json!(received_at));
+    }
+    Ok(answer)
+}
+
 fn anonymous_player(
     config: &Config,
     video_id: &str,

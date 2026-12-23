@@ -106,20 +106,9 @@ pub fn video(
     validate_video_id(video_id)?;
     // `video` answers without a credential and never returns `auth_required`: a credential
     // YouTube rejects falls back to the anonymous answer.
-    let answer = match innertube::player(
-        config,
-        credential,
-        video_id,
-        visitor_data,
-        0,
-        "HTML5_PREF_WANTS",
-    ) {
-        Ok(answer) => answer,
-        Err(Error::AuthenticationRequired { .. }) if credential.is_some() => {
-            innertube::player(config, None, video_id, visitor_data, 0, "HTML5_PREF_WANTS")?
-        }
-        Err(error) => return Err(error),
-    };
+    // `video` only needs metadata: one player answer with details is enough, with no retry
+    // for playable media that metadata never reads.
+    let answer = innertube::player_for_metadata(config, credential, video_id, visitor_data)?;
     let mut record = parse_video_answer(&answer, None, video_id, parts)?;
     let mut sources = vec!["player".to_string()];
     // The watch page is fetched only for a requested field the player answer lacks, and

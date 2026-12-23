@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.1
+
+- `video` asks for one metadata player answer with no retry for playable media: when the
+  answer already carries video details, the extra visitor/player requests a sign-in gate or
+  streamless answer would trigger are skipped. A signed-in request still sends the TV player
+  script's timestamp and records it on the answer.
+
 ## 0.10.0
 
 - `probe` (player surface): checks the address a player will open first, with a small Range

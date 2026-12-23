@@ -8,7 +8,15 @@ use youtube_tv_core::ffi::{yttv_control_call, yttv_player_call, yttv_string_free
 fn call(request: Value) -> Value {
     let player = matches!(
         request["type"].as_str(),
-        Some("player" | "parse_player" | "n_parameters" | "replace_n" | "hls_master" | "hls_media" | "resolve")
+        Some(
+            "player"
+                | "parse_player"
+                | "n_parameters"
+                | "replace_n"
+                | "hls_master"
+                | "hls_media"
+                | "resolve"
+        )
     );
     let request = CString::new(request.to_string()).unwrap();
     let pointer = unsafe {
@@ -635,7 +643,15 @@ fn hls_gives_duplicate_audio_tracks_unique_names_and_one_autoselect() {
     let names = text
         .lines()
         .filter(|line| line.starts_with("#EXT-X-MEDIA"))
-        .map(|line| line.split("NAME=\"").nth(1).unwrap().split('"').next().unwrap().to_string())
+        .map(|line| {
+            line.split("NAME=\"")
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap()
+                .to_string()
+        })
         .collect::<Vec<_>>();
     assert_eq!(names.len(), 2, "{text}");
     assert_ne!(names[0], names[1], "{names:?}");
@@ -643,10 +659,16 @@ fn hls_gives_duplicate_audio_tracks_unique_names_and_one_autoselect() {
     assert_eq!(text.matches("DEFAULT=YES").count(), 1, "{text}");
     // Each media entry keeps the source format's index and a distinct URI.
     let media = master["result"]["media"].as_array().unwrap();
-    let audio_media = media.iter().filter(|m| m["kind"] == "audio").collect::<Vec<_>>();
+    let audio_media = media
+        .iter()
+        .filter(|m| m["kind"] == "audio")
+        .collect::<Vec<_>>();
     assert_eq!(audio_media.len(), 2);
     assert_ne!(audio_media[0]["name"], audio_media[1]["name"]);
-    assert_ne!(audio_media[0]["format_index"], audio_media[1]["format_index"]);
+    assert_ne!(
+        audio_media[0]["format_index"],
+        audio_media[1]["format_index"]
+    );
     assert_eq!(audio_media[0]["format_index"], 0);
     assert_eq!(audio_media[1]["format_index"], 1);
 }
@@ -737,7 +759,11 @@ fn hls_media_expands_sidx_fragments_and_keeps_a_whole_segment_when_it_cannot() {
             let count = stream.read(&mut bytes).unwrap();
             let request = String::from_utf8_lossy(&bytes[..count]).to_string();
             let (status, body, range) = if request.starts_with("GET /v137") {
-                (206u16, sidx.clone(), Some(format!("bytes 700-{}/50000000", 700 + sidx.len() - 1)))
+                (
+                    206u16,
+                    sidx.clone(),
+                    Some(format!("bytes 700-{}/50000000", 700 + sidx.len() - 1)),
+                )
             } else {
                 (403u16, Vec::new(), None)
             };
@@ -773,9 +799,87 @@ fn hls_media_expands_sidx_fragments_and_keeps_a_whole_segment_when_it_cannot() {
     assert!(text.contains("#EXTINF:3.000,"), "{text}");
     // The first fragment starts right after the sidx box (700 + box length).
     let box_end = 700 + box_len;
-    assert!(text.contains(&format!("#EXT-X-BYTERANGE:500@{box_end}")), "{text}");
+    assert!(
+        text.contains(&format!("#EXT-X-BYTERANGE:500@{box_end}")),
+        "{text}"
+    );
     // The refused audio stream keeps the single whole-stream segment.
     let audio = media.iter().find(|m| m["kind"] == "audio").unwrap();
     let audio_text = audio["content"].as_str().unwrap();
-    assert_eq!(audio_text.matches("#EXT-X-BYTERANGE").count(), 1, "{audio_text}");
+    assert_eq!(
+        audio_text.matches("#EXT-X-BYTERANGE").count(),
+        1,
+        "{audio_text}"
+    );
+}
+
+#[test]
+fn video_does_not_retry_the_player_for_media_when_the_answer_has_details() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let seen = Arc::new(Mutex::new(0_usize));
+    let counter = seen.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut bytes = Vec::new();
+            let mut buffer = [0; 4096];
+            loop {
+                let count = stream.read(&mut buffer).unwrap();
+                bytes.extend_from_slice(&buffer[..count]);
+                if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&bytes[..end]);
+                    let length = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().unwrap())
+                        })
+                        .unwrap_or(0);
+                    if bytes.len() >= end + 4 + length {
+                        break;
+                    }
+                }
+            }
+            let request = String::from_utf8_lossy(&bytes).to_string();
+            let body = if request.contains("/visitor_id") {
+                json!({"responseContext": {"visitorData": "anon-visitor"}})
+            } else if request.contains("/player") {
+                // OK with video details but no streams: `player` would retry this; `video`
+                // only needs the details.
+                json!({"playabilityStatus": {"status": "OK"},
+                    "videoDetails": {"videoId": "abcdefghijk", "lengthSeconds": "60", "title": "A video"},
+                    "microformat": {"playerMicroformatRenderer": {"category": "Science & Technology",
+                        "publishDate": "2025-01-01T00:00:00Z"}}})
+            } else {
+                *counter.lock().unwrap() += 1;
+                continue;
+            };
+            *counter.lock().unwrap() += 1;
+            let body = body.to_string();
+            let text = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(text.as_bytes()).unwrap();
+            stream.flush().unwrap();
+            thread::sleep(std::time::Duration::from_millis(30));
+        }
+    });
+    let base_url = format!("http://{address}");
+    let answer = call(json!({
+        "type": "video",
+        "config": {"auth_base_url": base_url, "site_base_url": base_url},
+        "video_id": "abcdefghijk",
+        "parts": ["player"]
+    }));
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(answer["result"]["title"], "A video");
+    // One visitor request and one player request, no challenge retries for media.
+    assert_eq!(*seen.lock().unwrap(), 2, "requests made");
 }
