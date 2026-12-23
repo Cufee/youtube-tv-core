@@ -2402,3 +2402,33 @@ fn parse_channel_reads_the_web_header_banner_from_html_and_direct_json() {
         "https://yt3.googleusercontent.com/big.png"
     );
 }
+
+#[test]
+fn parse_channel_reads_the_banner_from_both_web_header_banner_shapes() {
+    let parse = |banner: Value| {
+        let data = json!({"header": {"pageHeaderRenderer": {"content": {"pageHeaderViewModel": {
+            "title": {"dynamicTextViewModel": {"text": {"content": "Alpine Frame"}}},
+            "banner": banner
+        }}}}});
+        let html = page("ytInitialData", &data);
+        call(
+            json!({"type": "parse_channel", "html": html, "channel_id": "UC1234567890123456789012"}),
+        )
+    };
+    let source = json!([{"url": "https://yt3.googleusercontent.com/wide.png", "width": 1920, "height": 240}]);
+    // banner.imageBannerViewModel.image.sources
+    let channel = parse(json!({"imageBannerViewModel": {"image": {"sources": source}}}));
+    assert_eq!(
+        channel["result"]["banner"]["url"],
+        "https://yt3.googleusercontent.com/wide.png"
+    );
+    assert_eq!(channel["result"]["banner"]["width"], 1920);
+    assert_eq!(channel["result"]["banner"]["height"], 240);
+    // banner.image.sources
+    let channel = parse(json!({"image": {"sources": source}}));
+    assert_eq!(
+        channel["result"]["banner"]["url"],
+        "https://yt3.googleusercontent.com/wide.png"
+    );
+    assert_eq!(channel["result"]["banner"]["width"], 1920);
+}
