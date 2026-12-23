@@ -24,6 +24,8 @@ STRIP_HOST=(--config 'profile.release.build-override.strip="none"')
 "$CARGO" "${STRIP_HOST[@]}" build --release --target aarch64-apple-darwin
 "$CARGO" "${STRIP_HOST[@]}" build --release --target aarch64-apple-ios
 "$CARGO" "${STRIP_HOST[@]}" build --release --target aarch64-apple-ios-sim
+# Intel simulator slices: a generic tvOS/iOS Simulator build on an Intel Mac links x86_64.
+"$CARGO" "${STRIP_HOST[@]}" build --release --target x86_64-apple-ios
 rm -rf "$ART/YouTubeTVCore.xcframework"
 xcodebuild -create-xcframework \
   -library target/aarch64-apple-ios/release/libyoutube_tv_core.a -headers include \
@@ -69,16 +71,33 @@ patch_archive(os.path.join(root, 'core/target/aarch64-apple-ios/release/libyoutu
               os.path.join(art, 'tvos-arm64/libyoutube_tv_core.a'), 3)
 patch_archive(os.path.join(root, 'core/target/aarch64-apple-ios-sim/release/libyoutube_tv_core.a'),
               os.path.join(art, 'tvos-arm64-simulator/libyoutube_tv_core.a'), 8)
+# The simulator slices are universal: arm64 for Apple silicon and x86_64 for Intel Macs. Patch
+# the Intel archive the same way, then lipo the two into one archive per simulator platform.
+intel_ios = os.path.join(root, 'core/target/x86_64-apple-ios/release/libyoutube_tv_core.a')
+# The x86_64-apple-ios objects already carry the iPhoneOS platform tag, so the iOS-simulator
+# copy needs no patch; the tvOS-simulator copy is retagged like the arm64 one.
+shutil.copyfile(intel_ios, os.path.join(art, 'ios-arm64-simulator/intel.a'))
+patch_archive(intel_ios, os.path.join(art, 'tvos-arm64-simulator/intel.a'), 8)
+for name in ['ios-arm64-simulator', 'tvos-arm64-simulator']:
+    subprocess.run(['lipo', '-create', os.path.join(art, name, 'libyoutube_tv_core.a'),
+                    os.path.join(art, name, 'intel.a'), '-output', os.path.join(art, name, 'libyoutube_tv_core.a')], check=True)
+    os.remove(os.path.join(art, name, 'intel.a'))
 # The directories were created by the patch above; copy headers beside the archives.
 for name in ['tvos-arm64', 'tvos-arm64-simulator']:
     shutil.copytree(os.path.join(art, 'ios-arm64/Headers'), os.path.join(art, name, 'Headers'), dirs_exist_ok=True)
 plist = os.path.join(art, 'Info.plist')
 with open(plist, 'rb') as f:
     data = plistlib.load(f)
+# xcodebuild wrote the simulator entries from the arm64-only archives; a simulator entry is
+# universal once the lipo step above has run.
+for entry in data['AvailableLibraries']:
+    if entry.get('SupportedPlatformVariant') == 'simulator':
+        entry['SupportedArchitectures'] = ['arm64', 'x86_64']
 data['AvailableLibraries'] = [x for x in data['AvailableLibraries'] if not x['LibraryIdentifier'].startswith('tvos-')]
 for identifier, platform, variant in [('tvos-arm64', 'tvos', None), ('tvos-arm64-simulator', 'tvos', 'simulator')]:
+    architectures = ['arm64', 'x86_64'] if variant else ['arm64']
     entry = {'BinaryPath': 'libyoutube_tv_core.a', 'HeadersPath': 'Headers', 'LibraryIdentifier': identifier,
-             'LibraryPath': 'libyoutube_tv_core.a', 'SupportedArchitectures': ['arm64'], 'SupportedPlatform': platform}
+             'LibraryPath': 'libyoutube_tv_core.a', 'SupportedArchitectures': architectures, 'SupportedPlatform': platform}
     if variant:
         entry['SupportedPlatformVariant'] = variant
     data['AvailableLibraries'].append(entry)
