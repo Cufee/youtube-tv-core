@@ -142,7 +142,10 @@ starts the origin for a playback and returns `{url, max_height, max_fps, expires
 delivery the origin proxies the media bytes: each media playlist's segments are origin
 paths (`/d/<token>/s/v137?b=<start>-<length>`), and a range YouTube refuses mid-file
 (403/429) renews the answer through the route and credential above and retries on the new
-address, so the player only sees 206. Before returning a direct delivery, `player` checks
+address, so the player only sees 206. A challenged answer resolves single-flight in the
+origin's background thread; a playlist request that arrives meanwhile waits for it (up to
+12 s) and the origin answers 503 only after that wait. Before returning a direct delivery,
+`player` checks
 that the last 2 KB of the top video rendition and of the default audio track answer with
 the answer's own User-Agent (two parallel range requests on a short 1.5 s deadline); a
 refused tail makes it ask once more through the same route and take the fresh answer only

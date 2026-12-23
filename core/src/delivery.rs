@@ -28,6 +28,9 @@ const AUDIO_GROUP: &str = "audio";
 /// issued address is retried before the stream's fragments fall back to one whole segment.
 const RANGE_TIMEOUT: Duration = Duration::from_secs(8);
 const RANGE_PAUSE: Duration = Duration::from_millis(150);
+/// How long a playlist request waits for the single-flight resolution of a challenged
+/// answer before the origin answers 503 (a warm script solves in about a second).
+const STREAMS_WAIT: Duration = Duration::from_secs(12);
 /// How many times one range request renews the source answer before giving up.
 const MAX_RENEWALS: u32 = 3;
 /// How many fresh answers a renewal asks for before keeping the current source.
@@ -165,6 +168,13 @@ struct Delivery {
     /// serve. An answer from `player` carries them raw; an already-resolved playback does not.
     resolve: bool,
     streams: Mutex<Option<Arc<Streams>>>,
+    /// Single-flight resolution: the condition variable the first playlist request waits on
+    /// while the background prefetch (or another request) resolves the challenged answer, so
+    /// two resolvers never race and a failure is only reported once the wait has elapsed.
+    resolved: std::sync::Condvar,
+    /// Whether a resolver is currently running (so a second request joins it instead of
+    /// starting another solve).
+    resolving: Mutex<bool>,
     /// The request headers (User-Agent and friends) of the answer currently serving, replaced
     /// with the renewed answer's headers when a range is refused.
     headers: Mutex<std::collections::BTreeMap<String, String>>,
@@ -191,20 +201,58 @@ struct Delivery {
 }
 
 impl Delivery {
-    /// The resolved streams, resolving the playback's challenges the first time. The origin's
-    /// prefetch thread starts this right after the click, so a player's request joins it
-    /// instead of paying the solve.
+    /// The resolved streams, resolving the playback's challenges the first time. Single
+    /// flight: the background prefetch (started right after the click) is the one resolver;
+    /// a playlist request that arrives while it runs waits for its outcome on a bounded
+    /// readiness wait instead of solving a second time, and a failure is reported only after
+    /// that wait has elapsed.
     fn streams(&self) -> Option<Arc<Streams>> {
         if let Some(found) = self.streams.lock().ok().and_then(|slot| slot.clone()) {
             return Some(found);
         }
-        let playback = self.resolve_playback(self.playback.clone())?;
-        let (video, audio) = choose_streams(&playback, self.av1)?;
-        let streams = Arc::new(Streams::new(video, audio));
-        if let Ok(mut slot) = self.streams.lock() {
-            *slot = Some(streams.clone());
+        // Claim the resolver role; a request that loses the claim waits for the winner.
+        let mut resolving = self
+            .resolving
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if *resolving {
+            let deadline = Instant::now() + STREAMS_WAIT;
+            loop {
+                if let Some(found) = self.streams.lock().ok().and_then(|slot| slot.clone()) {
+                    return Some(found);
+                }
+                if !*resolving {
+                    // The resolver finished without streams (or failed); nothing more to wait for.
+                    return self.streams.lock().ok().and_then(|slot| slot.clone());
+                }
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return None;
+                }
+                let (guard, _) = self
+                    .resolved
+                    .wait_timeout(resolving, left)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                resolving = guard;
+            }
         }
-        Some(streams)
+        *resolving = true;
+        drop(resolving);
+        // This request resolves; release the claim and wake the waiters whatever the outcome.
+        let outcome = (|| {
+            let playback = self.resolve_playback(self.playback.clone())?;
+            let (video, audio) = choose_streams(&playback, self.av1)?;
+            let streams = Arc::new(Streams::new(video, audio));
+            if let Ok(mut slot) = self.streams.lock() {
+                *slot = Some(streams.clone());
+            }
+            Some(streams)
+        })();
+        if let Ok(mut resolving) = self.resolving.lock() {
+            *resolving = false;
+        }
+        self.resolved.notify_all();
+        outcome
     }
 
     /// Solves a playback's `n`/signature challenges when it carries them, inside a short
@@ -214,8 +262,13 @@ impl Delivery {
             return Some(playback);
         }
         let _budget = crate::deadline::scope(Some(8000));
+        let config = self
+            .renewal
+            .as_ref()
+            .map(|renewal| renewal.config.clone())
+            .unwrap_or_default();
         match crate::resolve::resolve(
-            &Config::default(),
+            &config,
             &playback,
             crate::resolve::ResolveOptions {
                 fetch: true,
@@ -1054,6 +1107,8 @@ fn register(
         sabr,
         resolve,
         streams: Mutex::new(cached.map(|(video, audio)| Arc::new(Streams::new(video, audio)))),
+        resolved: std::sync::Condvar::new(),
+        resolving: Mutex::new(false),
         headers: Mutex::new(playback.request_headers.clone()),
         renewal: renewal.map(|renewal| Arc::new(renewal.clone())),
         generation: AtomicU64::new(0),
@@ -1860,6 +1915,8 @@ mod tests {
             sabr: None,
             resolve: false,
             streams: Mutex::new(None),
+            resolved: std::sync::Condvar::new(),
+            resolving: Mutex::new(false),
             headers: Mutex::new(playback.request_headers.clone()),
             renewal: None,
             generation: AtomicU64::new(0),
@@ -1938,5 +1995,89 @@ mod tests {
         assert!(answer.get("delivery_manifest_url").is_none());
         assert_eq!(answer["playback"]["hls_manifest_url"], "https://manifest.example/master.m3u8");
         assert!(answer["playback"].get("source_hls_manifest_url").is_none());
+    }
+
+    #[test]
+    fn a_playlist_request_joins_the_resolution_in_flight_instead_of_racing_it() {
+        let playback = playback_of(vec![
+            format("137", "video_only", "video/mp4; codecs=\"avc1.640028\"", Some(1080), "https://x/137"),
+            format("140", "audio_only", "audio/mp4; codecs=\"mp4a.40.2\"", None, "https://x/140"),
+        ]);
+        let delivery = Arc::new(Delivery {
+            playback,
+            sabr: None,
+            resolve: false,
+            streams: Mutex::new(None),
+            resolved: std::sync::Condvar::new(),
+            resolving: Mutex::new(true),
+            headers: Mutex::new(std::collections::BTreeMap::new()),
+            renewal: None,
+            generation: AtomicU64::new(0),
+            refresh_lock: Mutex::new(()),
+            fragments: Mutex::new(HashMap::new()),
+            expires_at: 0,
+            source_expires_at: None,
+            last_used: Mutex::new(0),
+            av1: true,
+        });
+        // A prefetch in flight: the request waits for its outcome instead of starting its own
+        // resolution (which would race and could report 503 while the prefetch succeeds).
+        let prefetch = delivery.clone();
+        let started = Instant::now();
+        let resolver = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            let streams = Arc::new(Streams::new(
+                vec![Stream {
+                    itag: "137".into(),
+                    sid: "v137".into(),
+                    url: "https://x/137".into(),
+                    mime: "video/mp4".into(),
+                    sabr: None,
+                    init_start: 0, init_end: 699, index_start: 700, index_end: 1699,
+                    content_length: 10_000_000, codecs: "avc1.640028".into(), video_range: None,
+                    width: Some(1920), height: Some(1080), fps: Some(30.0), bitrate: Some(1_000_000),
+                    label: String::new(), language: String::new(), is_default: false,
+                    is_original: false, is_dubbed: false, is_drc: false,
+                }],
+                vec![],
+            ));
+            *prefetch.streams.lock().unwrap() = Some(streams);
+            *prefetch.resolving.lock().unwrap() = false;
+            prefetch.resolved.notify_all();
+        });
+        let streams = delivery.streams().expect("joined the prefetch's streams");
+        let waited = started.elapsed();
+        resolver.join().unwrap();
+        assert!(waited >= Duration::from_millis(180), "the request waited for the prefetch: {waited:?}");
+        assert_eq!(streams.video[0].sid, "v137");
+    }
+
+    #[test]
+    fn a_playlist_request_gives_up_only_after_the_bounded_wait() {
+        let playback = playback_of(vec![
+            format("137", "video_only", "video/mp4; codecs=\"avc1.640028\"", Some(1080), "https://x/137"),
+            format("140", "audio_only", "audio/mp4; codecs=\"mp4a.40.2\"", None, "https://x/140"),
+        ]);
+        let delivery = Delivery {
+            playback,
+            sabr: None,
+            resolve: false,
+            streams: Mutex::new(None),
+            resolved: std::sync::Condvar::new(),
+            resolving: Mutex::new(true),
+            headers: Mutex::new(std::collections::BTreeMap::new()),
+            renewal: None,
+            generation: AtomicU64::new(0),
+            refresh_lock: Mutex::new(()),
+            fragments: Mutex::new(HashMap::new()),
+            expires_at: 0,
+            source_expires_at: None,
+            last_used: Mutex::new(0),
+            av1: true,
+        };
+        // Nothing resolves; the wait is bounded by STREAMS_WAIT, not indefinite.
+        let started = Instant::now();
+        assert!(delivery.streams().is_none());
+        assert!(started.elapsed() >= STREAMS_WAIT - Duration::from_millis(100));
     }
 }

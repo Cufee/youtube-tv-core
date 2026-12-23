@@ -25,6 +25,10 @@ account answers that carry direct formats):
   `auth_required` for the host to renew the credential. A missing or non-positive duration
   skips the check. `delivery::tail_served` exposes the check as `Tail::{Served, Refused,
   Unknown}`.
+- Resolution of a challenged answer is single-flight with a bounded readiness wait: a
+  playlist request that arrives while the origin's prefetch resolves joins it (waiting up to
+  12 s) instead of solving a second time, and the origin answers 503 only after that wait
+  has elapsed, so the first master/playlist request no longer races the prefetch.
 - `delivery` takes the same optional `credential`, `visitor_data`, `signed_in`,
   `anonymous_first`, `signature_timestamp`, `html5_preference` and `sabr` fields as
   `player` so a delivery started from a saved playback renews on the same route.
