@@ -7,12 +7,23 @@ use serde::Serialize;
 pub struct HlsPlaylist {
     pub master: String,
     pub media: Vec<HlsMedia>,
+    /// The tallest video rendition in the master, when one has a resolution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_height: Option<i64>,
+    /// The highest frame rate among the video renditions, when one names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_fps: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct HlsMedia {
     pub name: String,
     pub content: String,
+    /// The itag of the stream the playlist serves, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub itag: Option<String>,
+    /// `audio` or `video`.
+    pub kind: String,
 }
 
 /// The byte ranges of one format, as checked offsets into its media address.
@@ -107,6 +118,8 @@ pub fn master(playback: &Playback) -> Result<HlsPlaylist> {
     }
 
     let mut media = Vec::new();
+    let mut max_height: Option<i64> = None;
+    let mut max_fps: Option<f64> = None;
     let mut master = String::from("#EXTM3U\n#EXT-X-VERSION:7\n");
     let mut used_names = std::collections::BTreeSet::new();
     for (index, track) in audios.iter().enumerate() {
@@ -124,6 +137,8 @@ pub fn master(playback: &Playback) -> Result<HlsPlaylist> {
         media.push(HlsMedia {
             name: name.clone(),
             content: media_playlist(track, ranges, duration),
+            itag: (!track.itag.is_empty()).then(|| track.itag.clone()),
+            kind: "audio".into(),
         });
         let label = track
             .audio_track
@@ -167,7 +182,15 @@ pub fn master(playback: &Playback) -> Result<HlsPlaylist> {
         media.push(HlsMedia {
             name: name.clone(),
             content: media_playlist(video, ranges, duration),
+            itag: (!video.itag.is_empty()).then(|| video.itag.clone()),
+            kind: "video".into(),
         });
+        if let Some(height) = video.height.filter(|height| *height > 0) {
+            max_height = Some(max_height.map_or(height, |current| current.max(height)));
+        }
+        if let Some(fps) = video.fps.filter(|fps| fps.is_finite() && *fps > 0.0) {
+            max_fps = Some(max_fps.map_or(fps, |current| current.max(fps)));
+        }
         let mut attributes = vec![format!(
             "BANDWIDTH={}",
             (video.bitrate.unwrap_or(0) + audio.bitrate.unwrap_or(0)).max(1)
@@ -193,7 +216,12 @@ pub fn master(playback: &Playback) -> Result<HlsPlaylist> {
             attributes.join(",")
         ));
     }
-    Ok(HlsPlaylist { master, media })
+    Ok(HlsPlaylist {
+        master,
+        media,
+        max_height,
+        max_fps,
+    })
 }
 
 /// Higher is preferred: an MP4 audio track, then default, original, non-dubbed, non-DRC,

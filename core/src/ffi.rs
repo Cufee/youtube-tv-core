@@ -75,6 +75,7 @@ impl Surface {
                 | "hls_master"
                 | "resolve"
                 | "player_script"
+                | "probe"
         );
         let control = matches!(
             operation,
@@ -383,6 +384,11 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
             let playback: innertube::Playback =
                 decode_input(request["playback"].clone(), "playback")?;
             Ok(serde_json::to_value(hls::master(&playback)?)?)
+        }
+        Some("probe") => {
+            let playback: innertube::Playback =
+                decode_input(request["playback"].clone(), "playback")?;
+            Ok(serde_json::to_value(crate::probe::probe(&config, &playback)?)?)
         }
         Some("player_script") => {
             let which = match request["kind"].as_str() {

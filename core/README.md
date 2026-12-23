@@ -35,7 +35,17 @@ Call `yttv_player_call` with:
 - `parse_player`: `{type, json, video_id?}`; `video_id` names the video when a refused answer names none
 - `n_parameters`: `{type, playback}`
 - `replace_n`: `{type, playback, solved}`
-- `hls_master`: `{type, playback}`
+- `hls_master`: `{type, playback}`; returns `{master, media, max_height?, max_fps?}` where each
+  media entry is `{name, content, itag?, kind}` (`audio` or `video`) for the host's resource
+  loader
+- `probe`: `{type, playback, config?}`; opens the address a player will open first with a
+  `Range: bytes=0-1023` request, using the playback's `request_headers`, and returns
+  `{served, kind, itag?, status?, checked}` (`kind`: `generated_hls_video`, `hls_manifest`,
+  `progressive` or `format`; `checked` lists every address tried in order). It tries the
+  generated HLS video stream (when `hls_master` can build a master), then the HLS manifest,
+  then the progressive stream, then the remaining formats, stopping at the first 2xx. A
+  refused address is a successful answer with `served: false` and its HTTP `status`; the
+  address itself is never returned
 - `resolve`: `{type, playback, n?, signatures?, player_script?}`; network-free. `n` maps a
   raw `n` value to its solved value, `signatures` maps a raw `s` value to its solved
   signature. Returns `{playback, unresolved}`: the playback with final `url`s (and the
@@ -70,8 +80,9 @@ each with its itag (`hls` for the manifest), its raw `n` values and its `{sp, s}
 Pass that `playback` with solved maps to `resolve` to get final addresses. Every other query
 parameter and path byte of an address is kept as YouTube sent it.
 
-`hls_master` prefers the default audio track, then an original non-dubbed one, then the
-highest bitrate, and skips any format whose byte ranges are missing or inconsistent. A
+`hls_master` offers every audio track with byte ranges as its own `EXT-X-MEDIA` rendition,
+the best (MP4, default, original, non-dubbed, non-DRC, then bitrate) marked `DEFAULT=YES`,
+and skips any format whose byte ranges are missing or inconsistent. A
 missing or non-positive duration is an error. Unknown optional attributes are omitted.
 
 `html5_preference` defaults to `HTML5_PREF_WANTS`. A returned HLS manifest is available at
