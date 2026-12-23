@@ -2,6 +2,7 @@
 //! Both operations answer without a credential.
 
 use crate::auth::{Config, agent_for};
+use crate::cards;
 use crate::chapters;
 use crate::deadline;
 use crate::error::{Error, Result};
@@ -405,6 +406,64 @@ fn merge_watch_page_with_parts(record: &mut Video, mut watch: WatchPage, parts: 
         watch.thumbnails.clear();
     }
     merge_watch_page(record, watch);
+}
+
+/// One page of a channel's uploads: the uploads playlist (`VLUU` + the channel's id suffix,
+/// the playlist browse id) listed newest first, with its own continuation. This is the uploads tab alone: no Home
+/// shelves, collaborations or "For You" rows. Both the first page and a continuation are read
+/// with the anonymous WEB client.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Uploads {
+    pub channel_id: String,
+    #[serde(default)]
+    pub cards: Vec<cards::Card>,
+    /// The token for the next page, when the answer carries one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuation: Option<String>,
+}
+
+/// Reads a channel's uploads tab. `continuation` is the token from a previous page; without
+/// it the first page is returned.
+pub fn uploads(
+    config: &Config,
+    channel_id: &str,
+    continuation: Option<&str>,
+) -> Result<Uploads> {
+    validate_channel_id(channel_id)?;
+    let body = match continuation.filter(|token| !token.is_empty()) {
+        Some(token) => serde_json::json!({"continuation": token}),
+        None => serde_json::json!({"browseId": format!("VLUU{}", &channel_id[2..])}),
+    };
+    let answer = innertube::web_browse(config, &body)?;
+    let mut cards = cards::parse_cards(&answer);
+    // A continuation page can repeat a card already seen; the caller pages by token.
+    let continuation = continuation_token(&answer);
+    Ok(Uploads {
+        channel_id: channel_id.to_string(),
+        cards: std::mem::take(&mut cards),
+        continuation,
+    })
+}
+
+/// The first continuation token in a browse answer, if any.
+fn continuation_token(answer: &Value) -> Option<String> {
+    fn find(node: &Value) -> Option<String> {
+        match node {
+            Value::Object(map) => {
+                if let Some(token) = map
+                    .get("continuationCommand")
+                    .and_then(|command| command["token"].as_str())
+                    .filter(|token| !token.is_empty())
+                {
+                    return Some(token.to_string());
+                }
+                map.values().find_map(find)
+            }
+            Value::Array(items) => items.iter().find_map(find),
+            _ => None,
+        }
+    }
+    find(answer)
 }
 
 /// Reads a channel's metadata from the TV channel browse, falling back to the channel page.

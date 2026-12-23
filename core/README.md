@@ -163,7 +163,13 @@ Call `yttv_control_call` with:
 - `watch_later_add` / `watch_later_remove`: `{type, config?, credential, video_id, visitor_data?}`
 - `watch_report`: `{type, config?, credential, report, visitor_data?}`
 - `video`: `{type, config?, credential?, video_id, visitor_data?, parts?}`; returns `Video`
-- `channel`: `{type, config?, credential?, channel_id, visitor_data?}`; returns `Channel`
+- `channel`: `{type, config?, credential?, channel_id, visitor_data?}`; returns `Channel`. This
+  reads the channel's TV browse surface (its Home layout), so its cards mix curated shelves,
+  collaborations and "For You" rows; use `uploads` for the channel's uploads tab
+- `uploads`: `{type, config?, channel_id, continuation?}`; returns `{channel_id, cards,
+  continuation?}`: one page of the channel's uploads playlist (`VLUU` + the channel id's
+  suffix, read with the anonymous WEB client), newest first, with no shelves and its own
+  continuation token for the next page
 - `parse_cards`: `{type, json}`; returns the video cards of a `browse`, `search` or `next` answer
 - `parse_video`: `{type, json, html?, video_id?, parts?}`; reads a supplied player answer and optional watch-page HTML with no network
 - `parse_channel`: `{type, json?, html?, channel_id}`; reads a supplied browse answer and optional channel-page HTML with no network
@@ -216,6 +222,10 @@ explicitly that the video is private (for example `LOGIN_REQUIRED` with "This vi
 private"); a generic sign-in, age or bot refusal leaves it false. A catalog answer that is an HTTP 2xx carrying an `error` object is a refusal
 (`request_failed`), not an empty page. `channel` keeps the browse refusal when the page
 fallback also fails and does not try the page after a transport failure.
+
+`uploads` is the channel's uploads tab alone: a plain grid of video cards newest first and
+a continuation token, with no Home shelves, collaborations or "For You" rows. It answers
+without a credential and never returns `auth_required`.
 
 `Channel` carries `id`, `title`, `description`, `handle`, `banner`, `subscriber_label`,
 `thumbnails`, `url`, and `sources`; it reads the TV channel browse first and the channel page

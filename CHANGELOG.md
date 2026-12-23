@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.3
+
+- `uploads`: `{type, channel_id, continuation?}` lists a channel's uploads tab (the `VLUU`
+  uploads playlist, read with the anonymous WEB client) newest first as typed cards, with no
+  Home shelves, collaborations or "For You" rows, and its own `continuation` token for the
+  next page. `channel` stays the channel's Home surface; `uploads` is the uploads listing.
+
 ## 0.10.2
 
 - `probe` default `retry_ms` raised from 12 s to 20 s: a fresh answer's address has been seen

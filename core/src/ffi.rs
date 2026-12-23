@@ -98,6 +98,7 @@ impl Surface {
                 | "watch_report"
                 | "video"
                 | "channel"
+                | "uploads"
                 | "parse_cards"
                 | "parse_video"
                 | "parse_channel"
@@ -294,6 +295,14 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
             let channel =
                 metadata::channel(&config, credential.as_ref(), channel_id, visitor_data)?;
             Ok(serde_json::to_value(channel)?)
+        }
+        Some("uploads") => {
+            let channel_id = request["channel_id"]
+                .as_str()
+                .ok_or_else(|| missing("channel_id"))?;
+            let continuation = request["continuation"].as_str();
+            let uploads = metadata::uploads(&config, channel_id, continuation)?;
+            Ok(serde_json::to_value(uploads)?)
         }
         Some("parse_video") => {
             let answer = request

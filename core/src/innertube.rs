@@ -470,6 +470,27 @@ pub fn web_metadata(config: &Config, video_id: &str) -> Result<Value> {
     send(config, None, "player", &body, "", &profile, false)
 }
 
+/// Asks the anonymous WEB client for a browse answer (a channel's uploads playlist, or its
+/// continuation). The TV channel browse mixes Home shelves into the channel's cards; the
+/// uploads playlist (`UU` + the channel's id suffix) lists the channel's uploads newest first.
+/// The request stays direct and never carries a credential.
+pub fn web_browse(config: &Config, body: &Value) -> Result<Value> {
+    let context = json!({"client": {
+        "clientName": "WEB",
+        "clientVersion": WEB_CLIENT_VERSION,
+        "hl": "en",
+        "gl": "US",
+    }});
+    let body = merge_context(body, context);
+    let profile = ClientProfile {
+        number: WEB_CLIENT_NUMBER,
+        version: WEB_CLIENT_VERSION,
+        user_agent: WEB_USER_AGENT,
+        referer: Some("https://www.youtube.com/"),
+    };
+    send(config, None, "browse", &body, "", &profile, false)
+}
+
 /// Asks for a page of YouTube's TV catalog: home, subscriptions, a channel, a playlist, or a
 /// continuation. `body` carries the browse id, params or continuation the TV app sends.
 pub fn browse(

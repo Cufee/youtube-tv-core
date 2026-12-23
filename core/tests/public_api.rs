@@ -1429,6 +1429,54 @@ fn channel_reads_a_tv_browse_answer() {
 }
 
 #[test]
+fn uploads_lists_the_channel_uploads_playlist_newest_first_with_its_continuation() {
+    // The uploads playlist answer: a plain grid of lockup cards (no shelves), newest first,
+    // ending in a continuation item.
+    let lockup = |id: &str, title: &str| {
+        json!({"lockupViewModel": {"contentId": id, "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+            "metadata": {"lockupMetadataViewModel": {"title": {"content": title}}},
+            "contentImage": {"thumbnailViewModel": {"image": {"sources": [{"url": format!("https://i.ytimg.com/vi/{id}/hq.jpg"), "width": 336, "height": 188}]}}},
+            "rendererContext": {"commandContext": {"onTap": {"innertubeCommand": {"watchEndpoint": {"videoId": id}}}}}}})
+    };
+    let contents = json!([
+        lockup("bsvEvmrlnjk", "Newest upload"),
+        lockup("MDqZzH7ORN4", "Second upload"),
+        {"continuationItemViewModel": {"continuationCommand": {"innertubeCommand": {"continuationCommand": {"token": "next-page-token"}}}}}
+    ]);
+    let answer = json!({"contents": {"twoColumnBrowseResultsRenderer": {"tabs": [{"tabRenderer": {"content": {"sectionListRenderer": {"contents": [{"itemSectionRenderer": {"contents": contents}}]}}}}]}}});
+    let (base_url, receiver) = mock_server(vec![(200, answer.clone()), (200, answer)]);
+    let first = call(json!({"type": "uploads", "config": config(&base_url), "channel_id": "UCjq9ElqnV7Df6NLb4oDHKqQ"}));
+    assert_eq!(first["ok"], true, "{first}");
+    let result = &first["result"];
+    assert_eq!(result["channel_id"], "UCjq9ElqnV7Df6NLb4oDHKqQ");
+    let cards = result["cards"].as_array().unwrap();
+    assert_eq!(cards.len(), 2);
+    assert_eq!(cards[0]["id"], "bsvEvmrlnjk");
+    assert_eq!(cards[0]["title"], "Newest upload");
+    assert_eq!(cards[1]["id"], "MDqZzH7ORN4");
+    assert!(cards[0]["shelf"].is_null(), "uploads cards have no shelf");
+    assert_eq!(result["continuation"], "next-page-token");
+    let requests = received(&receiver, 1);
+    let body = request_body(&requests[0]);
+    assert_eq!(body["browseId"], "VLUUjq9ElqnV7Df6NLb4oDHKqQ");
+    assert_eq!(body["context"]["client"]["clientName"], "WEB");
+
+    // The continuation page asks with the token and returns the next page's cards.
+    let second = call(json!({"type": "uploads", "config": config(&base_url), "channel_id": "UCjq9ElqnV7Df6NLb4oDHKqQ", "continuation": "next-page-token"}));
+    assert_eq!(second["ok"], true, "{second}");
+    assert_eq!(second["result"]["cards"][0]["id"], "bsvEvmrlnjk");
+    let requests = received(&receiver, 1);
+    let body = request_body(&requests[0]);
+    assert_eq!(body["continuation"], "next-page-token");
+    assert!(body["browseId"].is_null());
+
+    // An invalid channel id is invalid input.
+    let bad = call(json!({"type": "uploads", "channel_id": "not-a-channel"}));
+    assert_eq!(bad["ok"], false);
+    assert_eq!(bad["error"]["code"], "invalid_input");
+}
+
+#[test]
 fn channel_falls_back_to_the_channel_page_when_tv_browse_is_refused() {
     let html = page(
         "ytInitialData",
