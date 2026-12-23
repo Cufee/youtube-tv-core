@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.10.8
+
+- `player` returns `delivery_manifest_url`: one HLS manifest address served from the core's own
+  loopback origin, so a player reaches the best available quality from its first frame. The
+  origin muxes the top AVC video rendition and the default audio track into one fragmented MP4
+  (one stream, one media playlist, no master hop and no separate audio playlist) and proxies
+  each segment's byte range from YouTube's address on demand; the top segment, the index and
+  the muxed initialisation segment are prefetched at click time. When AVC is not the video's
+  top quality (4K AV1/HEVC), the origin serves a master whose ladder starts with the best AVC
+  rendition; WebM (VP9) is not muxable and stays out. A playback whose addresses still carry
+  an `n` challenge or signature (a signed-in answer) resolves in the origin's prefetch thread,
+  and a fresh answer's 403/429 on a stream range is retried on the same address like `probe`.
+  The delivery address is written to `streamingData.hlsManifestUrl` and
+  `playback.hls_manifest_url`; YouTube's own address stays as `source_hls_manifest_url`.
+- `delivery` (player surface): `{type, playback, resolved?}` starts the origin for a playback
+  and returns `{url}`.
+
 ## 0.10.7
 
 - A coalesced TV page or script fetch fills the cache before releasing the flight, so a

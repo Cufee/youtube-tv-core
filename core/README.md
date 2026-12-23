@@ -115,6 +115,20 @@ instead. Playback returns all offered adaptive formats; the host chooses the cod
 supports. When YouTube still refuses a video, or offers no stream, the answer carries
 `playabilityStatus` and the reason rather than an error.
 
+`player` also returns `delivery_manifest_url`: one HLS manifest address the core serves from
+its own loopback origin for the video, so a player opens the best available quality from its
+first frame. The origin muxes the video's top AVC rendition and the default audio track into
+one fragmented MP4 and serves a media playlist for it (or a master ladder when AVC is not the
+video's top quality, with AV1/HEVC renditions in it); segments are byte ranges fetched from
+YouTube's own addresses as the player asks, with the first segment prefetched at click time.
+The same address is written to `streamingData.hlsManifestUrl` and
+`playback.hls_manifest_url`; the typed playback keeps YouTube's own address as
+`source_hls_manifest_url`. A host plays the manifest the answer names and needs no choice,
+format selection or resource loader. The `delivery` operation `{type, playback, resolved?}`
+starts the same origin for a playback directly and returns `{url}`; `resolved: true` says the
+playback's addresses are already final. The origin is the core process's, so it lives while
+the process does and serves up to 16 recent deliveries for 30 minutes each.
+
 `player` also returns `playback` (the same typed model as `parse_player`) and `challenges`:
 the addresses that still carry an `n` value (query or path form) or an encrypted signature,
 each with its itag (`hls` for the manifest), its raw `n` values and its `{sp, s}` signature.
