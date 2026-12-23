@@ -447,7 +447,8 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
         Some("delivery") => {
             let playback: innertube::Playback =
                 decode_input(request["playback"].clone(), "playback")?;
-            let url = crate::delivery::start(&playback).ok_or_else(|| {
+            let resolved = request["resolved"].as_bool() == Some(true);
+            let url = crate::delivery::start(&playback, !resolved).ok_or_else(|| {
                 Error::InvalidInput(
                     "The playback has no separate video and audio streams to deliver.".into(),
                 )

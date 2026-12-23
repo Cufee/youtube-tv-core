@@ -25,6 +25,10 @@ const IDLE_LIFETIME: Duration = Duration::from_secs(30 * 60);
 const MAX_DELIVERIES: usize = 16;
 /// How long one range request to a stream may take.
 const RANGE_TIMEOUT: Duration = Duration::from_secs(8);
+/// How long a `403` or `429` on a freshly issued stream address is retried before it counts
+/// as refused, and the pause between attempts.
+const RANGE_RETRY: Duration = Duration::from_secs(20);
+const RANGE_PAUSE: Duration = Duration::from_millis(400);
 
 /// One stream the origin can serve: its address, byte ranges and the fragments its index names.
 #[derive(Clone)]
@@ -52,17 +56,28 @@ struct Fragment {
     duration: f64,
 }
 
-/// One delivery: the video renditions, the default audio stream and what was fetched.
-struct Delivery {
+/// The resolved rendition ladder and default audio of one delivery.
+struct Streams {
     video: Vec<Stream>,
     audio: Stream,
-    headers: Vec<(String, String)>,
+}
+
+/// One delivery: the playback it serves (resolved on first use when its addresses still carry
+/// a challenge), the chosen streams and what was fetched.
+struct Delivery {
+    playback: Playback,
+    /// Whether the playback's `n`/signature challenges still need solving before its addresses
+    /// serve. An answer from `player` carries them raw; an already-resolved playback does not.
+    resolve: bool,
+    streams: Mutex<Option<Arc<Streams>>>,
     created: Instant,
     last_used: Mutex<Instant>,
     /// Fragment tables by itag, fetched from the stream's `indexRange` on first use.
     fragments: Mutex<HashMap<String, Arc<Vec<Fragment>>>>,
     /// The muxed initialisation segment, built on first use.
     init: Mutex<Option<Arc<Vec<u8>>>>,
+    /// Muxed segments already fetched, by `(video itag, fragment index)`.
+    segments: Mutex<HashMap<(String, usize), Arc<Vec<u8>>>>,
 }
 
 impl Delivery {
@@ -70,6 +85,37 @@ impl Delivery {
         if let Ok(mut last) = self.last_used.lock() {
             *last = Instant::now();
         }
+    }
+
+    /// The resolved streams, resolving the playback's challenges the first time. The origin's
+    /// prefetch thread starts this right after the click, so a player's request joins it
+    /// instead of paying the solve.
+    fn streams(&self) -> Option<Arc<Streams>> {
+        if let Some(found) = self.streams.lock().ok().and_then(|slot| slot.clone()) {
+            return Some(found);
+        }
+        let playback = if !self.resolve || self.playback.challenges().is_empty() {
+            self.playback.clone()
+        } else {
+            let _budget = crate::deadline::scope(Some(8000));
+            match crate::resolve::resolve(
+                &Config::default(),
+                &self.playback,
+                crate::resolve::ResolveOptions {
+                    fetch: true,
+                    ..Default::default()
+                },
+            ) {
+                Ok(resolved) if resolved.unresolved.is_empty() => resolved.playback,
+                _ => return None,
+            }
+        };
+        let (video, audio, _) = choose_streams(&playback)?;
+        let streams = Arc::new(Streams { video, audio });
+        if let Ok(mut slot) = self.streams.lock() {
+            *slot = Some(streams.clone());
+        }
+        Some(streams)
     }
 
     fn fragments(&self, stream: &Stream) -> Option<Arc<Vec<Fragment>>> {
@@ -103,52 +149,70 @@ impl Delivery {
         Some(fragments)
     }
 
+    /// Fetches one byte range of a stream. A `403` or `429` on a freshly issued address is
+    /// retried on the same address, the way `probe` does: YouTube accepts a fresh answer's
+    /// media addresses a few seconds after issuing them.
     fn range(&self, stream: &Stream, start: u64, end: u64) -> Result<Vec<u8>> {
         let agent = agent_for(&Config::default(), false)?;
-        let mut request = agent
-            .get(&stream.url)
-            .timeout(RANGE_TIMEOUT)
-            .set("Range", &format!("bytes={start}-{end}"));
-        for (name, value) in &self.headers {
-            request = request.set(name, value);
+        let started = Instant::now();
+        loop {
+            let left = RANGE_RETRY.saturating_sub(started.elapsed());
+            let mut request = agent
+                .get(&stream.url)
+                .timeout(RANGE_TIMEOUT.min(left.max(Duration::from_millis(1))))
+                .set("Range", &format!("bytes={start}-{end}"));
+            for (name, value) in &self.playback.request_headers {
+                request = request.set(name, value);
+            }
+            let status = match request.call() {
+                Ok(response) => {
+                    if response.status() != 206 {
+                        return Err(Error::Transport(format!(
+                            "The stream range answered {}.",
+                            response.status()
+                        )));
+                    }
+                    let expected = end - start + 1;
+                    let mut bytes = Vec::with_capacity(expected.min(4 * 1024 * 1024) as usize);
+                    response
+                        .into_reader()
+                        .take(expected)
+                        .read_to_end(&mut bytes)
+                        .map_err(|error| {
+                            Error::Transport(format!("The stream range was cut short: {error}"))
+                        })?;
+                    if bytes.len() as u64 != expected {
+                        return Err(Error::Transport(
+                            "The stream range was shorter than asked.".into(),
+                        ));
+                    }
+                    return Ok(bytes);
+                }
+                Err(ureq::Error::Status(status, _)) => status,
+                Err(error) => return Err(Error::Transport(format!("The stream range failed: {error}"))),
+            };
+            if (status != 403 && status != 429) || left <= RANGE_PAUSE {
+                return Err(Error::Transport(format!(
+                    "The stream range answered {status}."
+                )));
+            }
+            std::thread::sleep(RANGE_PAUSE.min(left / 2));
         }
-        let response = request
-            .call()
-            .map_err(|error| Error::Transport(format!("The stream range failed: {error}")))?;
-        if response.status() != 206 {
-            return Err(Error::Transport(format!(
-                "The stream range answered {}.",
-                response.status()
-            )));
-        }
-        let expected = end - start + 1;
-        let mut bytes = Vec::with_capacity(expected.min(4 * 1024 * 1024) as usize);
-        response
-            .into_reader()
-            .take(expected)
-            .read_to_end(&mut bytes)
-            .map_err(|error| Error::Transport(format!("The stream range was cut short: {error}")))?;
-        if bytes.len() as u64 != expected {
-            return Err(Error::Transport(
-                "The stream range was shorter than asked.".into(),
-            ));
-        }
-        Ok(bytes)
     }
 
-    fn video_stream(&self, itag: &str) -> Option<&Stream> {
-        self.video.iter().find(|stream| stream.itag == itag)
+    fn video_stream(&self, streams: &Streams, itag: &str) -> Option<Stream> {
+        streams.video.iter().find(|stream| stream.itag == itag).cloned()
     }
 }
 
 /// The master a player opens: every muxed rendition, best first so the first frame is the
 /// tallest the video offers.
-fn master_playlist(delivery: &Delivery, base: &str) -> String {
+fn master_playlist(streams: &Streams, base: &str) -> String {
     let mut text = String::from("#EXTM3U\n#EXT-X-VERSION:7\n");
-    for stream in &delivery.video {
+    for stream in &streams.video {
         let mut attributes = vec![format!(
             "BANDWIDTH={}",
-            stream.bitrate.unwrap_or(0) + delivery.audio.bitrate.unwrap_or(0)
+            stream.bitrate.unwrap_or(0) + streams.audio.bitrate.unwrap_or(0)
         )];
         if let (Some(width), Some(height)) = (stream.width, stream.height)
             && width > 0
@@ -163,7 +227,7 @@ fn master_playlist(delivery: &Delivery, base: &str) -> String {
         }
         attributes.push(format!(
             "CODECS=\"{},{}\"",
-            stream.codecs, delivery.audio.codecs
+            stream.codecs, streams.audio.codecs
         ));
         text.push_str(&format!(
             "#EXT-X-STREAM-INF:{}\n{base}/v{}.m3u8\n",
@@ -243,6 +307,16 @@ fn muxed_init(video_init: &[u8], audio_init: &[u8]) -> Option<Vec<u8>> {
                 moov_body.extend_from_slice(&mvex);
                 wrote_mvex = true;
             }
+        } else if kind == b"mvhd" {
+            // `next_track_ID` names the track id a player assigns next; with the audio track
+            // appended as track 2, it is 3.
+            let mut mvhd = video_moov[cursor..cursor + size].to_vec();
+            let version = mvhd[8];
+            let field = 8 + if version == 1 { 108 } else { 96 };
+            if field + 4 <= mvhd.len() {
+                mvhd[field..field + 4].copy_from_slice(&3u32.to_be_bytes());
+            }
+            moov_body.extend_from_slice(&mvhd);
         } else {
             moov_body.extend_from_slice(&video_moov[cursor..cursor + size]);
         }
@@ -381,9 +455,28 @@ fn child_box<'a>(parent: &'a [u8], kind: &[u8; 4]) -> Option<&'a [u8]> {
     top_box(&parent[8..], kind)
 }
 
+/// Lower is preferred: AVC (universal on Apple platforms), then HEVC, then AV1.
+fn codec_rank(codecs: &str) -> u8 {
+    if codecs.starts_with("avc") {
+        0
+    } else if codecs.starts_with("hv") {
+        1
+    } else {
+        2
+    }
+}
+
 /// The streams a playback can deliver as one muxed stream, best first, so the first frame is
-/// the best the video offers.
-fn choose_streams(playback: &Playback) -> Option<(Vec<Stream>, Stream)> {
+/// the best the video offers. Also returns whether the top muxed rendition is the video's own
+/// top quality (so a player can open its media playlist directly without lowering quality).
+fn choose_streams(playback: &Playback) -> Option<(Vec<Stream>, Stream, bool)> {
+    let overall_top = playback
+        .formats
+        .iter()
+        .filter(|format| format.content == "video_only" && format.drm_families.is_empty())
+        .filter_map(|format| format.height)
+        .max()
+        .unwrap_or(0);
     let mut video = Vec::new();
     let mut audio = Vec::new();
     for format in &playback.formats {
@@ -402,10 +495,12 @@ fn choose_streams(playback: &Playback) -> Option<(Vec<Stream>, Stream)> {
             audio.push(stream);
         }
     }
-    // Highest quality first; one entry per height and codec family, so the master is a ladder.
+    // Highest quality first, and AVC ahead of AV1/HEVC at the same height: every Apple
+    // player decodes AVC, while AV1 and HEVC are device-dependent. One entry per height and
+    // codec family, so the master is a ladder.
     video.sort_by(|left, right| {
-        (right.height.unwrap_or(0), right.fps.unwrap_or(0.0), right.bitrate.unwrap_or(0))
-            .partial_cmp(&(left.height.unwrap_or(0), left.fps.unwrap_or(0.0), left.bitrate.unwrap_or(0)))
+        (codec_rank(&left.codecs), right.height.unwrap_or(0), right.fps.unwrap_or(0.0), right.bitrate.unwrap_or(0))
+            .partial_cmp(&(codec_rank(&right.codecs), left.height.unwrap_or(0), left.fps.unwrap_or(0.0), left.bitrate.unwrap_or(0)))
             .unwrap_or(std::cmp::Ordering::Equal)
     });
     let mut seen = BTreeSet::new();
@@ -420,7 +515,13 @@ fn choose_streams(playback: &Playback) -> Option<(Vec<Stream>, Stream)> {
     if video.is_empty() {
         return None;
     }
-    Some((video, audio))
+    let top = video.first()?;
+    // AVC decodes on every Apple platform; AV1 and HEVC do not. The direct media playlist is
+    // only used when its top rendition is AVC and reaches the video's own top height, so the
+    // first frame is never a lower quality than the player would otherwise reach.
+    let top_is_top_quality = top.codecs.starts_with("avc1") || top.codecs.starts_with("avc3");
+    let top_is_top_quality = top_is_top_quality && top.height.unwrap_or(0) >= overall_top;
+    Some((video, audio, top_is_top_quality))
 }
 
 fn stream_of(format: &crate::innertube::StreamFormat, url: &str) -> Option<Stream> {
@@ -534,11 +635,10 @@ fn server() -> Option<&'static Arc<Server>> {
 
 /// Registers a playback with the origin and returns the one manifest address a player opens.
 /// `None` when the playback has no separate video and audio streams to mux.
-pub fn start(playback: &Playback) -> Option<String> {
+pub fn start(playback: &Playback, resolve: bool) -> Option<String> {
     if playback.is_live || playback.duration_seconds.is_none_or(|seconds| seconds <= 0.0) {
         return None;
     }
-    let (video, audio) = choose_streams(playback)?;
     let server = server()?;
     let token = format!(
         "{:x}{:x}",
@@ -549,51 +649,102 @@ pub fn start(playback: &Playback) -> Option<String> {
         server.next_token.fetch_add(1, Ordering::Relaxed)
     );
     let delivery = Arc::new(Delivery {
-        video,
-        audio,
-        headers: playback
-            .request_headers
-            .iter()
-            .map(|(name, value)| (name.clone(), value.clone()))
-            .collect(),
+        playback: playback.clone(),
+        resolve,
+        streams: Mutex::new(None),
         created: Instant::now(),
         last_used: Mutex::new(Instant::now()),
         fragments: Mutex::new(HashMap::new()),
         init: Mutex::new(None),
+        segments: Mutex::new(HashMap::new()),
     });
-    let mut deliveries = server.deliveries.lock().ok()?;
-    let now = Instant::now();
-    deliveries.retain(|_, item| {
-        now.duration_since(item.created) < IDLE_LIFETIME
-            && now.duration_since(*item.last_used.lock().unwrap_or_else(|p| p.into_inner()))
-                < IDLE_LIFETIME
-    });
-    while deliveries.len() >= MAX_DELIVERIES {
-        let Some(oldest) = deliveries
-            .iter()
-            .min_by_key(|(_, item)| item.created)
-            .map(|(token, _)| token.clone())
-        else {
-            break;
-        };
-        deliveries.remove(&oldest);
-    }
-    deliveries.insert(token.clone(), delivery.clone());
-    // The player asks for the top rendition's media playlist first; its index and the muxed
-    // initialisation segment are small range requests, so fetch them while the player opens
-    // the master rather than when it asks.
-    if let Some(top) = delivery.video.first().cloned() {
-        std::thread::spawn(move || {
-            let _ = delivery.fragments(&top);
-            let _ = delivery.fragments(&delivery.audio);
-            let _ = init_for(&delivery, &top);
+    {
+        let mut deliveries = server.deliveries.lock().ok()?;
+        let now = Instant::now();
+        deliveries.retain(|_, item| {
+            now.duration_since(item.created) < IDLE_LIFETIME
+                && now.duration_since(*item.last_used.lock().unwrap_or_else(|p| p.into_inner()))
+                    < IDLE_LIFETIME
         });
+        while deliveries.len() >= MAX_DELIVERIES {
+            let Some(oldest) = deliveries
+                .iter()
+                .min_by_key(|(_, item)| item.created)
+                .map(|(token, _)| token.clone())
+            else {
+                break;
+            };
+            deliveries.remove(&oldest);
+        }
+        deliveries.insert(token.clone(), delivery.clone());
     }
-    Some(format!("{}/master.m3u8", server.base(&token)))
+    // Resolve (when needed) and fetch the top rendition's index, the muxed initialisation
+    // segment and the first muxed segment while the player opens the playlist.
+    let prefetch = delivery.clone();
+    std::thread::spawn(move || {
+        let Some(streams) = prefetch.streams() else {
+            return;
+        };
+        let Some(top) = streams.video.first().cloned() else {
+            return;
+        };
+        let _ = prefetch.fragments(&top);
+        let _ = prefetch.fragments(&streams.audio);
+        let _ = init_for(&prefetch, &streams.audio, &top);
+        prefetch_segment(&prefetch, &streams.audio, &top, 0);
+    });
+    // The top rendition's own media playlist when it is the video's top quality (AVC), so the
+    // player makes no master hop and its first frame is the best the video offers; otherwise
+    // the master, whose ladder lets the player pick. A challenged answer may turn out to
+    // qualify only after it resolves, so it opens the master (the first entry is the same
+    // top rendition).
+    let top_is_top_quality = choose_streams(playback).map(|(_, _, top)| top) == Some(true);
+    match top_is_top_quality.then(|| choose_streams(playback)).flatten() {
+        Some((video, _, _)) if video.first().is_some() => {
+            Some(format!("{}/v{}.m3u8", server.base(&token), video[0].itag))
+        }
+        _ => Some(format!("{}/master.m3u8", server.base(&token))),
+    }
+}
+
+/// Fetches one muxed segment into the cache so a player's first request answers at once.
+fn prefetch_segment(delivery: &Arc<Delivery>, audio: &Stream, video: &Stream, index: usize) {
+    let (Some(video_fragments), Some(audio_fragments)) = (
+        delivery.fragments(video),
+        delivery.fragments(audio),
+    ) else {
+        return;
+    };
+    let video_range = video_fragments
+        .get(index)
+        .map(|fragment| (fragment.start, fragment.length));
+    let audio_range = audio_fragments
+        .get(index)
+        .map(|fragment| (fragment.start, fragment.length));
+    let (Some(video_range), Some(audio_range)) = (video_range, audio_range) else {
+        return;
+    };
+    let audio_stream = audio.clone();
+    let audio_delivery = delivery.clone();
+    let handle = std::thread::spawn(move || {
+        audio_delivery
+            .range(&audio_stream, audio_range.0, audio_range.0 + audio_range.1 - 1)
+            .ok()
+    });
+    let video_bytes = delivery
+        .range(video, video_range.0, video_range.0 + video_range.1 - 1)
+        .ok();
+    let audio_bytes = handle.join().ok().flatten();
+    if let (Some(video_bytes), Some(audio_bytes)) = (video_bytes, audio_bytes) {
+        let segment = Arc::new(muxed_segment(&video_bytes, &audio_bytes));
+        if let Ok(mut cache) = delivery.segments.lock() {
+            cache.insert((video.itag.clone(), index), segment);
+        }
+    }
 }
 
 /// The muxed initialisation segment for a rendition, fetched and built once and kept.
-fn init_for(delivery: &Delivery, video: &Stream) -> Option<Arc<Vec<u8>>> {
+fn init_for(delivery: &Delivery, audio: &Stream, video: &Stream) -> Option<Arc<Vec<u8>>> {
     if let Some(found) = delivery.init.lock().ok().and_then(|slot| slot.clone()) {
         return Some(found);
     }
@@ -601,7 +752,7 @@ fn init_for(delivery: &Delivery, video: &Stream) -> Option<Arc<Vec<u8>>> {
         .range(video, video.init_start, video.init_end)
         .ok()?;
     let audio_init = delivery
-        .range(&delivery.audio, delivery.audio.init_start, delivery.audio.init_end)
+        .range(audio, audio.init_start, audio.init_end)
         .ok()?;
     let init = Arc::new(muxed_init(&video_init, &audio_init)?);
     if let Ok(mut slot) = delivery.init.lock() {
@@ -623,7 +774,13 @@ pub fn attach(answer: &mut serde_json::Value) {
     else {
         return;
     };
-    let Some(url) = start(&playback) else {
+    // Only a playback the origin can mux gets a delivery address; the streams resolve in the
+    // origin's prefetch thread (instantly when the answer's addresses are already final),
+    // never on the click.
+    if choose_streams(&playback).is_none() {
+        return;
+    }
+    let Some(url) = start(&playback, true) else {
         return;
     };
     let Some(object) = answer.as_object_mut() else {
@@ -633,10 +790,19 @@ pub fn attach(answer: &mut serde_json::Value) {
         "delivery_manifest_url".into(),
         serde_json::Value::String(url.clone()),
     );
-    if let Some(streaming) = object.get_mut("streamingData").and_then(|value| value.as_object_mut()) {
-        streaming.insert("hlsManifestUrl".into(), serde_json::Value::String(url.clone()));
+    if let Some(streaming) = object
+        .get_mut("streamingData")
+        .and_then(|value| value.as_object_mut())
+    {
+        streaming.insert(
+            "hlsManifestUrl".into(),
+            serde_json::Value::String(url.clone()),
+        );
     }
-    if let Some(inner) = object.get_mut("playback").and_then(|value| value.as_object_mut()) {
+    if let Some(inner) = object
+        .get_mut("playback")
+        .and_then(|value| value.as_object_mut())
+    {
         let original = inner
             .get("hls_manifest_url")
             .cloned()
@@ -738,101 +904,112 @@ fn route(server: &Arc<Server>, path: &str, range: Option<(u64, u64)>) -> Reply {
     };
     delivery.touch();
     let base = server.base(token);
-    match resource {
-        "master.m3u8" => {
-            let text = master_playlist(&delivery, &base);
-            Reply::text(200, "OK", "application/vnd.apple.mpegurl", text.as_bytes())
-        }
-        resource if resource.starts_with('v') && resource.ends_with(".m3u8") => {
-            let itag = &resource[1..resource.len() - 5];
-            let Some(video) = delivery.video_stream(itag) else {
-                return Reply::text(404, "Not Found", "text/plain", b"");
-            };
-            let audio_stream = delivery.audio.clone();
-            let audio_delivery = delivery.clone();
-            let audio_handle = std::thread::spawn(move || audio_delivery.fragments(&audio_stream));
-            let video_fragments = delivery.fragments(video);
-            let audio_fragments = audio_handle.join().ok().flatten();
-            let (Some(video_fragments), Some(audio_fragments)) = (video_fragments, audio_fragments)
-            else {
-                return Reply::text(502, "Bad Gateway", "text/plain", b"");
-            };
-            let text = media_playlist(video, &video_fragments, &audio_fragments, &base);
-            Reply::text(200, "OK", "application/vnd.apple.mpegurl", text.as_bytes())
-        }
-        resource if resource.starts_with("init/") => {
-            let itag = &resource[5..];
-            let Some(video) = delivery.video_stream(itag) else {
-                return Reply::text(404, "Not Found", "text/plain", b"");
-            };
-            match init_for(&delivery, video) {
-                Some(init) => reply_range(&init, range, "video/mp4"),
-                None => Reply::text(502, "Bad Gateway", "text/plain", b""),
-            }
-        }
-        resource if resource.starts_with("s/") => {
-            let Some((itag, index)) = resource[2..].split_once('/') else {
-                return Reply::text(404, "Not Found", "text/plain", b"");
-            };
-            let Some(video) = delivery.video_stream(itag) else {
-                return Reply::text(404, "Not Found", "text/plain", b"");
-            };
-            let Ok(index) = index.parse::<usize>() else {
-                return Reply::text(404, "Not Found", "text/plain", b"");
-            };
-            let (Some(video_fragments), Some(audio_fragments)) = (
-                delivery.fragments(video),
-                delivery.fragments(&delivery.audio),
-            ) else {
-                return Reply::text(502, "Bad Gateway", "text/plain", b"");
-            };
-            let video_range = video_fragments
-                .get(index)
-                .map(|fragment| (fragment.start, fragment.length));
-            let audio_range = audio_fragments
-                .get(index)
-                .map(|fragment| (fragment.start, fragment.length));
-            if video_range.is_none() && audio_range.is_none() {
-                return Reply::text(404, "Not Found", "text/plain", b"");
-            }
-            let (video_bytes, audio_bytes) = match (video_range, audio_range) {
-                (Some(video_range), Some(audio_range)) => {
-                    let audio_stream = delivery.audio.clone();
-                    let audio_delivery = delivery.clone();
-                    let handle = std::thread::spawn(move || {
-                        audio_delivery
-                            .range(&audio_stream, audio_range.0, audio_range.0 + audio_range.1 - 1)
-                            .ok()
-                    });
-                    let video_bytes = delivery
-                        .range(video, video_range.0, video_range.0 + video_range.1 - 1)
-                        .ok();
-                    let audio_bytes = handle.join().ok().flatten();
-                    (video_bytes, audio_bytes)
-                }
-                (video_range, audio_range) => {
-                    let fetch = |stream: &Stream, range: Option<(u64, u64)>| -> Option<Vec<u8>> {
-                        let (start, length) = range?;
-                        delivery.range(stream, start, start + length - 1).ok()
-                    };
-                    (fetch(video, video_range), fetch(&delivery.audio, audio_range))
-                }
-            };
-            match (video_bytes, audio_bytes) {
-                (Some(video_bytes), Some(audio_bytes)) => {
-                    reply_range(&muxed_segment(&video_bytes, &audio_bytes), range, "video/mp4")
-                }
-                (Some(video_bytes), None) if video_range.is_some() => {
-                    reply_range(&video_bytes, range, "video/mp4")
-                }
-                (None, Some(audio_bytes)) if audio_range.is_some() => {
-                    reply_range(&patch_moof_track_id(&audio_bytes, 2), range, "video/mp4")
-                }
-                _ => Reply::text(502, "Bad Gateway", "text/plain", b""),
-            }
-        }
-        _ => Reply::text(404, "Not Found", "text/plain", b""),
+    if resource == "master.m3u8" {
+        let Some(streams) = delivery.streams() else {
+            return Reply::text(503, "Service Unavailable", "text/plain", b"");
+        };
+        let text = master_playlist(&streams, &base);
+        return Reply::text(200, "OK", "application/vnd.apple.mpegurl", text.as_bytes());
     }
+    let Some(streams) = delivery.streams() else {
+        return Reply::text(503, "Service Unavailable", "text/plain", b"");
+    };
+    let audio = &streams.audio;
+    if let Some(itag) = resource.strip_prefix('v').and_then(|name| name.strip_suffix(".m3u8")) {
+        let Some(video) = delivery.video_stream(&streams, itag) else {
+            return Reply::text(404, "Not Found", "text/plain", b"");
+        };
+        let audio_stream = audio.clone();
+        let audio_delivery = delivery.clone();
+        let audio_handle = std::thread::spawn(move || audio_delivery.fragments(&audio_stream));
+        let video_fragments = delivery.fragments(&video);
+        let audio_fragments = audio_handle.join().ok().flatten();
+        let (video_fragments, audio_fragments) = match (video_fragments, audio_fragments) {
+            (Some(video), Some(audio)) => (video, audio),
+            _ => return Reply::text(502, "Bad Gateway", "text/plain", b""),
+        };
+        let text = media_playlist(&video, &video_fragments, &audio_fragments, &base);
+        return Reply::text(200, "OK", "application/vnd.apple.mpegurl", text.as_bytes());
+    }
+    if let Some(itag) = resource.strip_prefix("init/") {
+        let Some(video) = delivery.video_stream(&streams, itag) else {
+            return Reply::text(404, "Not Found", "text/plain", b"");
+        };
+        return match init_for(&delivery, audio, &video) {
+            Some(init) => reply_range(&init, range, "video/mp4"),
+            None => Reply::text(502, "Bad Gateway", "text/plain", b""),
+        };
+    }
+    if let Some(rest) = resource.strip_prefix("s/") {
+        let Some((itag, index)) = rest.split_once('/') else {
+            return Reply::text(404, "Not Found", "text/plain", b"");
+        };
+        let Some(video) = delivery.video_stream(&streams, itag) else {
+            return Reply::text(404, "Not Found", "text/plain", b"");
+        };
+        let Ok(index) = index.parse::<usize>() else {
+            return Reply::text(404, "Not Found", "text/plain", b"");
+        };
+        if let Some(cached) = delivery
+            .segments
+            .lock()
+            .ok()
+            .and_then(|cache| cache.get(&(video.itag.clone(), index)).cloned())
+        {
+            return reply_range(&cached, range, "video/mp4");
+        }
+        let (Some(video_fragments), Some(audio_fragments)) = (
+            delivery.fragments(&video),
+            delivery.fragments(audio),
+        ) else {
+            return Reply::text(502, "Bad Gateway", "text/plain", b"");
+        };
+        let video_range = video_fragments
+            .get(index)
+            .map(|fragment| (fragment.start, fragment.length));
+        let audio_range = audio_fragments
+            .get(index)
+            .map(|fragment| (fragment.start, fragment.length));
+        if video_range.is_none() && audio_range.is_none() {
+            return Reply::text(404, "Not Found", "text/plain", b"");
+        }
+        let (video_bytes, audio_bytes) = match (video_range, audio_range) {
+            (Some(video_range), Some(audio_range)) => {
+                let audio_stream = audio.clone();
+                let audio_delivery = delivery.clone();
+                let handle = std::thread::spawn(move || {
+                    audio_delivery
+                        .range(&audio_stream, audio_range.0, audio_range.0 + audio_range.1 - 1)
+                        .ok()
+                });
+                let video_bytes = delivery
+                    .range(&video, video_range.0, video_range.0 + video_range.1 - 1)
+                    .ok();
+                let audio_bytes = handle.join().ok().flatten();
+                (video_bytes, audio_bytes)
+            }
+            (video_range, audio_range) => {
+                let fetch = |stream: &Stream, range: Option<(u64, u64)>| -> Option<Vec<u8>> {
+                    let (start, length) = range?;
+                    delivery.range(stream, start, start + length - 1).ok()
+                };
+                (fetch(&video, video_range), fetch(audio, audio_range))
+            }
+        };
+        return match (video_bytes, audio_bytes) {
+            (Some(video_bytes), Some(audio_bytes)) => {
+                reply_range(&muxed_segment(&video_bytes, &audio_bytes), range, "video/mp4")
+            }
+            (Some(video_bytes), None) if video_range.is_some() => {
+                reply_range(&video_bytes, range, "video/mp4")
+            }
+            (None, Some(audio_bytes)) if audio_range.is_some() => {
+                reply_range(&patch_moof_track_id(&audio_bytes, 2), range, "video/mp4")
+            }
+            _ => Reply::text(502, "Bad Gateway", "text/plain", b""),
+        };
+    }
+    Reply::text(404, "Not Found", "text/plain", b"")
 }
 
 fn reply_range(bytes: &[u8], range: Option<(u64, u64)>, content_type: &'static str) -> Reply {
@@ -954,6 +1131,84 @@ mod tests {
         let traf = child_box(moof, b"traf").expect("traf");
         let tfhd = child_box(traf, b"tfhd").expect("tfhd");
         assert_eq!(be_u32(&tfhd[12..]), 2);
+    }
+
+    fn format(itag: &str, content: &str, mime: &str, height: Option<i64>, url: &str) -> crate::innertube::StreamFormat {
+        serde_json::from_value(serde_json::json!({
+            "itag": itag,
+            "content": content,
+            "mime_type": mime,
+            "url": url,
+            "height": height,
+            "width": height.map(|h| h * 16 / 9),
+            "fps": 30.0,
+            "bitrate": 1_000_000,
+            "init_range": "0-699",
+            "index_range": "700-1699",
+            "content_length": 10_000_000,
+            "codecs": mime.split("codecs=\"").nth(1).and_then(|rest| rest.split('"').next()),
+        }))
+        .unwrap()
+    }
+
+    fn playback_of(formats: Vec<crate::innertube::StreamFormat>) -> Playback {
+        serde_json::from_value(serde_json::json!({
+            "video_id": "v1",
+            "duration_seconds": 600.0,
+            "formats": formats,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_ladder_puts_avc_first_and_skips_webm() {
+        let playback = playback_of(vec![
+            format("313", "video_only", "video/webm; codecs=\"vp9\"", Some(2160), "https://x/313"),
+            format("401", "video_only", "video/mp4; codecs=\"av01.0.12M.08\"", Some(2160), "https://x/401"),
+            format("137", "video_only", "video/mp4; codecs=\"avc1.640028\"", Some(1080), "https://x/137"),
+            format("140", "audio_only", "audio/mp4; codecs=\"mp4a.40.2\"", None, "https://x/140"),
+        ]);
+        let (video, audio, top_is_top_quality) = choose_streams(&playback).expect("streams");
+        assert_eq!(video.iter().map(|s| s.itag.as_str()).collect::<Vec<_>>(), vec!["137", "401"]);
+        assert_eq!(audio.itag, "140");
+        // The top muxed rendition (1080p AVC) is below the video's own 4K top.
+        assert!(!top_is_top_quality);
+    }
+
+    #[test]
+    fn a_direct_media_playlist_is_used_only_when_avc_is_the_top_quality() {
+        let playback = playback_of(vec![
+            format("137", "video_only", "video/mp4; codecs=\"avc1.640028\"", Some(1080), "https://x/137"),
+            format("140", "audio_only", "audio/mp4; codecs=\"mp4a.40.2\"", None, "https://x/140"),
+        ]);
+        let (video, _, top_is_top_quality) = choose_streams(&playback).expect("streams");
+        assert_eq!(video[0].itag, "137");
+        assert!(top_is_top_quality);
+    }
+
+    #[test]
+    fn attach_points_the_answer_at_the_origin_and_keeps_the_source_manifest() {
+        let mut answer = serde_json::json!({
+            "playback": {
+                "video_id": "v1",
+                "duration_seconds": 600.0,
+                "formats": [
+                    format("137", "video_only", "video/mp4; codecs=\"avc1.640028\"", Some(1080), "https://x/137"),
+                    format("140", "audio_only", "audio/mp4; codecs=\"mp4a.40.2\"", None, "https://x/140"),
+                ],
+                "hls_manifest_url": "https://manifest.example/master.m3u8",
+            },
+            "streamingData": {"hlsManifestUrl": "https://manifest.example/master.m3u8"},
+        });
+        attach(&mut answer);
+        let url = answer["delivery_manifest_url"].as_str().expect("delivery url");
+        assert!(url.starts_with("http://127.0.0.1:"), "{url}");
+        assert_eq!(answer["streamingData"]["hlsManifestUrl"], url);
+        assert_eq!(answer["playback"]["hls_manifest_url"], url);
+        assert_eq!(
+            answer["playback"]["source_hls_manifest_url"],
+            "https://manifest.example/master.m3u8"
+        );
     }
 
     #[test]
