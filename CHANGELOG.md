@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.6
+
+- Thumbnail validation rejects an HTTPS address with no host path (`https:///missing.png`), so
+  `owner_avatar` and every other thumbnail list skip it and return a valid entry.
+- `channel` and `parse_channel` read the web `pageHeaderRenderer` / `pageHeaderViewModel`
+  header shape: title, handle, subscriber label, avatar, banner and description preview, with
+  the channel metadata renderer as fallback.
+
 ## 0.9.5
 
 - `is_private` is true for an explicit private refusal with no `videoDetails` (a refusal

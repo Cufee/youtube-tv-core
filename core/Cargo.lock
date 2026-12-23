@@ -566,7 +566,7 @@ dependencies = [
 
 [[package]]
 name = "youtube_tv_core"
-version = "0.9.5"
+version = "0.9.6"
 dependencies = [
  "base64",
  "serde",

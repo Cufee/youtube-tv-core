@@ -625,7 +625,9 @@ pub fn channel_browse(answer: &Value, channel_id: &str) -> Option<Channel> {
         .then_some(channel)
 }
 
-/// A channel from a channel page's `ytInitialData`.
+/// A channel from a channel page's `ytInitialData`. Reads the current web header
+/// (`pageHeaderRenderer` / `pageHeaderViewModel`) and falls back to the channel metadata
+/// renderer.
 pub fn channel_page(html: &str, channel_id: &str) -> Option<Channel> {
     let data = embedded_json(html, "ytInitialData")?;
     let metadata = &data["metadata"]["channelMetadataRenderer"];
@@ -633,30 +635,88 @@ pub fn channel_page(html: &str, channel_id: &str) -> Option<Channel> {
     if external.is_some_and(|external| external != channel_id) {
         return None;
     }
-    let title = text_or_str(&metadata["title"])?;
-    let avatar = chapters::thumbnails(&metadata["avatar"]["thumbnails"]);
-    let banner = largest_banner(&metadata["banner"]).or_else(|| {
-        first_descendant(&data, "pageHeaderViewModel")
-            .and_then(|header| largest_banner(&header["banner"]["image"]))
-    });
-    Some(Channel {
-        id: channel_id.to_string(),
-        title: Some(title),
-        description: metadata["description"].as_str().map(strip_more_prompt),
-        handle: metadata["vanityChannelUrl"]
+    let header = first_descendant(&data, "pageHeaderViewModel");
+    let title = header
+        .and_then(|header| {
+            text_or_str(&header["title"]["dynamicTextViewModel"]["text"])
+                .or_else(|| text_or_str(&header["title"]))
+        })
+        .or_else(|| text_or_str(&metadata["title"]));
+    let title = title?;
+    let mut handle = header.and_then(header_handle);
+    let mut subscriber_label = header.and_then(header_subscriber_label);
+    if handle.is_none() {
+        handle = metadata["vanityChannelUrl"]
             .as_str()
             .and_then(|url| url::Url::parse(url).ok())
             .and_then(|url| {
                 url.path_segments()
                     .and_then(|mut segments| segments.next_back().map(str::to_string))
             })
-            .filter(|handle| handle.starts_with('@')),
+            .filter(|handle| handle.starts_with('@'));
+    }
+    let avatar = header
+        .map(|header| {
+            chapters::thumbnails(
+                &header["image"]["decoratedAvatarViewModel"]["avatar"]["avatarViewModel"]["image"]
+                    ["sources"],
+            )
+        })
+        .unwrap_or_default();
+    let avatar = if avatar.is_empty() {
+        chapters::thumbnails(&metadata["avatar"]["thumbnails"])
+    } else {
+        avatar
+    };
+    let banner = largest_banner(&metadata["banner"]).or_else(|| {
+        header.and_then(|header| {
+            largest_banner(&header["banner"]["image"])
+                .or_else(|| largest_banner(&header["background"]["image"]))
+        })
+    });
+    let description = header
+        .and_then(|header| {
+            text_or_str(&header["description"]["descriptionPreviewViewModel"]["description"])
+        })
+        .or_else(|| metadata["description"].as_str().map(str::to_string))
+        .map(|description| strip_more_prompt(&description));
+    if subscriber_label.is_none() {
+        subscriber_label = None;
+    }
+    Some(Channel {
+        id: channel_id.to_string(),
+        title: Some(title),
+        description,
+        handle,
         banner,
-        subscriber_label: None,
+        subscriber_label,
         thumbnails: avatar,
         url: format!("https://www.youtube.com/channel/{channel_id}"),
         sources: Vec::new(),
     })
+}
+
+fn header_parts(header: &Value) -> Vec<String> {
+    header["metadata"]["contentMetadataViewModel"]["metadataRows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|row| row["metadataParts"].as_array().into_iter().flatten())
+        .filter_map(|part| text_or_str(&part["text"]))
+        .filter(|text| !text.is_empty() && text != "•")
+        .collect()
+}
+
+fn header_handle(header: &Value) -> Option<String> {
+    header_parts(header)
+        .into_iter()
+        .find(|part| part.starts_with('@'))
+}
+
+fn header_subscriber_label(header: &Value) -> Option<String> {
+    header_parts(header)
+        .into_iter()
+        .find(|part| !part.starts_with('@'))
 }
 
 /// The largest valid image of a banner shape: `thumbnails` (TV and channel metadata) or

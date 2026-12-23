@@ -2114,3 +2114,86 @@ fn explicit_private_refusal_sets_is_private_and_generic_refusals_do_not() {
     }}));
     assert_eq!(parsed["result"]["is_private"], true);
 }
+
+#[test]
+fn owner_avatar_skips_an_invalid_thumbnail_address() {
+    let cards = call(
+        json!({"type": "parse_cards", "json": {"contents": [{"videoRenderer": {
+            "videoId": "abcdefghijk", "title": {"simpleText": "Example"},
+            "channelThumbnailSupportedRenderers": {"channelThumbnailWithLinkRenderer": {
+                "thumbnail": {"thumbnails": [
+                    {"url": "https:///missing.png", "width": 144, "height": 144},
+                    {"url": "https://yt3.ggpht.com/avatar=s68", "width": 120, "height": 120}
+                ]},
+                "navigationEndpoint": {"browseEndpoint": {"browseId": "UCabcdefghijklmnopqrstuv"}}
+            }}
+        }}]}}),
+    );
+    let card = &cards["result"][0];
+    assert_eq!(
+        card["owner_avatar"]["url"],
+        "https://yt3.ggpht.com/avatar=s68"
+    );
+    assert_eq!(card["owner_avatar"]["width"], 120);
+    assert_eq!(card["channel_id"], "UCabcdefghijklmnopqrstuv");
+    // An avatar whose only address is invalid is omitted rather than returned broken.
+    let cards = call(
+        json!({"type": "parse_cards", "json": {"contents": [{"videoRenderer": {
+            "videoId": "abcdefghijk", "title": {"simpleText": "Example"},
+            "channelThumbnailSupportedRenderers": {"channelThumbnailWithLinkRenderer": {
+                "thumbnail": {"thumbnails": [{"url": "https:///missing.png", "width": 144, "height": 144}]}
+            }}
+        }}]}}),
+    );
+    assert!(cards["result"][0].get("owner_avatar").is_none());
+}
+
+#[test]
+fn parse_channel_reads_the_web_page_header_shape() {
+    let html = page(
+        "ytInitialData",
+        &json!({
+            "header": {"pageHeaderRenderer": {"content": {"pageHeaderViewModel": {
+                "title": {"dynamicTextViewModel": {"text": {"content": "Alpine Frame"}}},
+                "metadata": {"contentMetadataViewModel": {"metadataRows": [{"metadataParts": [
+                    {"text": {"content": "@alpineframe"}},
+                    {"text": {"content": "420K subscribers"}}
+                ]}]}},
+                "image": {"decoratedAvatarViewModel": {"avatar": {"avatarViewModel": {"image": {"sources": [
+                    {"url": "https://yt3.googleusercontent.com/avatar=s120", "width": 120, "height": 120}
+                ]}}}}},
+                "description": {"descriptionPreviewViewModel": {"description": {"content": "Small frames, big stories"}, "truncationText": {"content": "...more"}}}
+            }}}},
+            "metadata": {"channelMetadataRenderer": {"externalId": "UC1234567890123456789012", "title": "Alpine Frame"}}
+        }),
+    );
+    let channel = call(
+        json!({"type": "parse_channel", "json": {"contents": {}}, "html": html, "channel_id": "UC1234567890123456789012"}),
+    );
+    assert_eq!(channel["ok"], true);
+    let result = &channel["result"];
+    assert_eq!(result["title"], "Alpine Frame");
+    assert_eq!(result["handle"], "@alpineframe");
+    assert_eq!(result["subscriber_label"], "420K subscribers");
+    assert_eq!(
+        result["thumbnails"][0]["url"],
+        "https://yt3.googleusercontent.com/avatar=s120"
+    );
+    assert_eq!(result["description"], "Small frames, big stories");
+    assert_eq!(result["sources"], json!(["channel_page"]));
+
+    // A page whose metadata carries another channel is still rejected.
+    let html = page(
+        "ytInitialData",
+        &json!({
+            "header": {"pageHeaderRenderer": {"content": {"pageHeaderViewModel": {
+                "title": {"dynamicTextViewModel": {"text": {"content": "Other"}}}
+            }}}},
+            "metadata": {"channelMetadataRenderer": {"externalId": "UCother", "title": "Other"}}
+        }),
+    );
+    let channel = call(
+        json!({"type": "parse_channel", "html": html, "channel_id": "UC1234567890123456789012"}),
+    );
+    assert_eq!(channel["error"]["code"], "invalid_response");
+}

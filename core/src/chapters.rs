@@ -345,7 +345,12 @@ pub fn thumbnails(value: &Value) -> Vec<Thumbnail> {
                 url.to_string()
             };
             let parsed = Url::parse(&url).ok()?;
-            if parsed.scheme() != "https" {
+            // `https:///missing.png` parses as host "missing.png" with an empty path; a
+            // usable image address names a host and a path beyond "/".
+            if parsed.scheme() != "https"
+                || parsed.host_str().is_none_or(|host| host.is_empty())
+                || parsed.path().len() <= 1
+            {
                 return None;
             }
             let width = image["width"].as_i64()?;

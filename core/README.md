@@ -118,7 +118,10 @@ time. `is_private` is true when YouTube's video details say so, or when a refusa
 explicitly that the video is private (for example `LOGIN_REQUIRED` with "This video is
 private"); a generic sign-in, age or bot refusal leaves it false. `Channel` carries `id`, `title`, `description`, `handle`, `banner`, `subscriber_label`,
 `thumbnails`, `url`, and `sources`; it reads the TV channel browse first and the channel page
-when that fails.
+when that fails. The channel page reads the web `pageHeaderViewModel` header (title, handle,
+subscriber label, avatar, banner and description preview) and falls back to the channel metadata
+renderer. A thumbnail is used only when its address is HTTPS with a host and a path; an entry
+such as `https:///missing.png` is skipped.
 
 `parse_cards` returns `{id, title?, channel_id?, channel_title?, duration_seconds?, thumbnails,
 view_count_label?, published_label?, resume_percent?, content_kind, content_type?, is_playable?,
