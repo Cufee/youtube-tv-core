@@ -72,6 +72,23 @@ impl From<ureq::Error> for Error {
                     message: format!("the proxy refused the credentials (HTTP 407): {transport}"),
                 }
             }
+            // Any other CONNECT refusal (403, 429, 502, ...) keeps the status the proxy
+            // answered with, so a host can tell a rate limit from an unreachable proxy.
+            ureq::Error::Transport(transport)
+                if transport.kind() == ureq::ErrorKind::ProxyConnect =>
+            {
+                let status = transport
+                    .message()
+                    .and_then(|message| message.strip_prefix("CONNECT answered HTTP "))
+                    .and_then(|code| code.parse::<u16>().ok());
+                match status {
+                    Some(status) => Self::Api {
+                        status: Some(status),
+                        message: format!("the proxy answered the CONNECT with HTTP {status}"),
+                    },
+                    None => Self::Transport(transport.to_string()),
+                }
+            }
             other => Self::Transport(other.to_string()),
         }
     }

@@ -197,7 +197,9 @@ Proxy-Connection: Keep-Alive\r\n\
         match response.status() {
             200 => Ok(()),
             401 | 407 => Err(ErrorKind::ProxyUnauthorized.new()),
-            _ => Err(ErrorKind::ProxyConnect.new()),
+            // Keep the status the proxy answered the CONNECT with, so a host can tell a
+            // rate limit or a bad gateway from an unreachable proxy.
+            status => Err(ErrorKind::ProxyConnect.msg(format!("CONNECT answered HTTP {status}"))),
         }
     }
 }

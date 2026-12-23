@@ -3069,9 +3069,12 @@ fn video_ignores_a_web_answer_that_names_another_video() {
     let page_html = format!(
         "<html><body>{}{}</body></html>",
         page("ytInitialPlayerResponse", &tv_player),
-        page("ytInitialData", &json!({
-            "playerOverlays": {"playerOverlayRenderer": {"videoPrimaryInfoRenderer": {"dateText": {"simpleText": "Jan 27, 2026"}}}}
-        }))
+        page(
+            "ytInitialData",
+            &json!({
+                "playerOverlays": {"playerOverlayRenderer": {"videoPrimaryInfoRenderer": {"dateText": {"simpleText": "Jan 27, 2026"}}}}
+            })
+        )
     );
     let other_web = json!({
         "playabilityStatus": {"status": "UNPLAYABLE"},
@@ -3102,12 +3105,17 @@ fn video_ignores_a_web_answer_that_names_another_video() {
     });
     for web in [other_web, conflicting_web, anonymous_web] {
         let (base_url, _receiver) = mixed_server(vec![
-            (200, "application/json", json!({"responseContext": {"visitorData": "anonymous-visitor"}}).to_string()),
+            (
+                200,
+                "application/json",
+                json!({"responseContext": {"visitorData": "anonymous-visitor"}}).to_string(),
+            ),
             (200, "application/json", tv_player.to_string()),
             (200, "text/html", page_html.clone()),
             (200, "application/json", web.to_string()),
         ]);
-        let answer = call(json!({"type": "video", "config": config(&base_url), "video_id": "abcdefghijk"}));
+        let answer =
+            call(json!({"type": "video", "config": config(&base_url), "video_id": "abcdefghijk"}));
         assert_eq!(answer["ok"], true, "{answer}");
         let video = &answer["result"];
         assert_eq!(video["published_date"], "2026-01-27", "{web}");
@@ -3129,19 +3137,27 @@ fn video_ignores_a_web_answer_that_names_another_video() {
         }}
     });
     let (base_url, _receiver) = mixed_server(vec![
-        (200, "application/json", json!({"responseContext": {"visitorData": "anonymous-visitor"}}).to_string()),
+        (
+            200,
+            "application/json",
+            json!({"responseContext": {"visitorData": "anonymous-visitor"}}).to_string(),
+        ),
         (200, "application/json", tv_player.to_string()),
         (200, "text/html", page_html),
         (200, "application/json", own_web.to_string()),
     ]);
-    let answer = call(json!({"type": "video", "config": config(&base_url), "video_id": "abcdefghijk"}));
+    let answer =
+        call(json!({"type": "video", "config": config(&base_url), "video_id": "abcdefghijk"}));
     assert_eq!(answer["ok"], true, "{answer}");
     let video = &answer["result"];
     assert_eq!(video["published_date"], "2020-05-07T09:00:00Z");
     assert_eq!(video["published_at"], 1588842000_u64);
     assert_eq!(video["content_kind"]["kind"], "short");
     assert_eq!(video["content_kind"]["source"], "shorts_eligible");
-    assert_eq!(video["sources"], json!(["player", "watch_page", "web_microformat"]));
+    assert_eq!(
+        video["sources"],
+        json!(["player", "watch_page", "web_microformat"])
+    );
 }
 
 #[test]

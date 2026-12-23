@@ -581,3 +581,39 @@ fn debug_output_keeps_credentials_and_secrets_out() {
     );
     assert!(text.contains("proxy_url"), "{text}");
 }
+
+#[test]
+fn a_proxy_connect_refusal_keeps_its_http_status() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+    for status in [403_u16, 429, 502] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0; 4096];
+            let _ = stream.read(&mut buffer);
+            let text =
+                format!("HTTP/1.1 {status} Test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            let _ = stream.write_all(text.as_bytes());
+            let _ = stream.flush();
+            thread::sleep(std::time::Duration::from_millis(30));
+        });
+        let answer = call(json!({
+            "type": "channel",
+            "channel_id": "UCuAXFkgsw1L7xaCfnd5JJOw",
+            "config": {
+                "auth_base_url": "https://example.invalid",
+                "proxy_url": format!("http://{address}")
+            },
+            "timeout_ms": 3000
+        }));
+        assert_eq!(answer["ok"], false, "{status}: {answer}");
+        assert_eq!(
+            answer["error"]["code"], "request_failed",
+            "{status}: {answer}"
+        );
+        assert_eq!(answer["error"]["status"], status, "{status}: {answer}");
+    }
+}

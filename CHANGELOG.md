@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.29
+
+- A proxy CONNECT refusal keeps the status the proxy answered with (403, 429, 502, ...) as
+  `request_failed` with that status instead of `network`; 407 stays the credentials error.
+
 ## 0.9.28
 
 - `resolve` finds the TV player script for a caller's `signature_timestamp` across every
