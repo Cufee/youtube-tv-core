@@ -14,7 +14,13 @@
 - `probe` checks only the chosen asset: the playback's own HLS manifest when present, else
   the first video rendition of the generated master, else the last progressive stream. A
   refusal is `served: false` with its status and never falls through to another stream; a
-  transport failure is returned as the error.
+  transport failure is returned as the error. No eligible asset (audio only, excluded codecs,
+  nothing progressive) makes no request and returns `served: false`. A live playback has no
+  generated VOD master; only its manifest or progressive stream is chosen.
+- `hls_media`: builds each media playlist from the stream's `sidx` index (fragmented
+  byte ranges), keeping the single segment when the index cannot be read.
+- `video` requests the watch page once more when chapters were asked for and the page carried
+  none; `watch_page_diag` reports `data_has_chapters`.
 
 ## 0.9.26
 

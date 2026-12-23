@@ -160,6 +160,11 @@ pub fn master(playback: &Playback) -> Result<HlsPlaylist> {
 }
 
 pub fn master_with(playback: &Playback, options: &HlsOptions) -> Result<HlsPlaylist> {
+    if playback.is_live {
+        return Err(Error::InvalidInput(
+            "The playback is live; a generated VOD playlist needs a finished video.".into(),
+        ));
+    }
     let duration = playback
         .duration_seconds
         .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
@@ -408,4 +413,74 @@ fn media_playlist(format: &StreamFormat, ranges: Ranges, duration: f64) -> Strin
         media_length = ranges.media_length,
         media_start = ranges.media_start,
     )
+}
+
+/// Builds the master and each media playlist from the streams' `sidx` boxes, fetched with a
+/// range request on each stream's `indexRange`. A stream whose index cannot be fetched or
+/// parsed keeps the single whole-stream segment.
+pub fn media_with(
+    config: &crate::auth::Config,
+    playback: &Playback,
+    options: &HlsOptions,
+) -> Result<HlsPlaylist> {
+    let mut playlist = master_with(playback, options)?;
+    let agent = crate::auth::agent_for(config, false)?;
+    for media in &mut playlist.media {
+        let Some(format) = playback.formats.get(media.format_index) else {
+            continue;
+        };
+        let Some(content) = fragmented_playlist(&agent, playback, format) else {
+            continue;
+        };
+        media.content = content;
+    }
+    Ok(playlist)
+}
+
+fn fragmented_playlist(
+    agent: &ureq::Agent,
+    playback: &Playback,
+    format: &StreamFormat,
+) -> Option<String> {
+    let url = format.url.as_deref()?;
+    let (index_start, index_end) = parse_range(format.index_range.as_deref()?)?;
+    let index_start = index_start as u64;
+    let index_end = index_end as u64;
+    let mut request = agent
+        .get(url)
+        .timeout(crate::deadline::limit(std::time::Duration::from_secs(10)).ok()?)
+        .set("Range", &format!("bytes={index_start}-{index_end}"));
+    for (name, value) in &playback.request_headers {
+        request = request.set(name, value);
+    }
+    let response = request.call().ok()?;
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut response.into_reader(), &mut bytes).ok()?;
+    let fragments = crate::sidx::fragments(
+        &bytes,
+        index_start,
+        format.content_length.map(|length| length.max(0) as u64),
+    )?;
+    if fragments.is_empty() {
+        return None;
+    }
+    let (init_start, init_end) = parse_range(format.init_range.as_deref()?)?;
+    let init_length = init_end - init_start + 1;
+    let target = fragments
+        .iter()
+        .map(|fragment| fragment.duration)
+        .fold(0.0f64, f64::max)
+        .ceil()
+        .max(1.0) as i64;
+    let mut text = format!(
+        "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:{target}\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-MAP:URI=\"{url}\",BYTERANGE=\"{init_length}@{init_start}\"\n"
+    );
+    for fragment in fragments {
+        text.push_str(&format!(
+            "#EXTINF:{:.3},\n#EXT-X-BYTERANGE:{}@{}\n{url}\n",
+            fragment.duration, fragment.length, fragment.start
+        ));
+    }
+    text.push_str("#EXT-X-ENDLIST\n");
+    Some(text)
 }

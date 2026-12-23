@@ -165,7 +165,9 @@ page listing several videos uses the object that names this video and leaves the
 when none does or two objects for it disagree. `sources` names what contributed. When the
 watch page is fetched and its request fails (a refused `proxy_url`, a network or HTTP error)
 the call returns the error instead of a partial answer; `sources: ["player"]` means the page
-was not needed or answered with another video. A watch page that arrives without the player
+was not needed or answered with another video. When chapters were asked for and the page
+carried none, `video` requests the page once more (a page that still has none leaves the
+chapters empty). A watch page that arrives without the player
 response's `microformat` (some proxy egresses) still yields the publish date from the
 initial data's `microformatDataRenderer` (`publishDate` / `uploadDate`), the page head
 (`datePublished` / `uploadDate` metadata or the video object's `uploadDate`), or the page's
@@ -209,7 +211,8 @@ what the watch page carried: whether the player response has `videoDetails`, `st
 and `microformat` (and which microformat fields), whether `ytInitialData` is present with
 `microformatDataRenderer` (and its `publishDate`, `uploadDate`, `category`, `isShortsEligible`,
 `urlCanonical`), `videoPrimaryInfoRenderer`, `dateText` or `related`, the visible
-`data_display_date` and its `data_date_format`, whether the
+`data_display_date` and its `data_date_format`, whether the page carried chapters
+(`data_has_chapters`), whether the
 canonical and `og:url` links name this video or a `/shorts/` one, whether `datePublished` or
 `uploadDate` structured metadata or a JSON-LD `VideoObject` for this video is present, which
 source supplied the date, the anonymous WEB microformat's fields (`web_microformat_used` and

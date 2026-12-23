@@ -151,6 +151,27 @@ pub fn video(
             );
             sources.push("watch_page".into());
         }
+        // A proxied watch page sometimes arrives without the chapter markers. When chapters
+        // were asked for and the page carried none, one more page request gives it a chance
+        // to answer with them; a page that still has none leaves the player's chapters.
+        if want_chapters
+            && record.chapters.is_empty()
+            && !deadline::expired()
+            && let Ok(html) = fetch_page(config, &format!("/watch?v={video_id}&hl=en"))
+            && let Some(watch) = watch_page(&html, video_id)
+            && !watch.chapters.is_empty()
+        {
+            merge_watch_page_with_parts(
+                &mut record,
+                watch,
+                WatchPageParts {
+                    date: false,
+                    chapters: true,
+                    storyboard: false,
+                    other: false,
+                },
+            );
+        }
     }
     // A TV player answer can omit the microformat, and a page reached through some proxies
     // carries only a visible date. The anonymous WEB client's answer carries the microformat
@@ -1000,6 +1021,8 @@ pub struct WatchPageDiagnostics {
     pub data_display_date: Option<String>,
     /// The date's textual form: `iso_timestamp`, `iso_date`, `display_date` or `none`.
     pub data_date_format: String,
+    /// Whether the page carried chapter markers (a marker list or description chapters).
+    pub data_has_chapters: bool,
     pub page_canonical_names_video: bool,
     pub page_og_url_names_video: bool,
     pub page_canonical_is_shorts: bool,
@@ -1132,6 +1155,7 @@ pub fn watch_page_diagnostics(
         data_microformat_has_url_canonical: data_microformat["urlCanonical"].is_string(),
         data_display_date: data_display_date(&data),
         data_date_format: data_date_format(&data, video_id),
+        data_has_chapters: watch_page(&html, video_id).is_some_and(|watch| !watch.chapters.is_empty()),
         page_canonical_names_video: canonical.as_deref().is_some_and(|url| {
             url.contains(&format!("/watch?v={video_id}"))
                 || url.contains(&format!("/shorts/{video_id}"))

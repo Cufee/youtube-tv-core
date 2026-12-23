@@ -76,6 +76,7 @@ impl Surface {
                 | "resolve"
                 | "player_script"
                 | "probe"
+                | "hls_media"
         );
         let control = matches!(
             operation,
@@ -385,6 +386,12 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
                 decode_input(request["playback"].clone(), "playback")?;
             let options = hls_options(&request)?;
             Ok(serde_json::to_value(hls::master_with(&playback, &options)?)?)
+        }
+        Some("hls_media") => {
+            let playback: innertube::Playback =
+                decode_input(request["playback"].clone(), "playback")?;
+            let options = hls_options(&request)?;
+            Ok(serde_json::to_value(hls::media_with(&config, &playback, &options)?)?)
         }
         Some("probe") => {
             let playback: innertube::Playback =

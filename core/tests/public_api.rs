@@ -1740,6 +1740,7 @@ fn archived_stream_is_not_upcoming_and_keeps_its_date_in_every_part() {
         visitor.clone(),
         player.clone(),
         watch.clone(),
+        watch.clone(),
         player,
         watch,
     ]);
@@ -2976,6 +2977,55 @@ fn watch_page_matches_a_json_ld_object_on_any_video_identity_it_carries() {
 }
 
 #[test]
+fn video_retries_once_when_the_page_arrives_without_chapters() {
+    // The first page carries no chapter markers; the second does. One retry recovers them.
+    let tv_player = json!({
+        "playabilityStatus": {"status": "OK"},
+        "videoDetails": {"videoId": "EktGMkJeTlM", "lengthSeconds": "2416"},
+        "streamingData": {"hlsManifestUrl": "https://media.example.invalid/master.m3u8"}
+    });
+    let chapters_data = json!({
+        "playerOverlays": {"playerOverlayRenderer": {"decoratedPlayerBarRenderer": {"decoratedPlayerBarRenderer": {"playerBar": {"multiMarkersPlayerBarRenderer": {"markersMap": [{"key": "DESCRIPTION_CHAPTERS", "value": {"chapters": [
+            {"chapterRenderer": {"title": {"simpleText": "Intro"}, "timeRangeStartMillis": 0}},
+            {"chapterRenderer": {"title": {"simpleText": "Body"}, "timeRangeStartMillis": 60000}}
+        ]}}]}}}}}}
+    });
+    let bare = format!("<html><body>{}{}</body></html>", page("ytInitialPlayerResponse", &tv_player), page("ytInitialData", &json!({"playerOverlays": {}})));
+    let full = format!("<html><body>{}{}</body></html>", page("ytInitialPlayerResponse", &tv_player), page("ytInitialData", &chapters_data));
+    let (base_url, receiver) = mixed_server(vec![
+        (200, "application/json", json!({"responseContext": {"visitorData": "anonymous-visitor"}}).to_string()),
+        (200, "application/json", tv_player.to_string()),
+        (200, "text/html", bare),
+        (200, "text/html", full),
+        (200, "application/json", json!({
+            "playabilityStatus": {"status": "UNPLAYABLE"},
+            "videoDetails": {"videoId": "EktGMkJeTlM"},
+            "microformat": {"playerMicroformatRenderer": {"externalVideoId": "EktGMkJeTlM", "publishDate": "2026-12-21T08:00:16-08:00", "category": "Gaming"}}
+        }).to_string()),
+    ]);
+    let answer = call(json!({"type": "video", "config": config(&base_url), "video_id": "EktGMkJeTlM"}));
+    assert_eq!(answer["ok"], true, "{answer}");
+    let video = &answer["result"];
+    assert_eq!(video["chapters"].as_array().unwrap().len(), 2, "{video}");
+    assert_eq!(video["chapters"][0]["title"], "Intro");
+    let requests = received(&receiver, 5);
+    assert!(requests[3].starts_with("GET /watch?v=EktGMkJeTlM"), "{}", requests[3]);
+
+    // A page that still carries none leaves the chapters empty after the one retry.
+    let (base_url, receiver) = mixed_server(vec![
+        (200, "application/json", json!({"responseContext": {"visitorData": "anonymous-visitor"}}).to_string()),
+        (200, "application/json", tv_player.to_string()),
+        (200, "text/html", format!("<html><body>{}{}</body></html>", page("ytInitialPlayerResponse", &tv_player), page("ytInitialData", &json!({"playerOverlays": {}})))),
+        (200, "text/html", format!("<html><body>{}{}</body></html>", page("ytInitialPlayerResponse", &tv_player), page("ytInitialData", &json!({"playerOverlays": {}})))),
+        (200, "application/json", json!({"playabilityStatus": {"status": "UNPLAYABLE"}, "videoDetails": {"videoId": "EktGMkJeTlM"}, "microformat": {"playerMicroformatRenderer": {"externalVideoId": "EktGMkJeTlM", "publishDate": "2026-12-21T08:00:16-08:00", "category": "Gaming"}}}).to_string()),
+    ]);
+    let answer = call(json!({"type": "video", "config": config(&base_url), "video_id": "EktGMkJeTlM"}));
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(answer["result"]["chapters"].as_array().unwrap().len(), 0);
+    let _ = received(&receiver, 5);
+}
+
+#[test]
 fn video_fills_the_proxy_variant_from_the_web_microformat() {
     // The TV answer has no microformat and a portrait format; the proxied page shows only the
     // visible date; the WEB answer carries the microformat that names the Short and its time.
@@ -3014,6 +3064,7 @@ fn video_fills_the_proxy_variant_from_the_web_microformat() {
             json!({"responseContext": {"visitorData": "anonymous-visitor"}}).to_string(),
         ),
         (200, "application/json", tv_player.to_string()),
+        (200, "text/html", page_html.clone()),
         (200, "text/html", page_html),
         (200, "application/json", web_player.to_string()),
     ]);
@@ -3029,11 +3080,11 @@ fn video_fills_the_proxy_variant_from_the_web_microformat() {
         video["sources"],
         json!(["player", "watch_page", "web_microformat"])
     );
-    let requests = received(&receiver, 4);
+    let requests = received(&receiver, 5);
     assert!(
-        requests[3].contains("\"clientName\":\"WEB\""),
+        requests[4].contains("\"clientName\":\"WEB\""),
         "{}",
-        requests[3]
+        requests[4]
     );
 
     // `parts: ["player"]` stays on the TV answer alone.
@@ -3143,6 +3194,7 @@ fn video_ignores_a_web_answer_that_names_another_video() {
             json!({"responseContext": {"visitorData": "anonymous-visitor"}}).to_string(),
         ),
         (200, "application/json", tv_player.to_string()),
+        (200, "text/html", page_html.clone()),
         (200, "text/html", page_html),
         (200, "application/json", own_web.to_string()),
     ]);

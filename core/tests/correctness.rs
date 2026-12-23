@@ -8,7 +8,7 @@ use youtube_tv_core::ffi::{yttv_control_call, yttv_player_call, yttv_string_free
 fn call(request: Value) -> Value {
     let player = matches!(
         request["type"].as_str(),
-        Some("player" | "parse_player" | "n_parameters" | "replace_n" | "hls_master" | "resolve")
+        Some("player" | "parse_player" | "n_parameters" | "replace_n" | "hls_master" | "hls_media" | "resolve")
     );
     let request = CString::new(request.to_string()).unwrap();
     let pointer = unsafe {
@@ -701,4 +701,78 @@ fn hls_options_filter_codecs_and_pick_the_preferred_language() {
     assert!(german_line.contains("DEFAULT=YES"), "{german_line}");
     assert!(!text.contains("video-248"), "{text}");
     assert!(text.contains("video-137"), "{text}");
+}
+
+#[test]
+fn hls_media_expands_sidx_fragments_and_keeps_a_whole_segment_when_it_cannot() {
+    // A loopback server answers the indexRange with a one-reference sidx box, and refuses
+    // the other stream's index.
+    let sidx = {
+        let mut body = vec![0u8, 0, 0, 0];
+        body.extend_from_slice(&1u32.to_be_bytes());
+        body.extend_from_slice(&1000u32.to_be_bytes());
+        body.extend_from_slice(&0u32.to_be_bytes());
+        body.extend_from_slice(&0u32.to_be_bytes());
+        body.extend_from_slice(&0u16.to_be_bytes());
+        body.extend_from_slice(&2u16.to_be_bytes());
+        for (size, duration) in [(500u32, 2000u32), (600, 3000)] {
+            body.extend_from_slice(&size.to_be_bytes());
+            body.extend_from_slice(&duration.to_be_bytes());
+            body.extend_from_slice(&0u32.to_be_bytes());
+        }
+        let size = (body.len() + 8) as u32;
+        let mut out = size.to_be_bytes().to_vec();
+        out.extend_from_slice(b"sidx");
+        out.extend_from_slice(&body);
+        out
+    };
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let box_len = sidx.len();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut bytes = [0u8; 4096];
+            let count = stream.read(&mut bytes).unwrap();
+            let request = String::from_utf8_lossy(&bytes[..count]).to_string();
+            let (status, body) = if request.starts_with("GET /v137") {
+                (206u16, sidx.clone())
+            } else {
+                (403u16, Vec::new())
+            };
+            let head = format!(
+                "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(head.as_bytes()).unwrap();
+            stream.write_all(&body).unwrap();
+        }
+    });
+    let base = format!("http://{address}");
+    let playback = json!({
+        "video_id": "v1", "duration_seconds": 60.0, "watchtime_url": null,
+        "formats": [
+            {"itag": "137", "content": "video_only", "mime_type": "video/mp4", "url": format!("{base}/v137"),
+             "width": 1920, "height": 1080, "bitrate": 5000000,
+             "init_range": "0-699", "index_range": "700-899", "content_length": 50000000},
+            {"itag": "140", "content": "audio_only", "mime_type": "audio/mp4", "url": format!("{base}/a140"),
+             "bitrate": 128000, "init_range": "0-599", "index_range": "600-900", "content_length": 5000000}
+        ]
+    });
+    let answer = call(json!({"type": "hls_media", "playback": playback}));
+    assert_eq!(answer["ok"], true, "{answer}");
+    let media = answer["result"]["media"].as_array().unwrap();
+    let video = media.iter().find(|m| m["kind"] == "video").unwrap();
+    let text = video["content"].as_str().unwrap();
+    assert_eq!(text.matches("#EXT-X-BYTERANGE").count(), 2, "{text}");
+    assert!(text.contains("#EXTINF:2.000,"), "{text}");
+    assert!(text.contains("#EXTINF:3.000,"), "{text}");
+    // The first fragment starts right after the sidx box (700 + box length).
+    let box_end = 700 + box_len;
+    assert!(text.contains(&format!("#EXT-X-BYTERANGE:500@{box_end}")), "{text}");
+    // The refused audio stream keeps the single whole-stream segment.
+    let audio = media.iter().find(|m| m["kind"] == "audio").unwrap();
+    let audio_text = audio["content"].as_str().unwrap();
+    assert_eq!(audio_text.matches("#EXT-X-BYTERANGE").count(), 1, "{audio_text}");
 }

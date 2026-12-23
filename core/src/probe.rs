@@ -19,8 +19,8 @@ pub struct Probe {
     /// Whether the chosen address answered 2xx.
     pub served: bool,
     /// Which asset was checked: `hls_manifest` (the playback's own manifest),
-    /// `generated_hls_video` (the first video rendition of the core's generated master),
-    /// `progressive` (the last progressive stream), or `format` (any other direct stream).
+    /// `generated_hls_video` (the first video rendition of the core's generated master) or
+    /// `progressive` (the last progressive stream).
     pub kind: String,
     /// The itag of the stream the address belongs to, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -52,7 +52,8 @@ struct Chosen {
 /// The asset a player opens, chosen the way the host chooses it: the playback's own HLS
 /// manifest when it has one, else the generated master's first video rendition (an actual
 /// member, so a stream the master excluded is never checked), else the last progressive
-/// stream, else the first remaining direct stream.
+/// stream. A live playback has no generated VOD master; only its manifest or progressive
+/// stream is checked. When none of those exists there is no asset to check.
 fn choose(playback: &Playback, options: &hls::HlsOptions) -> Option<Chosen> {
     if let Some(url) = playback.hls_manifest_url.as_deref() {
         return Some(Chosen {
@@ -61,7 +62,8 @@ fn choose(playback: &Playback, options: &hls::HlsOptions) -> Option<Chosen> {
             url: url.to_string(),
         });
     }
-    if let Ok(playlist) = hls::master_with(playback, options)
+    if !playback.is_live
+        && let Ok(playlist) = hls::master_with(playback, options)
         && let Some(media) = playlist.media.iter().find(|media| media.kind == "video")
         && let Some(url) = media.url.as_deref()
     {
@@ -84,13 +86,7 @@ fn choose(playback: &Playback, options: &hls::HlsOptions) -> Option<Chosen> {
             url: url.to_string(),
         });
     }
-    playback.formats.iter().find_map(|format| {
-        format.url.as_deref().map(|url| Chosen {
-            kind: "format",
-            itag: (!format.itag.is_empty()).then(|| format.itag.clone()),
-            url: url.to_string(),
-        })
-    })
+    None
 }
 
 /// Checks the one address a player would open, with a small range request and the playback's
@@ -253,8 +249,39 @@ mod tests {
         let chosen = choose(&progressive, &hls::HlsOptions::default()).unwrap();
         assert_eq!(chosen.kind, "progressive");
 
-        // A playback with no address has nothing to check.
+        // A playback with no eligible asset (no manifest, no generated master, no progressive)
+        // has nothing to check: audio alone is not an asset a player opens, and an excluded
+        // codec leaves no video member.
         let empty = playback_of(vec![], None);
         assert!(!has_address(&empty, &hls::HlsOptions::default()));
+        let audio_only = playback_of(
+            vec![format("140", "audio_only", "audio/mp4", "https://v.example/140")],
+            None,
+        );
+        assert!(!has_address(&audio_only, &hls::HlsOptions::default()));
+        let mut av1 = format("399", "video_only", "video/mp4", "https://v.example/399");
+        av1.codecs = Some("av01.0.08M.08".into());
+        let mut audio = format("140", "audio_only", "audio/mp4", "https://v.example/140");
+        audio.codecs = Some("mp4a.40.2".into());
+        let av1_only = playback_of(vec![av1, audio], None);
+        let avc_only = hls::HlsOptions {
+            codecs: vec!["avc1".into(), "mp4a".into()],
+            ..Default::default()
+        };
+        assert!(!has_address(&av1_only, &avc_only));
+
+        // A live playback has no generated VOD master; its progressive stream is the asset.
+        let mut live = playback_of(
+            vec![
+                format("137", "video_only", "video/mp4", "https://v.example/137"),
+                format("140", "audio_only", "audio/mp4", "https://v.example/140"),
+                format("18", "progressive", "video/mp4", "https://v.example/18"),
+            ],
+            None,
+        );
+        live.is_live = true;
+        let chosen = choose(&live, &hls::HlsOptions::default()).unwrap();
+        assert_eq!(chosen.kind, "progressive");
+        assert_eq!(chosen.url, "https://v.example/18");
     }
 }
