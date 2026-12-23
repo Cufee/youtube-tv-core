@@ -150,7 +150,12 @@ initial data's `microformatDataRenderer` (`publishDate` / `uploadDate`), the pag
 visible date (`videoPrimaryInfoRenderer.dateText`, as an ISO date with no `published_at`).
 The kind comes from the page itself: a movie category is `movie`, a `/shorts/{id}` canonical
 address is `short` (`shorts_url`), eligible portrait formats are `short`, and a page with a
-date is `video` (`page_metadata`).
+date is `video` (`page_metadata`). When the TV player answer and the page still lack a
+timestamped date or a Shorts/movie kind, `video` asks the anonymous WEB client's player for
+its `microformat` (`publishDate`, `category`, `isShortsEligible`, `liveBroadcastDetails`),
+which carries them even when its own playback is refused, and fills the publish date and kind
+from it against the TV answer's formats (`sources` adds `web_microformat`). `parts: ["player"]`
+skips this request too.
 A video YouTube refuses is a successful answer carrying its `availability`. `video_id` is 11
 characters and `channel_id` is `UC` plus 22; anything else returns `invalid_input`.
 
@@ -182,8 +187,10 @@ and `microformat` (and which microformat fields), whether `ytInitialData` is pre
 `data_display_date` and its `data_date_format`, whether the
 canonical and `og:url` links name this video or a `/shorts/` one, whether `datePublished` or
 `uploadDate` structured metadata or a JSON-LD `VideoObject` for this video is present, which
-source supplied the date, and the resulting `published_date`, `published_at` and
-`content_kind`. It exposes no page text, URL, visitor data or media address.
+source supplied the date, the anonymous WEB microformat's fields (`web_microformat_used` and
+`web_microformat_has_*`), and the resulting `published_date`, `published_at` and
+`content_kind`. `date_source` adds `display_date` and `web_microformat`. It exposes no page
+text, URL, visitor data or media address.
 
 `parse_cards` returns `{id, title?, channel_id?, channel_title?, duration_seconds?, thumbnails,
 view_count_label?, published_label?, resume_percent?, content_kind, content_type?, is_playable?,

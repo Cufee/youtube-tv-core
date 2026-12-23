@@ -2858,6 +2858,7 @@ fn watch_page_diag_returns_only_structural_flags_and_public_facts() {
                 || key.starts_with("microformat_")
                 || key.starts_with("data_")
                 || key.starts_with("page_")
+                || key.starts_with("web_microformat_")
                 || key.starts_with("page_ld_json"),
             "unexpected key {key}"
         );
@@ -2926,6 +2927,112 @@ fn watch_page_matches_a_json_ld_object_on_any_video_identity_it_carries() {
     // A date-only JSON-LD value is not a timestamped publish date, so it is not used.
     let date_only = r#"{"@type":"VideoObject","embedUrl":"https://www.youtube.com/embed/short_clip1","uploadDate":"2026-11-23"}"#;
     assert!(page_for(date_only).published_date.is_none());
+}
+
+#[test]
+fn video_fills_the_proxy_variant_from_the_web_microformat() {
+    // The TV answer has no microformat and a portrait format; the proxied page shows only the
+    // visible date; the WEB answer carries the microformat that names the Short and its time.
+    let tv_player = json!({
+        "playabilityStatus": {"status": "OK"},
+        "videoDetails": {"videoId": "H4iECWYllc4", "lengthSeconds": "95"},
+        "streamingData": {"adaptiveFormats": [
+            {"itag": 137, "url": "https://stream.example.invalid/v.mp4", "mimeType": "video/mp4", "width": 1080, "height": 1920}
+        ]}
+    });
+    let page_html = format!(
+        "<html><body>{}{}</body></html>",
+        page("ytInitialPlayerResponse", &tv_player),
+        page("ytInitialData", &json!({
+            "playerOverlays": {"playerOverlayRenderer": {"videoPrimaryInfoRenderer": {"dateText": {"simpleText": "Jan 27, 2026"}}}}
+        }))
+    );
+    let web_player = json!({
+        "playabilityStatus": {"status": "UNPLAYABLE"},
+        "videoDetails": {"videoId": "H4iECWYllc4", "lengthSeconds": "95"},
+        "microformat": {"playerMicroformatRenderer": {
+            "externalVideoId": "H4iECWYllc4",
+            "publishDate": "2026-01-27T10:25:34-08:00",
+            "uploadDate": "2026-01-27T10:25:34-08:00",
+            "category": "News & Politics",
+            "isShortsEligible": true
+        }}
+    });
+    let (base_url, receiver) = mixed_server(vec![
+        (200, "application/json", json!({"responseContext": {"visitorData": "anonymous-visitor"}}).to_string()),
+        (200, "application/json", tv_player.to_string()),
+        (200, "text/html", page_html),
+        (200, "application/json", web_player.to_string()),
+    ]);
+    let answer = call(json!({"type": "video", "config": config(&base_url), "video_id": "H4iECWYllc4"}));
+    assert_eq!(answer["ok"], true, "{answer}");
+    let video = &answer["result"];
+    assert_eq!(video["published_date"], "2026-01-27T10:25:34-08:00");
+    assert_eq!(video["published_at"], 1769538334_u64);
+    assert_eq!(video["content_kind"]["kind"], "short");
+    assert_eq!(video["content_kind"]["source"], "shorts_eligible");
+    assert_eq!(video["sources"], json!(["player", "watch_page", "web_microformat"]));
+    let requests = received(&receiver, 4);
+    assert!(requests[3].contains("\"clientName\":\"WEB\""), "{}", requests[3]);
+
+    // `parts: ["player"]` stays on the TV answer alone.
+    let (base_url, receiver) = mixed_server(vec![
+        (200, "application/json", json!({"responseContext": {"visitorData": "anonymous-visitor"}}).to_string()),
+        (200, "application/json", tv_player.to_string()),
+    ]);
+    let answer = call(json!({"type": "video", "config": config(&base_url), "video_id": "H4iECWYllc4", "parts": ["player"]}));
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(answer["result"]["content_kind"]["kind"], "unknown");
+    assert_eq!(answer["result"]["published_date"], Value::Null);
+    assert_eq!(answer["result"]["sources"], json!(["player"]));
+    let _ = received(&receiver, 2);
+}
+
+#[test]
+fn watch_page_diag_reports_the_web_microformat_for_the_proxy_variant() {
+    let tv_player = json!({
+        "playabilityStatus": {"status": "OK"},
+        "videoDetails": {"videoId": "H4iECWYllc4", "lengthSeconds": "95"},
+        "streamingData": {"adaptiveFormats": [
+            {"itag": 137, "url": "https://stream.example.invalid/v.mp4", "mimeType": "video/mp4", "width": 1080, "height": 1920}
+        ]}
+    });
+    let page_html = format!(
+        "<html><body>{}{}</body></html>",
+        page("ytInitialPlayerResponse", &tv_player),
+        page("ytInitialData", &json!({
+            "playerOverlays": {"playerOverlayRenderer": {"videoPrimaryInfoRenderer": {"dateText": {"simpleText": "Jan 27, 2026"}}}}
+        }))
+    );
+    let web_player = json!({
+        "playabilityStatus": {"status": "UNPLAYABLE"},
+        "videoDetails": {"videoId": "H4iECWYllc4", "lengthSeconds": "95"},
+        "microformat": {"playerMicroformatRenderer": {
+            "externalVideoId": "H4iECWYllc4",
+            "publishDate": "2026-01-27T10:25:34-08:00",
+            "uploadDate": "2026-01-27T10:25:34-08:00",
+            "category": "News & Politics",
+            "isShortsEligible": true
+        }}
+    });
+    let (base_url, _receiver) = mixed_server(vec![
+        (200, "application/json", json!({"responseContext": {"visitorData": "anonymous-visitor"}}).to_string()),
+        (200, "application/json", tv_player.to_string()),
+        (200, "text/html", page_html),
+        (200, "application/json", web_player.to_string()),
+    ]);
+    let answer = call(json!({"type": "watch_page_diag", "config": config(&base_url), "video_id": "H4iECWYllc4"}));
+    assert_eq!(answer["ok"], true, "{answer}");
+    let diag = &answer["result"];
+    assert_eq!(diag["date_source"], "web_microformat");
+    assert_eq!(diag["published_at"], 1769538334_u64);
+    assert_eq!(diag["content_kind"]["kind"], "short");
+    assert_eq!(diag["content_kind"]["source"], "shorts_eligible");
+    assert_eq!(diag["web_microformat_used"], true);
+    assert_eq!(diag["web_microformat_has_publish_date"], true);
+    assert_eq!(diag["web_microformat_has_category"], true);
+    assert_eq!(diag["web_microformat_has_shorts_eligible"], true);
+    assert_eq!(diag["sources"], json!(["player", "watch_page", "web_microformat"]));
 }
 
 #[test]

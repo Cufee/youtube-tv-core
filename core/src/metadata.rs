@@ -152,8 +152,114 @@ pub fn video(
             sources.push("watch_page".into());
         }
     }
+    // A TV player answer can omit the microformat, and a page reached through some proxies
+    // carries only a visible date. The anonymous WEB client's answer carries the microformat
+    // (a timestamped publish date, category, Shorts eligibility, live broadcast details) even
+    // when its own playback is refused, so it fills what the TV answer and the page lack.
+    // It is a player request, so `parts: ["player"]` skips it along with the watch page.
+    if parts.watch_page
+        && parts.details
+        && needs_web_microformat(&record)
+        && !deadline::expired()
+        && fill_from_web_microformat(config, video_id, &mut record)
+    {
+        sources.push("web_microformat".into());
+    }
     record.sources = sources;
     Ok(record)
+}
+
+/// Whether the record still lacks a timestamped date or a kind the page alone cannot give.
+fn needs_web_microformat(record: &Video) -> bool {
+    record.published_at.is_none()
+        || record.content_kind.is_unknown()
+        || record.content_kind.source.as_deref() == Some("page_metadata")
+}
+
+/// Asks the anonymous WEB client for the video's microformat and fills what the TV answer and
+/// the watch page left open: a timestamped publish date, and the kind from the WEB
+/// microformat against the formats the TV answer carries. A failed request leaves the record
+/// as it was. Returns whether anything was filled.
+fn fill_from_web_microformat(config: &Config, video_id: &str, record: &mut Video) -> bool {
+    let Ok(answer) = innertube::web_metadata(config, video_id) else {
+        return false;
+    };
+    fill_from_web_microformat_answer(&answer, video_id, record)
+}
+
+fn fill_from_web_microformat_answer(answer: &Value, video_id: &str, record: &mut Video) -> bool {
+    let Ok(web) = playback::parse_player_with_id(answer, Some(video_id)) else {
+        return false;
+    };
+    let mut filled = false;
+    if record.published_at.is_none() && web.published_at.is_some() {
+        record.published_date = web.published_date;
+        record.published_at = web.published_at;
+        filled = true;
+    }
+    // The WEB answer can be refused playback and carry no formats, so the kind is read from
+    // its microformat and live flags against the TV answer's formats.
+    let microformat = &answer["microformat"]["playerMicroformatRenderer"];
+    let live_details = &microformat["liveBroadcastDetails"];
+    let is_live_content = web.is_live_content || record.is_live_content;
+    let is_live = web.is_live || live_details["isLiveNow"].as_bool().unwrap_or(false);
+    let is_upcoming = playback::upcoming(
+        None,
+        is_live_content,
+        live_details,
+        &record.availability.status,
+    );
+    let formats = record
+        .formats
+        .iter()
+        .map(|format| playback::StreamFormat {
+            itag: format.itag.clone(),
+            url: None,
+            cipher: None,
+            mime_type: format.mime_type.clone(),
+            width: format.width,
+            height: format.height,
+            fps: format.fps,
+            bitrate: format.bitrate,
+            average_bitrate: None,
+            approx_duration_ms: format.approx_duration_ms,
+            audio_sample_rate: None,
+            audio_channels: None,
+            init_range: None,
+            index_range: None,
+            content_length: None,
+            codecs: format.codecs.clone(),
+            content: format.content.clone(),
+            is_drc: false,
+            color_transfer: None,
+            drm_families: Vec::new(),
+            audio_track: None,
+            expires_at: None,
+        })
+        .collect::<Vec<_>>();
+    let kind = playback::content_kind(is_live_content, is_live, is_upcoming, microformat, &formats);
+    let stronger = match kind.kind.as_str() {
+        "short" | "movie" => record.content_kind.kind != kind.kind,
+        "video" => {
+            record.content_kind.is_unknown()
+                || record.content_kind.source.as_deref() == Some("page_metadata")
+        }
+        "stream" => record.content_kind.is_unknown(),
+        _ => false,
+    };
+    if stronger {
+        record.content_kind = kind;
+        filled = true;
+    }
+    if is_upcoming && !record.is_upcoming {
+        record.is_upcoming = true;
+        filled = true;
+    }
+    if is_live && !record.is_live {
+        record.is_live = true;
+        filled = true;
+    }
+    filled
 }
 
 /// Which watch-page fields to merge into the player answer.
@@ -876,6 +982,13 @@ pub struct WatchPageDiagnostics {
     pub date_source: String,
     /// Whether `watch_page` accepted the page for this video.
     pub page_accepted: bool,
+    /// Whether the anonymous WEB client's microformat supplied a missing date or kind.
+    pub web_microformat_used: bool,
+    pub web_microformat_has_publish_date: bool,
+    pub web_microformat_has_upload_date: bool,
+    pub web_microformat_has_category: bool,
+    pub web_microformat_has_shorts_eligible: bool,
+    pub web_microformat_has_live_broadcast_details: bool,
 }
 
 /// The same lookup as `video`, with the watch page reduced to allowlisted structural flags.
@@ -911,6 +1024,18 @@ pub fn watch_page_diagnostics(
         }
         html = body;
     }
+    let mut web_used = false;
+    let mut web_microformat = Value::Null;
+    if needs_web_microformat(&record)
+        && !deadline::expired()
+        && let Ok(web_answer) = innertube::web_metadata(config, video_id)
+    {
+        web_microformat = web_answer["microformat"]["playerMicroformatRenderer"].clone();
+        if fill_from_web_microformat_answer(&web_answer, video_id, &mut record) {
+            web_used = true;
+            sources.push("web_microformat".into());
+        }
+    }
     let data = embedded_json(&html, "ytInitialData").unwrap_or(Value::Null);
     let canonical = page_link(&html, "<link rel=\"canonical\" href=\"");
     let og_url = page_link(&html, "<meta property=\"og:url\" content=\"");
@@ -937,6 +1062,10 @@ pub fn watch_page_diagnostics(
         "itemprop_upload_date"
     } else if ld_video.is_some() {
         "ld_json"
+    } else if web_used && record.published_at.is_some() {
+        "web_microformat"
+    } else if data_display_date(&data).is_some() {
+        "display_date"
     } else {
         "none"
     };
@@ -996,6 +1125,13 @@ pub fn watch_page_diagnostics(
         page_ld_json_names_video: ld_names_video,
         date_source: date_source.to_string(),
         page_accepted,
+        web_microformat_used: web_used,
+        web_microformat_has_publish_date: web_microformat["publishDate"].is_string(),
+        web_microformat_has_upload_date: web_microformat["uploadDate"].is_string(),
+        web_microformat_has_category: web_microformat["category"].is_string(),
+        web_microformat_has_shorts_eligible: web_microformat["isShortsEligible"].is_boolean(),
+        web_microformat_has_live_broadcast_details: web_microformat["liveBroadcastDetails"]
+            .is_object(),
     })
 }
 

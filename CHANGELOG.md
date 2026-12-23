@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.23
+
+- When the TV player answer and the watch page still lack a timestamped publish date or a
+  Shorts/movie kind (a proxied watch page carries only the visible date), `video` asks the
+  anonymous WEB client's player for its `microformat` and fills the publish date and kind from
+  it against the TV answer's formats. `sources` adds `web_microformat`; `parts: ["player"]`
+  skips it.
+- `watch_page_diag` reports the WEB microformat flags (`web_microformat_used`,
+  `web_microformat_has_*`) and `date_source` adds `display_date` and `web_microformat`.
+
 ## 0.9.22
 
 - Solver stack: the QuickJS stack is 4 MB on a 16 MB worker thread. 1 MB overflowed on the

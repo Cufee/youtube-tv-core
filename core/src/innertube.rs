@@ -353,6 +353,39 @@ const ANONYMOUS_PROFILE: ClientProfile<'static> = ClientProfile {
     referer: None,
 };
 
+/// The anonymous WEB client's player answer carries the `microformat` (publish date,
+/// category, Shorts eligibility, live broadcast details) that the TV answer can omit, even
+/// when its own playability is UNPLAYABLE. Only the microformat is read from it.
+const WEB_CLIENT_NUMBER: &str = "1";
+const WEB_CLIENT_VERSION: &str = "2.20241201.00.00";
+const WEB_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+/// Asks the anonymous WEB client for a video's player answer, for its microformat alone.
+/// The request stays direct, like every player request, and never carries a credential.
+pub fn web_metadata(config: &Config, video_id: &str) -> Result<Value> {
+    let context = json!({"client": {
+        "clientName": "WEB",
+        "clientVersion": WEB_CLIENT_VERSION,
+        "hl": "en",
+        "gl": "US",
+    }});
+    let body = merge_context(
+        &json!({
+            "videoId": video_id,
+            "contentCheckOk": true,
+            "racyCheckOk": true,
+        }),
+        context,
+    );
+    let profile = ClientProfile {
+        number: WEB_CLIENT_NUMBER,
+        version: WEB_CLIENT_VERSION,
+        user_agent: WEB_USER_AGENT,
+        referer: Some("https://www.youtube.com/"),
+    };
+    send(config, None, "player", &body, "", &profile, false)
+}
+
 /// Asks for a page of YouTube's TV catalog: home, subscriptions, a channel, a playlist, or a
 /// continuation. `body` carries the browse id, params or continuation the TV app sends.
 pub fn browse(
