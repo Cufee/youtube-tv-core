@@ -69,10 +69,13 @@ Call `yttv_player_call` with:
   address for up to `retry_ms` (default 20000, bounded by the operation deadline) because
   YouTube accepts a fresh answer's addresses a few seconds after issuing them; the pause
   between attempts is at most 700 ms and at most half the remaining window, no attempt starts
-  once the window is spent, and a retry's timeout is capped to the remaining window. Any
-  other refusal is final at once. A refusal is a successful answer with
-  `served: false` and its last HTTP `status` (`attempts` says how many requests were made);
-  a transport failure is that error; the address itself is never returned
+  once the window is spent, and a retry's timeout is capped to the remaining window. A
+  `429`'s `Retry-After` delays the next attempt by at least that many seconds; when the delay
+  does not fit in the window, no retry is made. Any other refusal is final at once. A refusal
+  is a successful answer with `served: false` and its last HTTP `status` (`attempts` says how
+  many requests were made); when a retry times out after an earlier status is known, that
+  known status stands. A transport failure is that error, with the media address left out of
+  its message; the address itself is never returned
 - `resolve`: `{type, playback, n?, signatures?, player_script?}`; network-free unless the core
   fetches the player script itself, which is bounded to one second (a changed script format
   stays inside the playback budget); a host-supplied `player_script` uses the operation's

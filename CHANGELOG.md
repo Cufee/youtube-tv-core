@@ -3,6 +3,10 @@
 ## 0.10.6
 
 Round-2 review fixes:
+- `probe`: a retry that times out after a refusal was already seen reports that refusal as
+  `served: false` instead of a `network` error; a `429`'s `Retry-After` delays the next
+  attempt (and no retry is made when the delay cannot fit in the window); a transport error
+  leaves the checked media address out of its message; docs say the 20 s default.
 - Proxy routing matches the header: the signed-in `player` request (and the TV page and
   player script it fetches) stays direct even when `proxy_url` is set; `uploads` goes
   through the proxy like other browse calls. `ureq` is a path dependency of the crate, so

@@ -567,3 +567,111 @@ fn the_typed_resolve_returns_final_addresses_without_the_c_interface() {
     let manifest = resolved.playback.hls_manifest_url.as_deref().unwrap();
     assert!(manifest.contains("/n/solved4/"), "{manifest}");
 }
+
+#[test]
+fn probe_keeps_a_known_refusal_when_a_retry_times_out() {
+    // The first answer is 403; the retry never answers (it stalls past the window). The
+    // probe reports the known 403 as served:false instead of a network error.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut bytes = [0u8; 4096];
+        let _ = stream.read(&mut bytes);
+        let response = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let _ = stream.write_all(response.as_bytes());
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = stream.read(&mut bytes);
+        // Never answer the retry.
+        std::thread::sleep(std::time::Duration::from_millis(2500));
+    });
+    let playback = json!({
+        "video_id": "v1", "duration_seconds": 60.0, "watchtime_url": null,
+        "formats": [{"itag": "18", "content": "progressive", "mime_type": "video/mp4", "url": format!("http://{address}/v18")}]
+    });
+    let probed = call(json!({"type": "probe", "playback": playback, "retry_ms": 700}));
+    assert_eq!(probed["ok"], true, "{probed}");
+    assert_eq!(probed["result"]["served"], false, "{probed}");
+    assert_eq!(probed["result"]["status"], 403, "{probed}");
+    assert_eq!(probed["result"]["attempts"], 2, "{probed}");
+}
+
+#[test]
+fn probe_honours_retry_after_and_does_not_retry_when_it_cannot_fit() {
+    // A 429 with Retry-After: 30 and a 300 ms window: the delay does not fit, so the
+    // refusal stands after one attempt instead of retrying every 700 ms.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for _ in 0..4 {
+            let Ok((mut stream, _)) = listener.accept() else { break };
+            let mut bytes = [0u8; 4096];
+            let count = stream.read(&mut bytes).unwrap();
+            sender.send(String::from_utf8_lossy(&bytes[..count]).to_string()).unwrap();
+            let response = "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 30\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    let playback = json!({
+        "video_id": "v1", "duration_seconds": 60.0, "watchtime_url": null,
+        "formats": [{"itag": "18", "content": "progressive", "mime_type": "video/mp4", "url": format!("http://{address}/v18")}]
+    });
+    let started = std::time::Instant::now();
+    let probed = call(json!({"type": "probe", "playback": playback, "retry_ms": 300}));
+    assert_eq!(probed["ok"], true, "{probed}");
+    assert_eq!(probed["result"]["served"], false, "{probed}");
+    assert_eq!(probed["result"]["status"], 429, "{probed}");
+    assert_eq!(probed["result"]["attempts"], 1, "{probed}");
+    assert!(started.elapsed() < std::time::Duration::from_millis(250), "{:?}", started.elapsed());
+    let _ = receiver.recv_timeout(std::time::Duration::from_millis(50));
+
+    // With a window that fits Retry-After: 1, the retry waits about a second and succeeds.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for status in ["429 Too Many Requests\r\nRetry-After: 1", "206 Partial Content"] {
+            let Ok((mut stream, _)) = listener.accept() else { break };
+            let mut bytes = [0u8; 4096];
+            let count = stream.read(&mut bytes).unwrap();
+            sender.send(String::from_utf8_lossy(&bytes[..count]).to_string()).unwrap();
+            let response = format!("HTTP/1.1 {status}\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbody");
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    let playback = json!({
+        "video_id": "v1", "duration_seconds": 60.0, "watchtime_url": null,
+        "formats": [{"itag": "18", "content": "progressive", "mime_type": "video/mp4", "url": format!("http://{address}/v18")}]
+    });
+    let started = std::time::Instant::now();
+    let probed = call(json!({"type": "probe", "playback": playback, "retry_ms": 3000}));
+    assert_eq!(probed["ok"], true, "{probed}");
+    assert_eq!(probed["result"]["served"], true, "{probed}");
+    assert_eq!(probed["result"]["attempts"], 2, "{probed}");
+    let first = receiver.recv_timeout(std::time::Duration::from_secs(1)).unwrap();
+    let _ = first;
+    assert!(started.elapsed() >= std::time::Duration::from_millis(900), "{:?}", started.elapsed());
+}
+
+#[test]
+fn a_probe_transport_error_does_not_carry_the_media_address() {
+    // A refused port: the transport failure names no media address.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let url = format!("http://{address}/secret-path/v18?signature=abc");
+    let playback = json!({
+        "video_id": "v1", "duration_seconds": 60.0, "watchtime_url": null,
+        "formats": [{"itag": "18", "content": "progressive", "mime_type": "video/mp4", "url": url}]
+    });
+    let probed = call(json!({"type": "probe", "playback": playback}));
+    assert_eq!(probed["ok"], false, "{probed}");
+    let message = probed["error"]["message"].as_str().unwrap();
+    assert!(!message.contains("secret-path"), "{message}");
+    assert!(!message.contains(&address.to_string()), "{message}");
+    assert!(!message.contains("signature=abc"), "{message}");
+}

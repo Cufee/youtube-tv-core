@@ -101,11 +101,14 @@ fn choose(playback: &Playback, options: &hls::HlsOptions) -> Option<Chosen> {
 
 /// Checks the one address a player would open, with a small range request and the playback's
 /// `request_headers`. A 403 or 429 on a freshly issued address is retried on the same
-/// address every 700 ms for up to `retry` (default 12 s, bounded by the operation's
+/// address every 700 ms for up to `retry` (default 20 s, bounded by the operation's
 /// deadline) before it counts as unserved, because YouTube accepts a fresh answer's addresses
-/// a few seconds after issuing them. Any other refusal is final at once. A refusal is a
-/// successful answer with `served: false` and its last HTTP status; a transport failure is
-/// that error. A playback with no eligible address is `served: false` with nothing checked.
+/// a few seconds after issuing them. A 429's `Retry-After` delays the next attempt; when the
+/// delay does not fit in the window, the refusal stands. Any other refusal is final at once.
+/// A refusal is a successful answer with `served: false` and its last HTTP status; when a
+/// retry times out after an earlier status is known, that known status stands. A transport
+/// failure is that error, with the media address left out. A playback with no eligible
+/// address is `served: false` with nothing checked.
 pub fn probe(
     config: &Config,
     playback: &Playback,
@@ -126,6 +129,7 @@ pub fn probe(
     let started = Instant::now();
     let mut attempts = 0u32;
     let mut last_status: Option<u16> = None;
+    let mut not_before: Option<Instant> = None;
     let status = loop {
         // The retry budget bounds when a request may start and how long it may take: once
         // the window is spent (or the operation's deadline is near), no new attempt starts.
@@ -150,10 +154,17 @@ pub fn probe(
         for (name, value) in &playback.request_headers {
             request = request.set(name, value);
         }
-        let status = match request.call() {
-            Ok(response) => response.status(),
-            Err(ureq::Error::Status(status, _)) => status,
-            Err(error) => return Err(Error::from(error)),
+        let (status, retry_after) = match request.call() {
+            Ok(response) => (response.status(), retry_after(&response)),
+            Err(ureq::Error::Status(status, response)) => (status, retry_after(&response)),
+            Err(error) => {
+                // A retry that ran out of time leaves the refusal already seen standing; a
+                // first attempt that never answered is a transport failure.
+                return match last_status {
+                    Some(known) => Ok(finish(chosen, known, attempts, false)),
+                    None => Err(strip_address(Error::from(error), &chosen.url)),
+                };
+            }
         };
         last_status = Some(status);
         let served = (200..300).contains(&status);
@@ -161,9 +172,22 @@ pub fn probe(
         if served || !retryable || started.elapsed() >= retry || deadline::expired() {
             break status;
         }
+        // A 429's Retry-After says how long to wait before asking again; when it does not
+        // fit in the remaining window, no retry can help.
+        let now = Instant::now();
+        if let Some(delay) = retry_after {
+            let next = now + delay;
+            let retry_end = started + retry;
+            let deadline_end = deadline::remaining().map(|left| now + left);
+            let fits = next < retry_end && deadline_end.is_none_or(|end| next < end);
+            if !fits {
+                break status;
+            }
+            not_before = Some(next);
+        }
         // Pause at most half the remaining window (and never more than RETRY_INTERVAL), so a
         // short window still fits at least one retry and the last request starts with time
-        // left for it.
+        // left for it. A Retry-After sets a floor.
         let left = retry.saturating_sub(started.elapsed());
         let pause = left
             .min(RETRY_INTERVAL)
@@ -172,23 +196,34 @@ pub fn probe(
             Some(remaining) => pause.min(remaining),
             None => pause,
         };
+        let mut pause = pause;
+        if let Some(at) = not_before {
+            let wait = at.saturating_duration_since(Instant::now());
+            pause = pause.max(wait);
+            // The Retry-After delay must fit before the window closes.
+            let window_end = started + retry;
+            if Instant::now() + pause >= window_end
+                || deadline::remaining().is_some_and(|left| left <= pause)
+            {
+                break status;
+            }
+        }
         if pause.is_zero() {
             break status;
         }
         std::thread::sleep(pause);
+        not_before = None;
         // After the pause, only retry while some budget remains.
         let after = retry.saturating_sub(started.elapsed());
         if after.is_zero() || deadline::expired() {
             break status;
         }
-        if let Some(remaining) = deadline::remaining()
-            && remaining.is_zero()
-        {
-            break status;
-        }
     };
-    let served = (200..300).contains(&status);
-    Ok(Probe {
+    Ok(finish(chosen, status, attempts, (200..300).contains(&status)))
+}
+
+fn finish(chosen: Chosen, status: u16, attempts: u32, served: bool) -> Probe {
+    Probe {
         served,
         kind: chosen.kind.to_string(),
         itag: chosen.itag.clone(),
@@ -199,7 +234,25 @@ pub fn probe(
             status: Some(status),
         }],
         attempts,
-    })
+    }
+}
+
+/// The `Retry-After` delay of a refusal, in seconds, when the server names one.
+fn retry_after(response: &ureq::Response) -> Option<Duration> {
+    let value = response.header("Retry-After")?.trim();
+    value.parse::<u64>().ok().map(Duration::from_secs)
+}
+
+/// A transport error with the checked media address left out, since a refusal is reported
+/// only as public facts (kind, itag, status) and never the address itself.
+fn strip_address(error: Error, url: &str) -> Error {
+    let Error::Transport(message) = error else {
+        return error;
+    };
+    // ureq formats a transport error as `<kind>: <message>: <url>`; drop the address and
+    // keep the reason.
+    let message = message.replace(url, "").trim_end_matches([':', ' ']).to_string();
+    Error::Transport(if message.is_empty() { "the request failed".into() } else { message })
 }
 
 /// Whether the playback has any address a player could open.
