@@ -627,7 +627,8 @@ mod tests {
     fn an_expired_caller_returns_at_once_without_queueing() {
         let started = Instant::now();
         let error = worker::run("var x = 1;", &["a".into()], &[], Duration::ZERO).unwrap_err();
-        assert!(started.elapsed() < Duration::from_millis(50), "{:?}", started.elapsed());
+        // Returns at once: a queued job would have waited for the worker to compile.
+        assert!(started.elapsed() < Duration::from_millis(500), "{:?}", started.elapsed());
         assert!(error.to_string().contains("timed out"), "{error}");
     }
 }

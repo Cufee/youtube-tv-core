@@ -298,9 +298,10 @@ fn connect_inner(
     let retryable = unit.is_retryable(&body);
 
     // send the body (which can be empty now depending on redirects). The write timeout is
-    // refreshed before the body so a slow reader cannot hold the send past the deadline.
+    // refreshed before the body and before every write, so a slow reader cannot hold the
+    // send past the deadline.
     set_write_timeout(unit, &stream)?;
-    body::send_body(body, unit.is_chunked, &mut stream)?;
+    body::send_body(body, unit.is_chunked, &mut stream, unit.deadline)?;
 
     // start reading the response to process cookies and redirects.
     // TODO: this unit.clone() bothers me. At this stage, we're not

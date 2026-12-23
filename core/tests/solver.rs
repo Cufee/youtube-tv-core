@@ -118,17 +118,22 @@ fn a_cold_compile_finishes_after_the_caller_stops_waiting_and_leaves_the_script_
     assert!(started.elapsed() < Duration::from_millis(300), "{:?}", started.elapsed());
     assert!(error.to_string().contains("timed out"), "{error:?}");
     // The worker finishes the compile on its own; the script becomes warm shortly after.
+    // In a debug build the compile can take several seconds, so wait up to the worker's own
+    // compile budget.
     let wait_started = Instant::now();
-    while !solver::is_warm(&script) && wait_started.elapsed() < Duration::from_secs(5) {
+    while !solver::is_warm(&script) && wait_started.elapsed() < Duration::from_secs(30) {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(solver::is_warm(&script), "the cold compile did not finish in the worker");
+    // The next call is a warm solve: it does not recompile, so it is much faster than the
+    // cold compile that just finished.
     let warm_started = Instant::now();
     let solved = solver::solve(&script, &["x".into()], &[]).unwrap();
     assert_eq!(solved.n.get("x").map(String::as_str), Some("x_1"));
     assert!(
-        warm_started.elapsed() < Duration::from_millis(500),
-        "the second call was not a warm solve: {:?}",
-        warm_started.elapsed()
+        warm_started.elapsed() < wait_started.elapsed().max(Duration::from_millis(1)),
+        "the second call recompiled: {:?} against a {:?} cold compile",
+        warm_started.elapsed(),
+        wait_started.elapsed()
     );
 }

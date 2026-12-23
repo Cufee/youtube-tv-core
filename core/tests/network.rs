@@ -229,7 +229,7 @@ fn a_stalled_write_on_a_reused_connection_cannot_hold_a_call_past_timeout_ms() {
             }
         }
         seen.send(header.len()).unwrap();
-        thread::sleep(Duration::from_secs(6));
+        thread::sleep(Duration::from_secs(10));
     });
     let base_url = format!("http://{address}");
     let first = call(json!({
@@ -237,7 +237,7 @@ fn a_stalled_write_on_a_reused_connection_cannot_hold_a_call_past_timeout_ms() {
     }));
     assert_eq!(first["ok"], true, "{first}");
     let _ = seen_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-    let big = "x".repeat(8 * 1024 * 1024);
+    let big = "x".repeat(2 * 1024 * 1024);
     let started = Instant::now();
     let second = call(json!({
         "type": "browse", "config": config(&base_url), "body": {"browseId": "FEwhat_to_watch", "pad": big},

@@ -137,16 +137,44 @@ fn copy_chunked<R: Read, W: Write>(reader: &mut R, writer: &mut W) -> io::Result
     }
 }
 
-/// Helper to send a body, either as chunked or not.
+/// A writer that keeps the socket's write timeout at the time left until `deadline` before
+/// every write, and fails once the deadline has passed. A socket write timeout applies to a
+/// single `write()` call, so a large body sent in many partial writes could otherwise run
+/// well past the request's deadline.
+struct DeadlineWriter<'a> {
+    stream: &'a mut Stream,
+    deadline: Option<std::time::Instant>,
+}
+
+impl Write for DeadlineWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if let Some(deadline) = self.deadline {
+            let left = deadline
+                .checked_duration_since(std::time::Instant::now())
+                .ok_or_else(|| crate::stream::io_err_timeout("timed out writing request".to_string()))?;
+            self.stream.set_write_timeout(Some(left))?;
+        }
+        self.stream.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
+}
+
+/// Helper to send a body, either as chunked or not. `deadline` is the request's whole-call
+/// deadline; every write is bounded by the time left until it.
 pub(crate) fn send_body(
     mut body: SizedReader,
     do_chunk: bool,
     stream: &mut Stream,
+    deadline: Option<std::time::Instant>,
 ) -> io::Result<()> {
+    let mut writer = DeadlineWriter { stream, deadline };
     if do_chunk {
-        copy_chunked(&mut body.reader, stream)?;
+        copy_chunked(&mut body.reader, &mut writer)?;
     } else {
-        copy(&mut body.reader, stream)?;
+        copy(&mut body.reader, &mut writer)?;
     };
 
     Ok(())
