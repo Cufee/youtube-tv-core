@@ -1,0 +1,255 @@
+use serde_json::{Value, json};
+use std::ffi::{CStr, CString};
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::thread;
+use youtube_tv_core::ffi::{yttv_control_call, yttv_player_call, yttv_string_free};
+
+fn call(request: Value) -> Value {
+    let player = matches!(
+        request["type"].as_str(),
+        Some("player" | "parse_player" | "n_parameters" | "replace_n" | "hls_master" | "resolve")
+    );
+    let request = CString::new(request.to_string()).unwrap();
+    let pointer = unsafe {
+        if player {
+            yttv_player_call(request.as_ptr())
+        } else {
+            yttv_control_call(request.as_ptr())
+        }
+    };
+    assert!(!pointer.is_null());
+    let answer = unsafe { CStr::from_ptr(pointer) }
+        .to_str()
+        .unwrap()
+        .to_string();
+    unsafe { yttv_string_free(pointer) };
+    serde_json::from_str(&answer).unwrap()
+}
+
+fn format(itag: &str, content: &str, mime: &str) -> Value {
+    json!({
+        "itag": itag,
+        "url": format!("https://stream.example.invalid/{itag}.mp4"),
+        "mime_type": mime,
+        "content": content,
+        "bitrate": 128_000,
+        "init_range": "0-599",
+        "index_range": "600-899",
+        "content_length": 900_000
+    })
+}
+
+fn hls(formats: Value, duration: f64) -> Value {
+    call(json!({
+        "type": "hls_master",
+        "playback": {
+            "video_id": "v1",
+            "duration_seconds": duration,
+            "formats": formats,
+            "watchtime_url": null
+        }
+    }))
+}
+
+#[test]
+fn hls_chooses_the_default_audio_and_skips_broken_ranges() {
+    let mut german = format("141", "audio_only", "audio/mp4");
+    german["audio_track"] = json!({"id": "de.4", "language_code": "de", "label": "German",
+        "is_default": false, "is_original": false, "is_dubbed": true});
+    let mut english = format("140", "audio_only", "audio/mp4");
+    english["audio_track"] = json!({"id": "en.4", "language_code": "en", "label": "English",
+        "is_default": true, "is_original": true, "is_dubbed": false});
+    let mut broken = format("139", "audio_only", "audio/mp4");
+    broken["init_range"] = json!("1@0");
+    let mut video = format("137", "video_only", "video/mp4; codecs=\"avc1.640028\"");
+    video["width"] = json!(1920);
+    video["height"] = json!(1080);
+    let mut duplicate = format("137", "video_only", "video/mp4; codecs=\"avc1.4D401F\"");
+    duplicate["width"] = json!(1280);
+    duplicate["height"] = json!(720);
+    let mut sparse = format("136", "video_only", "video/mp4");
+    sparse["width"] = Value::Null;
+    sparse["height"] = Value::Null;
+    sparse["codecs"] = Value::Null;
+
+    let master = hls(
+        json!([german, english, broken, video, duplicate, sparse]),
+        60.0,
+    );
+    assert_eq!(master["ok"], true, "{master}");
+    let master_text = master["result"]["master"].as_str().unwrap();
+    let media = master["result"]["media"].as_array().unwrap();
+    assert!(
+        media[0]["content"].as_str().unwrap().contains("140.mp4"),
+        "default English audio chosen: {}",
+        media[0]["content"]
+    );
+    let names = media
+        .iter()
+        .map(|item| item["name"].as_str().unwrap().to_string())
+        .collect::<Vec<_>>();
+    let unique = names.iter().collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(unique.len(), names.len(), "{names:?}");
+    // A missing optional attribute is omitted rather than written as 0 or empty.
+    assert!(
+        master_text.contains("RESOLUTION=1920x1080"),
+        "{master_text}"
+    );
+    let sparse_line = master_text
+        .lines()
+        .find(|line| {
+            line.contains("BANDWIDTH")
+                && !line.contains("RESOLUTION=1920x1080")
+                && !line.contains("RESOLUTION=1280x720")
+        })
+        .unwrap();
+    assert!(!sparse_line.contains("RESOLUTION="), "{sparse_line}");
+    assert!(!sparse_line.contains("CODECS=\"\""), "{sparse_line}");
+}
+
+#[test]
+fn hls_rejects_a_missing_or_nonpositive_duration() {
+    let audio = format("140", "audio_only", "audio/mp4");
+    let mut video = format("137", "video_only", "video/mp4");
+    video["width"] = json!(1920);
+    video["height"] = json!(1080);
+    assert_eq!(hls(json!([audio.clone(), video.clone()]), 0.0)["ok"], false);
+    assert_eq!(hls(json!([audio, video]), f64::NAN)["ok"], false);
+}
+
+#[test]
+fn a_started_stream_with_an_end_is_not_upcoming() {
+    // Live content, not live now, no end time, but its start is already in the past.
+    let answer = call(json!({"type": "parse_player", "json": {
+        "playabilityStatus": {"status": "OK"},
+        "videoDetails": {"videoId": "v1", "lengthSeconds": "3600", "isLiveContent": true},
+        "microformat": {"playerMicroformatRenderer": {"liveBroadcastDetails": {
+            "isLiveNow": false,
+            "startTimestamp": "2025-01-01T00:00:00+00:00"
+        }}}
+    }}));
+    assert_eq!(answer["result"]["is_upcoming"], false, "{answer}");
+    assert_eq!(answer["result"]["is_live_content"], true);
+    // A future broadcast with no end time is upcoming.
+    let answer = call(json!({"type": "parse_player", "json": {
+        "playabilityStatus": {"status": "LIVE_STREAM_OFFLINE"},
+        "videoDetails": {"videoId": "v1", "lengthSeconds": "0", "isLiveContent": true},
+        "microformat": {"playerMicroformatRenderer": {"liveBroadcastDetails": {
+            "isLiveNow": false, "startTimestamp": "2099-01-01T00:00:00+00:00"
+        }}}
+    }}));
+    assert_eq!(answer["result"]["is_upcoming"], true, "{answer}");
+}
+
+#[test]
+fn a_zero_duration_candidate_does_not_block_a_valid_one() {
+    let answer = call(json!({"type": "parse_player", "json": {
+        "playabilityStatus": {"status": "OK"},
+        "videoDetails": {"videoId": "v1", "lengthSeconds": "0"},
+        "microformat": {"playerMicroformatRenderer": {"lengthSeconds": "60"}}
+    }}));
+    assert_eq!(answer["result"]["duration_seconds"], 60.0);
+}
+
+#[test]
+fn identity_mismatches_are_not_reported_as_the_requested_video() {
+    // The answer names another video.
+    let answer = call(
+        json!({"type": "parse_player", "video_id": "abcdefghijk", "json": {
+            "playabilityStatus": {"status": "OK"},
+            "videoDetails": {"videoId": "zzzzzzzzzzz", "lengthSeconds": "60"}
+        }}),
+    );
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert_eq!(answer["error"]["code"], "invalid_response");
+    // An answer that is not an object is not a player answer.
+    let answer = call(json!({"type": "parse_player", "video_id": "abcdefghijk", "json": []}));
+    assert_eq!(answer["ok"], false);
+    // An OK answer with no id and a fallback is accepted as that video.
+    let answer = call(
+        json!({"type": "parse_player", "video_id": "abcdefghijk", "json": {
+            "playabilityStatus": {"status": "OK"}, "videoDetails": {"lengthSeconds": "60"}
+        }}),
+    );
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(answer["result"]["video_id"], "abcdefghijk");
+}
+
+#[test]
+fn a_channel_only_tile_is_not_a_video_card() {
+    let answer = call(json!({"type": "parse_cards", "json": {"contents": [
+        {"tileRenderer": {
+            "contentId": "UCabcdefghijklmnopqrstuv",
+            "onSelectCommand": {"browseEndpoint": {"browseId": "UCabcdefghijklmnopqrstuv"}},
+            "metadata": {"tileMetadataRenderer": {"title": {"simpleText": "A Channel"}}}
+        }},
+        {"tileRenderer": {
+            "contentId": "abcdefghijk",
+            "onSelectCommand": {"watchEndpoint": {"videoId": "abcdefghijk"}},
+            "metadata": {"tileMetadataRenderer": {"title": {"simpleText": "A Video"}}}
+        }}
+    ]}}));
+    assert_eq!(answer["ok"], true);
+    let cards = answer["result"].as_array().unwrap();
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    assert_eq!(cards[0]["id"], "abcdefghijk");
+}
+
+#[test]
+fn an_empty_watch_page_does_not_erase_a_known_kind() {
+    let player = json!({
+        "playabilityStatus": {"status": "OK"},
+        "videoDetails": {"videoId": "v1", "lengthSeconds": "60"},
+        "microformat": {"playerMicroformatRenderer": {"category": "Science & Technology"}}
+    });
+    let html = "<html><script>var ytInitialData = {};</script></html>";
+    let answer =
+        call(json!({"type": "parse_video", "json": player, "html": html, "video_id": "v1"}));
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(
+        answer["result"]["content_kind"]["kind"], "video",
+        "{answer}"
+    );
+}
+
+#[test]
+fn sign_in_states_keep_stable_codes() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        let responses = [
+            (200, json!({"error": "authorization_pending"})),
+            (428, json!({"error": "slow_down"})),
+            (400, json!({"error": "invalid_grant"})),
+        ];
+        for (status, body) in responses {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut bytes = [0; 4096];
+            let _ = stream.read(&mut bytes);
+            let body = body.to_string();
+            let text = format!(
+                "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(text.as_bytes()).unwrap();
+            stream.flush().unwrap();
+            // Let the client read the answer before the connection closes.
+            thread::sleep(std::time::Duration::from_millis(30));
+        }
+    });
+    let config = json!({"auth_base_url": format!("http://{address}"), "site_base_url": format!("http://{address}")});
+    let pending = call(json!({"type": "exchange", "config": config, "device_code": "code"}));
+    assert_eq!(
+        pending["error"]["code"], "authorization_pending",
+        "{pending}"
+    );
+    let slow = call(json!({"type": "exchange", "config": config, "device_code": "code"}));
+    assert_eq!(slow["error"]["code"], "slow_down", "{slow}");
+    let refused = call(json!({
+        "type": "credential_renew", "config": config,
+        "credential": {"access_token": "a", "refresh_token": "r", "expires_at": 1}
+    }));
+    assert_eq!(refused["error"]["code"], "auth_required", "{refused}");
+    assert_eq!(refused["error"]["status"], 400);
+}

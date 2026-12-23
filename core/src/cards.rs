@@ -226,10 +226,19 @@ fn tile(tile: &Value) -> Option<Card> {
     }
     let on_select = &tile["onSelectCommand"];
     let reel = on_select["reelWatchEndpoint"]["videoId"].as_str();
-    let id = on_select["watchEndpoint"]["videoId"]
+    let watch = on_select["watchEndpoint"]["videoId"].as_str();
+    // A tile with no watch or reel endpoint whose target is a channel is a channel tile, not
+    // a video card; its content id is the `UC...` channel id.
+    let browse_channel = on_select["browseEndpoint"]["browseId"]
         .as_str()
+        .is_some_and(|id| id.starts_with("UC"));
+    if watch.is_none() && reel.is_none() && browse_channel {
+        return None;
+    }
+    let id = watch
         .or(reel)
-        .or_else(|| tile["contentId"].as_str())?;
+        .or_else(|| tile["contentId"].as_str())
+        .filter(|id| watch.is_some() || reel.is_some() || !id.starts_with("UC"))?;
     let overlays = header["thumbnailOverlays"]
         .as_array()
         .cloned()

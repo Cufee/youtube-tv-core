@@ -123,6 +123,7 @@ fn response(result: Result<Value>) -> *mut c_char {
                 Error::InvalidInput(_) => ("invalid_input", None),
                 Error::AuthenticationRequired { status } => ("auth_required", *status),
                 Error::Internal(_) => ("internal", None),
+                Error::SignIn { code, .. } => (*code, None),
             };
             json!({"ok": false, "error": {"code": code, "message": error.to_string(), "status": status}}).to_string()
         }

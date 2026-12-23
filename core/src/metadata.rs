@@ -403,12 +403,13 @@ pub fn watch_page(html: &str, video_id: &str) -> Option<WatchPage> {
     let is_live_content = details["isLiveContent"].as_bool().unwrap_or(false);
     let is_live = live_details["isLiveNow"].as_bool().unwrap_or(false)
         || details["isLive"].as_bool().unwrap_or(false);
-    // An archived stream reports `isLiveNow: false` and an end time; only a broadcast with
-    // no end time has yet to start.
-    let is_upcoming = details["isUpcoming"].as_bool().unwrap_or(false)
-        || (is_live_content
-            && live_details["isLiveNow"].as_bool() == Some(false)
-            && live_details["endTimestamp"].is_null());
+    let status = player["playabilityStatus"]["status"].as_str().unwrap_or("");
+    let is_upcoming = playback::upcoming(
+        details["isUpcoming"].as_bool(),
+        is_live_content,
+        live_details,
+        status,
+    );
     let scheduled_start = timestamp(live_details["startTimestamp"].as_str());
     // Chapters and storyboards may live in either embedded object; combine both.
     let mut combined = data.clone();
@@ -512,8 +513,15 @@ fn merge_watch_page(record: &mut Video, watch: WatchPage) {
     if record.thumbnails.is_empty() {
         record.thumbnails = watch.thumbnails;
     }
-    if record.content_kind.kind == "unknown"
-        || record.content_kind.source.as_deref() == Some("video_details")
+    // A watch page only fills a kind the player answer did not know; it never replaces a
+    // known kind with `unknown` or a weaker one.
+    if record.content_kind.is_unknown() && !watch.content_kind.is_unknown() {
+        record.content_kind = watch.content_kind;
+    } else if record.content_kind.source.as_deref() == Some("video_details")
+        && matches!(
+            watch.content_kind.kind.as_str(),
+            "movie" | "short" | "stream"
+        )
     {
         record.content_kind = watch.content_kind;
     }
@@ -560,6 +568,12 @@ pub fn parse_channel(
 
 /// A channel from a TV `browse` answer with channel params.
 pub fn channel_browse(answer: &Value, channel_id: &str) -> Option<Channel> {
+    // A browse answer whose channel metadata names another channel is about that channel.
+    let external = first_descendant(answer, "channelMetadataRenderer")
+        .and_then(|metadata| metadata["externalId"].as_str());
+    if external.is_some_and(|external| external != channel_id) {
+        return None;
+    }
     let mut channel = Channel {
         id: channel_id.to_string(),
         title: None,

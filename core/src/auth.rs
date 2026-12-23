@@ -165,13 +165,33 @@ pub fn decode_credential(encoded: &str) -> Result<Credential> {
     serde_json::from_value(envelope["credential"].clone()).map_err(|_| invalid())
 }
 
+/// A sign-in error from the OAuth token endpoint. The polling states keep their stable code;
+/// a refused grant means the stored credential is no longer accepted.
+fn token_error(error: &str, status: Option<u16>) -> Error {
+    match error {
+        "authorization_pending" | "slow_down" | "expired_token" | "access_denied" => {
+            Error::SignIn {
+                code: match error {
+                    "authorization_pending" => "authorization_pending",
+                    "slow_down" => "slow_down",
+                    "expired_token" => "expired_token",
+                    _ => "access_denied",
+                },
+                message: error.to_string(),
+            }
+        }
+        "invalid_grant" => Error::AuthenticationRequired { status },
+        other => Error::Api {
+            status,
+            message: other.to_string(),
+        },
+    }
+}
+
 fn token(url: &str, body: &Value) -> Result<Credential> {
     let value = post_json(url, body)?;
     if let Some(error) = value["error"].as_str() {
-        return Err(Error::Api {
-            status: None,
-            message: error.to_string(),
-        });
+        return Err(token_error(error, None));
     }
     let access_token = value["access_token"]
         .as_str()
@@ -195,7 +215,24 @@ fn post_json(url: &str, body: &Value) -> Result<Value> {
         .timeout(deadline::limit(Duration::from_secs(15))?)
         .set("Content-Type", "application/json")
         .set("Accept", "application/json")
-        .send_json(body.clone())?;
+        .send_json(body.clone());
+    let response = match response {
+        Ok(response) => response,
+        Err(ureq::Error::Status(status, response)) => {
+            // A pending device sign-in often answers HTTP 428 with the state in the JSON body.
+            let text = response.into_string().unwrap_or_default();
+            if let Ok(value) = serde_json::from_str::<Value>(&text)
+                && let Some(error) = value["error"].as_str()
+            {
+                return Err(token_error(error, Some(status)));
+            }
+            return Err(Error::Api {
+                status: Some(status),
+                message: crate::error::truncate(text),
+            });
+        }
+        Err(other) => return Err(Error::from(other)),
+    };
     let text = response
         .into_string()
         .map_err(|error| Error::Transport(error.to_string()))?;

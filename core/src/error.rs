@@ -18,6 +18,9 @@ pub enum Error {
     AuthenticationRequired { status: Option<u16> },
     /// The core failed internally; the host can keep running.
     Internal(String),
+    /// A sign-in step has a stable state the host polls on: `authorization_pending`,
+    /// `slow_down`, `expired_token` or `access_denied`.
+    SignIn { code: &'static str, message: String },
 }
 
 impl fmt::Display for Error {
@@ -42,6 +45,7 @@ impl fmt::Display for Error {
                 write!(f, "this operation requires an account credential")
             }
             Self::Internal(message) => write!(f, "the core failed internally: {message}"),
+            Self::SignIn { code, message } => write!(f, "sign-in state {code}: {message}"),
         }
     }
 }

@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.9.12
+
+- HLS: the default audio track is preferred (then original, non-dubbed, non-DRC, bitrate);
+  formats with missing or inconsistent byte ranges are skipped before selection; video
+  playlist names stay unique; unknown optional attributes are omitted; a missing or
+  non-positive duration is an error.
+- A live broadcast with an end time or a start already in the past is not upcoming; the rule
+  is shared by the player and watch-page parsers. A zero duration candidate no longer blocks
+  a valid one.
+- A player answer that names a different video than the requested one is `invalid_response`;
+  a non-object answer is rejected; the fallback id applies only to an answer about the
+  requested video.
+- A channel-only tile is not a video card; an empty watch page no longer replaces a known
+  content kind with `unknown`; a channel browse answer naming another channel is rejected.
+- Sign-in states keep stable codes: `authorization_pending`, `slow_down`, `expired_token`,
+  `access_denied`; a refused renewal (`invalid_grant`) is `auth_required`.
+
 ## 0.9.11
 
 - `parse_channel` reads a direct WEB `ytInitialData` answer in `json` (the

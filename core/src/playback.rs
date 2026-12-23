@@ -483,20 +483,37 @@ pub fn parse_player(value: &Value) -> Result<Playback> {
 
 /// Parses a player response, using `fallback_id` when a refused answer names no video.
 pub fn parse_player_with_id(value: &Value, fallback_id: Option<&str>) -> Result<Playback> {
+    if !value.is_object() {
+        return Err(Error::InvalidResponse(
+            "The player answer is not a JSON object.".into(),
+        ));
+    }
     let details = &value["videoDetails"];
     let microformat = &value["microformat"]["playerMicroformatRenderer"];
-    let named_video = details["videoId"]
-        .as_str()
-        .or_else(|| value["currentVideoEndpoint"]["watchEndpoint"]["videoId"].as_str())
-        .or_else(|| fallback_id.filter(|id| !id.is_empty()));
     let status = value["playabilityStatus"]["status"]
         .as_str()
         .unwrap_or_default();
     let verdict = !status.is_empty() && status != "OK";
-    let video_id = match named_video {
-        Some(video_id) => video_id.to_string(),
-        None if verdict => String::new(),
-        None => {
+    // A refusal (`LOGIN_REQUIRED`, `LIVE_STREAM_OFFLINE`, ...) and an `OK` answer that omits
+    // the id are both answered about the video the caller asked for. An object with no status
+    // at all is not a player answer.
+    let answers_for_request = verdict || status == "OK";
+    let named_video = details["videoId"]
+        .as_str()
+        .or_else(|| value["currentVideoEndpoint"]["watchEndpoint"]["videoId"].as_str());
+    // The fallback names a refused answer that names no video; it never overrides the video
+    // the answer itself names. A named video that disagrees with the requested one is an
+    // answer about a different video, not this one.
+    let video_id = match (named_video, fallback_id.filter(|id| !id.is_empty())) {
+        (Some(named), Some(requested)) if named != requested => {
+            return Err(Error::InvalidResponse(format!(
+                "The player answer names {named}, not {requested}."
+            )));
+        }
+        (Some(named), _) => named.to_string(),
+        (None, Some(requested)) if answers_for_request => requested.to_string(),
+        (None, _) if verdict => String::new(),
+        (None, _) => {
             return Err(Error::InvalidResponse(
                 "The player answer names no video.".into(),
             ));
@@ -584,13 +601,12 @@ pub fn parse_player_with_id(value: &Value, fallback_id: Option<&str>) -> Result<
         || live_details["isLiveNow"].as_bool().unwrap_or(false)
         || playability.status == "LIVE";
     let is_live_content = details["isLiveContent"].as_bool().unwrap_or(false);
-    // An archived stream reports `isLiveNow: false` and an end time; only a broadcast with
-    // no end time has yet to start.
-    let is_upcoming = details["isUpcoming"].as_bool().unwrap_or(false)
-        || (is_live_content
-            && live_details["isLiveNow"].as_bool() == Some(false)
-            && live_details["endTimestamp"].is_null())
-        || playability.status == "LIVE_STREAM_OFFLINE";
+    let is_upcoming = upcoming(
+        details["isUpcoming"].as_bool(),
+        is_live_content,
+        live_details,
+        &playability.status,
+    );
     let scheduled_start = timestamp(live_details["startTimestamp"].as_str());
     let timeline = chapters::timeline(value, duration);
     let title = text_or_str(&details["title"]).or_else(|| text_or_str(&microformat["title"]));
@@ -698,10 +714,48 @@ pub fn content_kind(
     ContentKind::unknown()
 }
 
+/// Whether a live-broadcast record has yet to start. An archived stream reports
+/// `isLiveNow: false` and an end time; a started stream with an end time is never upcoming.
+/// An explicit `isUpcoming` flag stands; an offline live status stands unless the record
+/// carries an end time or a start already in the past.
+pub fn upcoming(
+    explicit: Option<bool>,
+    is_live_content: bool,
+    live_details: &Value,
+    playability_status: &str,
+) -> bool {
+    if explicit == Some(true) {
+        return true;
+    }
+    let has_ended = live_details["endTimestamp"].is_string();
+    let is_live_now = live_details["isLiveNow"].as_bool();
+    let started =
+        timestamp(live_details["startTimestamp"].as_str()).is_some_and(|start| start <= now());
+    if has_ended || is_live_now == Some(true) {
+        return false;
+    }
+    let live_shape = is_live_content && is_live_now == Some(false);
+    let offline = playability_status == "LIVE_STREAM_OFFLINE";
+    (live_shape || offline) && !started
+}
+
+pub(crate) fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
 fn duration(details: &Value, microformat: &Value, value: &Value) -> Option<f64> {
-    let direct =
-        number(&details["lengthSeconds"]).or_else(|| number(&microformat["lengthSeconds"]));
-    if let Some(seconds) = direct.filter(|seconds| *seconds > 0.0) {
+    let candidates = [
+        number(&details["lengthSeconds"]),
+        number(&microformat["lengthSeconds"]),
+    ];
+    if let Some(seconds) = candidates
+        .into_iter()
+        .flatten()
+        .find(|seconds| seconds.is_finite() && *seconds > 0.0)
+    {
         return Some(seconds);
     }
     let streaming = &value["streamingData"];
@@ -711,7 +765,7 @@ fn duration(details: &Value, microformat: &Value, value: &Value) -> Option<f64> 
         .chain(streaming["adaptiveFormats"].as_array())
         .flatten()
         .filter_map(|format| number(&format["approxDurationMs"]))
-        .find(|ms| *ms >= 1000.0)
+        .find(|ms| ms.is_finite() && *ms >= 1000.0)
         .map(|ms| (ms / 1000.0).round())
 }
 

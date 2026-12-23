@@ -56,6 +56,10 @@ each with its itag (`hls` for the manifest), its raw `n` values and its `{sp, s}
 Pass that `playback` with solved maps to `resolve` to get final addresses. Every other query
 parameter and path byte of an address is kept as YouTube sent it.
 
+`hls_master` prefers the default audio track, then an original non-dubbed one, then the
+highest bitrate, and skips any format whose byte ranges are missing or inconsistent. A
+missing or non-positive duration is an error. Unknown optional attributes are omitted.
+
 `html5_preference` defaults to `HTML5_PREF_WANTS`. A returned HLS manifest is available at
 `streamingData.hlsManifestUrl`. Use the response's `request_headers` when opening its media URLs.
 The `authenticated` boolean says whether the selected answer came from the account credential.
@@ -161,7 +165,9 @@ Public catalog calls accept an optional credential and personalize the answer wh
 Account-only catalog pages and every other account operation return the stable error code
 `auth_required` when no credential is supplied. YouTube rejecting a credential returns the same
 code, with HTTP status 401 when available. Other stable codes are `network`, `invalid_response`,
-`request_failed`, and `invalid_input`.
+`request_failed`, `invalid_input`, and `internal` (a contained core panic). Sign-in polling
+states have their own codes: `authorization_pending`, `slow_down`, `expired_token` and
+`access_denied`; a refused renewal is `auth_required`.
 
 ## Storable credentials
 
