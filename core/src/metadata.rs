@@ -188,6 +188,16 @@ fn fill_from_web_microformat(config: &Config, video_id: &str, record: &mut Video
 }
 
 fn fill_from_web_microformat_answer(answer: &Value, video_id: &str, record: &mut Video) -> bool {
+    // The WEB answer must name this video: an UNPLAYABLE answer can omit `videoDetails` and
+    // name another video in its microformat's `externalVideoId`, whose date and category are
+    // not this video's.
+    let microformat = &answer["microformat"]["playerMicroformatRenderer"];
+    let named = answer["videoDetails"]["videoId"]
+        .as_str()
+        .or_else(|| microformat["externalVideoId"].as_str());
+    if named.is_some_and(|named| named != video_id) {
+        return false;
+    }
     let Ok(web) = playback::parse_player_with_id(answer, Some(video_id)) else {
         return false;
     };
@@ -199,7 +209,6 @@ fn fill_from_web_microformat_answer(answer: &Value, video_id: &str, record: &mut
     }
     // The WEB answer can be refused playback and carry no formats, so the kind is read from
     // its microformat and live flags against the TV answer's formats.
-    let microformat = &answer["microformat"]["playerMicroformatRenderer"];
     let live_details = &microformat["liveBroadcastDetails"];
     let is_live_content = web.is_live_content || record.is_live_content;
     let is_live = web.is_live || live_details["isLiveNow"].as_bool().unwrap_or(false);

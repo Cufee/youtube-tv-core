@@ -1,6 +1,6 @@
 [package]
 name = "youtube_tv_core"
-version = "0.9.25"
+version = "0.9.26"
 edition = "2024"
 license = "MIT"
 description = "Portable YouTube TV authentication and InnerTube protocol core"

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.26
+
+- The anonymous WEB fallback is used only when its answer names this video (`videoDetails.videoId`
+  or `playerMicroformatRenderer.externalVideoId`); an UNPLAYABLE answer naming another video
+  no longer lends its publish date, category or Shorts signal.
+
 ## 0.9.25
 
 - Player script fetch uses the TV client's user agent (`USER_AGENT`, Cobalt). A desktop

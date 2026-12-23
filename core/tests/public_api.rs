@@ -3056,6 +3056,49 @@ fn video_fills_the_proxy_variant_from_the_web_microformat() {
 }
 
 #[test]
+fn video_ignores_a_web_answer_that_names_another_video() {
+    // The WEB answer is UNPLAYABLE with no videoDetails and names another video in its
+    // microformat: its publish date and category are that video's, not this one's.
+    let tv_player = json!({
+        "playabilityStatus": {"status": "OK"},
+        "videoDetails": {"videoId": "abcdefghijk", "lengthSeconds": "95"},
+        "streamingData": {"adaptiveFormats": [
+            {"itag": 137, "url": "https://stream.example.invalid/v.mp4", "mimeType": "video/mp4", "width": 1080, "height": 1920}
+        ]}
+    });
+    let page_html = format!(
+        "<html><body>{}{}</body></html>",
+        page("ytInitialPlayerResponse", &tv_player),
+        page("ytInitialData", &json!({
+            "playerOverlays": {"playerOverlayRenderer": {"videoPrimaryInfoRenderer": {"dateText": {"simpleText": "Jan 27, 2026"}}}}
+        }))
+    );
+    let other_web = json!({
+        "playabilityStatus": {"status": "UNPLAYABLE"},
+        "microformat": {"playerMicroformatRenderer": {
+            "externalVideoId": "01234567890",
+            "publishDate": "2020-05-07T09:00:00Z",
+            "category": "News & Politics",
+            "isShortsEligible": true
+        }}
+    });
+    let (base_url, _receiver) = mixed_server(vec![
+        (200, "application/json", json!({"responseContext": {"visitorData": "anonymous-visitor"}}).to_string()),
+        (200, "application/json", tv_player.to_string()),
+        (200, "text/html", page_html),
+        (200, "application/json", other_web.to_string()),
+    ]);
+    let answer = call(json!({"type": "video", "config": config(&base_url), "video_id": "abcdefghijk"}));
+    assert_eq!(answer["ok"], true, "{answer}");
+    let video = &answer["result"];
+    assert_eq!(video["published_date"], "2026-01-27");
+    assert_eq!(video["published_at"], Value::Null);
+    assert_eq!(video["content_kind"]["kind"], "video");
+    assert_eq!(video["content_kind"]["source"], "page_metadata");
+    assert_eq!(video["sources"], json!(["player", "watch_page"]));
+}
+
+#[test]
 fn watch_page_diag_reports_the_web_microformat_for_the_proxy_variant() {
     let tv_player = json!({
         "playabilityStatus": {"status": "OK"},
