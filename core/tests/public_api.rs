@@ -2773,3 +2773,138 @@ fn watch_page_ignores_a_page_for_another_video_and_unrelated_upload_dates() {
         Some("2026-01-01T00:00:00Z")
     );
 }
+
+#[test]
+fn watch_page_diag_returns_only_structural_flags_and_public_facts() {
+    // A proxied variant: the player answer has no microformat, the page head has the date,
+    // and the canonical URL names the Short.
+    let player = json!({
+        "playabilityStatus": {"status": "OK"},
+        "videoDetails": {"videoId": "H4iECWYllc4", "lengthSeconds": "95"},
+        "streamingData": {"hlsManifestUrl": "https://media.example.invalid/master.m3u8"}
+    });
+    let page_html = format!(
+        "<html><head><link rel=\"canonical\" href=\"https://www.youtube.com/shorts/H4iECWYllc4\"><meta itemprop=\"datePublished\" content=\"2026-12-20T10:00:00-08:00\"></head><body><script>var ytInitialPlayerResponse = {};</script></body></html>",
+        player
+    );
+    let visitor = (
+        200,
+        "application/json",
+        json!({"responseContext": {"visitorData": "anonymous-visitor"}}).to_string(),
+    );
+    let player_response = (200, "application/json", player.to_string());
+    let (base_url, _receiver) = mixed_server(vec![
+        visitor.clone(),
+        player_response.clone(),
+        (200, "text/html", page_html.clone()),
+        visitor,
+        player_response,
+        (200, "text/html", page_html),
+    ]);
+    let answer = call(
+        json!({"type": "watch_page_diag", "config": config(&base_url), "video_id": "H4iECWYllc4"}),
+    );
+    assert_eq!(answer["ok"], true, "{answer}");
+    let diag = &answer["result"];
+    assert_eq!(diag["video_id"], "H4iECWYllc4");
+    assert_eq!(diag["sources"], json!(["player", "watch_page"]));
+    assert_eq!(diag["published_date"], "2026-12-20T10:00:00-08:00");
+    assert_eq!(diag["content_kind"]["kind"], "short");
+    assert_eq!(diag["content_kind"]["source"], "shorts_url");
+    assert_eq!(diag["date_source"], "itemprop_date_published");
+    assert_eq!(diag["player_has_microformat"], false);
+    assert_eq!(diag["page_canonical_is_shorts"], true);
+    assert_eq!(diag["page_accepted"], true);
+    // Only allowlisted keys: no URLs, visitor data or media addresses anywhere in the result.
+    let text = diag.to_string();
+    assert!(!text.contains("http"), "{text}");
+    assert!(!text.contains("anonymous-visitor"), "{text}");
+    assert!(!text.contains("media.example"), "{text}");
+    let keys = diag
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    for key in keys {
+        assert!(
+            matches!(
+                key,
+                "video_id"
+                    | "sources"
+                    | "published_date"
+                    | "published_at"
+                    | "content_kind"
+                    | "html_bytes"
+                    | "date_source"
+                    | "page_accepted"
+            ) || key.starts_with("player_")
+                || key.starts_with("microformat_")
+                || key.starts_with("data_")
+                || key.starts_with("page_")
+                || key.starts_with("page_ld_json"),
+            "unexpected key {key}"
+        );
+    }
+}
+
+#[test]
+fn watch_page_matches_the_json_ld_video_object_for_this_video_in_a_graph() {
+    let player = json!({"playabilityStatus": {"status": "OK"}, "videoDetails": {"videoId": "abcdefghijk", "lengthSeconds": "60"}});
+    let embedded = format!("<script>var ytInitialPlayerResponse = {};</script>", player);
+    // An @graph whose first VideoObject belongs to another video and whose second is this one.
+    let graph = format!(
+        "<html><head></head><body>{embedded}<script type=\"application/ld+json\">{{\"@context\":\"https://schema.org\",\"@graph\":[{{\"@type\":\"VideoObject\",\"@id\":\"https://www.youtube.com/watch?v=01234567890\",\"uploadDate\":\"2026-01-01T00:00:00Z\"}},{{\"@type\":\"VideoObject\",\"@id\":\"https://www.youtube.com/watch?v=abcdefghijk\",\"uploadDate\":\"2026-02-02T00:00:00Z\"}}]}}</script></body></html>"
+    );
+    let page = youtube_tv_core::metadata::watch_page(&graph, "abcdefghijk").unwrap();
+    assert_eq!(page.published_date.as_deref(), Some("2026-02-02T00:00:00Z"));
+    assert_eq!(page.published_at, Some(1769990400));
+
+    // Only the other video's object: no date for this one.
+    let other_only = format!(
+        "<html><head></head><body>{embedded}<script type=\"application/ld+json\">{{\"@graph\":[{{\"@type\":\"VideoObject\",\"@id\":\"https://www.youtube.com/watch?v=01234567890\",\"uploadDate\":\"2026-01-01T00:00:00Z\"}}]}}</script></body></html>"
+    );
+    let page = youtube_tv_core::metadata::watch_page(&other_only, "abcdefghijk").unwrap();
+    assert!(page.published_date.is_none());
+    assert_eq!(page.content_kind.kind, "unknown");
+
+    // This video's object first with a Shorts @id.
+    let shorts_graph = format!(
+        "<html><head></head><body>{embedded}<script type=\"application/ld+json\">{{\"@graph\":[{{\"@type\":\"VideoObject\",\"@id\":\"https://www.youtube.com/shorts/abcdefghijk\",\"uploadDate\":\"2026-03-03T00:00:00Z\"}},{{\"@type\":\"VideoObject\",\"@id\":\"https://www.youtube.com/watch?v=01234567890\",\"uploadDate\":\"2026-01-01T00:00:00Z\"}}]}}</script></body></html>"
+    );
+    let page = youtube_tv_core::metadata::watch_page(&shorts_graph, "abcdefghijk").unwrap();
+    assert_eq!(page.published_date.as_deref(), Some("2026-03-03T00:00:00Z"));
+}
+
+#[test]
+fn storyboard_keeps_a_derived_interval_sheet_when_the_duration_is_unknown() {
+    let spec = "https://i.ytimg.com/sb/abcdefghijk/storyboard3_L$L/$N.jpg|48#27#100#10#10#0#default#rs$combined";
+    let parsed = call(json!({"type": "parse_player", "json": {
+        "playabilityStatus": {"status": "OK"},
+        "videoDetails": {"videoId": "abcdefghijk"},
+        "storyboards": {"playerStoryboardSpecRenderer": {"spec": spec}}
+    }}));
+    let board = &parsed["result"]["storyboard"];
+    assert_eq!(board["count"], 100);
+    assert_eq!(board["interval_seconds"], 0.0);
+    assert_eq!(board["sheets"].as_array().unwrap().len(), 1);
+
+    // With the duration the interval is derived as before.
+    let parsed = call(json!({"type": "parse_player", "json": {
+        "playabilityStatus": {"status": "OK"},
+        "videoDetails": {"videoId": "abcdefghijk", "lengthSeconds": "123"},
+        "storyboards": {"playerStoryboardSpecRenderer": {"spec": spec}}
+    }}));
+    let board = &parsed["result"]["storyboard"];
+    assert_eq!(board["count"], 100);
+    assert!((board["interval_seconds"].as_f64().unwrap() - 1.23).abs() < 1e-9);
+
+    // A fixed 2000 ms interval survives either way.
+    let fixed = "https://i.ytimg.com/sb/abcdefghijk/storyboard3_L$L/$N.jpg|48#27#100#10#10#2000#default#rs$combined";
+    let parsed = call(json!({"type": "parse_player", "json": {
+        "playabilityStatus": {"status": "OK"},
+        "videoDetails": {"videoId": "abcdefghijk"},
+        "storyboards": {"playerStoryboardSpecRenderer": {"spec": fixed}}
+    }}));
+    assert_eq!(parsed["result"]["storyboard"]["interval_seconds"], 2.0);
+}

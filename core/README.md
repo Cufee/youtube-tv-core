@@ -121,6 +121,7 @@ Call `yttv_control_call` with:
 - `parse_cards`: `{type, json}`; returns the video cards of a `browse`, `search` or `next` answer
 - `parse_video`: `{type, json, html?, video_id?, parts?}`; reads a supplied player answer and optional watch-page HTML with no network
 - `parse_channel`: `{type, json?, html?, channel_id}`; reads a supplied browse answer and optional channel-page HTML with no network
+- `watch_page_diag`: `{type, config?, credential?, video_id, visitor_data?}`; the same anonymous lookup as `video`, returning only allowlisted structural flags of the watch page plus the public date and kind, never content, URLs, visitor data or media addresses
 
 `video` and `channel` answer without a credential and never return `auth_required`; a credential
 only adds what the account can see. `video` reads the player answer first and then the watch
@@ -128,7 +129,11 @@ page only for a requested field the player answer lacks. `parts: ["player"]` ret
 player answer alone and never fetches the watch page. `parts: ["details"]` fetches the watch
 page for the publish date (it lives only on the page) and merges nothing else. `chapters` and
 `storyboard` are fetched only when asked for. With no `parts`, or `["watch_page"]`, the watch
-page fills every field the player answer lacks. `sources` names what contributed. When the
+page fills every field the player answer lacks. A storyboard level whose interval is derived
+from the duration (spec interval 0) is kept when the duration is unknown, with
+`interval_seconds` 0 and its sheets; `thumbnail_at` returns `None` for it until the caller
+supplies a duration. A JSON-LD `VideoObject` is matched on its own (`@graph` included), so a
+page listing several videos uses the object that names this video. `sources` names what contributed. When the
 watch page is fetched and its request fails (a refused `proxy_url`, a network or HTTP error)
 the call returns the error instead of a partial answer; `sources: ["player"]` means the page
 was not needed or answered with another video. A watch page that arrives without the player
@@ -154,6 +159,15 @@ renderer. The header carries only a truncated description preview, so when the m
 renderer also has a description the richer of the two is kept. The banner is read from `banner.imageBannerViewModel.image` (and `banner.image` or
 `background.image`), preferring the largest valid image. A thumbnail is used only when its address is HTTPS with a host and a path; an entry
 such as `https:///missing.png` is skipped.
+
+`watch_page_diag` runs the same `video` lookup through the configured `proxy_url` and reports
+what the watch page carried: whether the player response has `videoDetails`, `streamingData`
+and `microformat` (and which microformat fields), whether `ytInitialData` is present with
+`microformatDataRenderer`, `videoPrimaryInfoRenderer`, `dateText` or `related`, whether the
+canonical and `og:url` links name this video or a `/shorts/` one, whether `datePublished` or
+`uploadDate` structured metadata or a JSON-LD `VideoObject` for this video is present, which
+source supplied the date, and the resulting `published_date`, `published_at` and
+`content_kind`. It exposes no page text, URL, visitor data or media address.
 
 `parse_cards` returns `{id, title?, channel_id?, channel_title?, duration_seconds?, thumbnails,
 view_count_label?, published_label?, resume_percent?, content_kind, content_type?, is_playable?,

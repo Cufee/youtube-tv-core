@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.18
+
+- New `watch_page_diag` control operation: the same anonymous lookup as `video` through the
+  configured `proxy_url`, returning only allowlisted structural flags of the watch page and
+  the public date and kind (no content, URLs, visitor data or media addresses).
+- JSON-LD `VideoObject` matching is per object (`@graph` with several videos uses the one
+  that names this video).
+- A storyboard level whose interval is derived from the duration is kept when the duration
+  is unknown, with `interval_seconds` 0 and its sheets; `thumbnail_at` returns `None` for it.
+
 ## 0.9.17
 
 - A watch page that arrives without the player response's `microformat` (some proxy

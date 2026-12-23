@@ -513,12 +513,18 @@ fn parse_level(raw: &str, index: usize, duration_seconds: Option<f64>) -> Option
     if sheet_width > 16_384 || sheet_height > 16_384 || sheet_area > 32 << 20 {
         return None;
     }
+    // An interval-0 level derives its interval from the duration. With no known duration
+    // the sheet is still kept; its timing is unknown (`interval_seconds` 0) and
+    // `thumbnail_at` returns `None`.
     let interval_seconds = if interval == 0 {
-        duration_seconds? / count as f64
+        match duration_seconds {
+            Some(duration) => duration / count as f64,
+            None => 0.0,
+        }
     } else {
         interval as f64 / 1000.0
     };
-    if !interval_seconds.is_finite() || interval_seconds <= 0.0 {
+    if !interval_seconds.is_finite() || interval_seconds < 0.0 {
         return None;
     }
     Some(Level {

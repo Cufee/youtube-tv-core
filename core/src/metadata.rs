@@ -574,38 +574,78 @@ fn html_publish_date(html: &str, video_id: &str) -> Option<String> {
     }
     // Only a JSON-LD VideoObject for this video (or with no id of its own) counts; an
     // `uploadDate` inside ytInitialData or another script can belong to a related video.
-    let mut rest = html;
-    while let Some(index) = rest.find("application/ld+json") {
-        let after = &rest[index..];
-        let Some(open) = after.find('>') else { break };
-        let body = &after[open + 1..];
-        let Some(close) = body.find("</script>") else {
-            break;
-        };
-        let block = &body[..close];
-        rest = &body[close..];
-        if !block.contains("\"VideoObject\"") {
+    // Each VideoObject is matched on its own, so an `@graph` with several objects uses the
+    // one that names this video.
+    for object in ld_video_objects(html) {
+        if !video_object_names(&object, video_id) {
             continue;
         }
-        let names_video = !block.contains("\"@id\"")
-            || block.contains(&format!("watch?v={video_id}"))
-            || block.contains(&format!("watch?v\\u003d{video_id}"))
-            || block.contains(&format!("/shorts/{video_id}"));
-        if !names_video {
-            continue;
-        }
-        let marker = "\"uploadDate\":\"";
-        if let Some(start) = block.find(marker) {
-            let value = &block[start + marker.len()..];
-            if let Some(end) = value.find('"') {
-                let value = &value[..end];
-                if timestamp(Some(value)).is_some() {
-                    return Some(value.to_string());
-                }
-            }
+        if let Some(date) = object["uploadDate"].as_str()
+            && timestamp(Some(date)).is_some()
+        {
+            return Some(date.to_string());
         }
     }
     None
+}
+
+/// Every JSON-LD `VideoObject` in the page, including objects inside an `@graph`.
+fn ld_video_objects(html: &str) -> Vec<Value> {
+    let mut objects = Vec::new();
+    for block in ld_json_blocks(html) {
+        if let Ok(value) = serde_json::from_str::<Value>(&block) {
+            collect_video_objects(&value, &mut objects);
+        }
+    }
+    objects
+}
+
+fn collect_video_objects(value: &Value, objects: &mut Vec<Value>) {
+    match value {
+        Value::Object(map) => {
+            if is_video_object(map.get("@type")) {
+                objects.push(Value::Object(map.clone()));
+            } else if let Some(graph) = map.get("@graph") {
+                collect_video_objects(graph, objects);
+            } else {
+                for value in map.values() {
+                    collect_video_objects(value, objects);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_video_objects(item, objects);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn is_video_object(kind: Option<&Value>) -> bool {
+    match kind {
+        Some(Value::String(kind)) => kind == "VideoObject",
+        Some(Value::Array(kinds)) => kinds
+            .iter()
+            .any(|kind| kind.as_str() == Some("VideoObject")),
+        _ => false,
+    }
+}
+
+/// Whether a VideoObject is this video's: its `@id` or `url` names the video, or it has
+/// neither and so is the page's own video.
+fn video_object_names(object: &Value, video_id: &str) -> bool {
+    let id = object
+        .get("@id")
+        .and_then(Value::as_str)
+        .or_else(|| object.get("url").and_then(Value::as_str));
+    match id {
+        None => true,
+        Some(id) => {
+            id.contains(&format!("watch?v={video_id}"))
+                || id.contains(&format!("/shorts/{video_id}"))
+        }
+    }
 }
 
 /// Whether the page head names this video: a canonical or `og:url` address for it, or a
@@ -641,6 +681,174 @@ fn html_is_shorts(html: &str, video_id: &str) -> bool {
         }
     }
     false
+}
+
+/// Allowlisted structural facts of a watch page, for diagnosing a page variant without
+/// exposing any of its content. No URLs, visitor data, media addresses or text are included.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WatchPageDiagnostics {
+    pub video_id: String,
+    /// `player` and `watch_page` when the page was fetched, or `player` only.
+    pub sources: Vec<String>,
+    pub published_date: Option<String>,
+    pub published_at: Option<u64>,
+    pub content_kind: ContentKind,
+    pub html_bytes: usize,
+    pub player_present: bool,
+    pub player_video_id_matches: bool,
+    pub player_has_video_details: bool,
+    pub player_has_streaming_data: bool,
+    pub player_has_microformat: bool,
+    pub microformat_has_publish_date: bool,
+    pub microformat_has_upload_date: bool,
+    pub microformat_has_category: bool,
+    pub microformat_has_shorts_eligible: bool,
+    pub microformat_has_live_broadcast_details: bool,
+    pub data_present: bool,
+    pub data_has_microformat_data_renderer: bool,
+    pub data_has_video_primary_info: bool,
+    pub data_has_date_text: bool,
+    pub data_has_related: bool,
+    pub page_canonical_names_video: bool,
+    pub page_og_url_names_video: bool,
+    pub page_canonical_is_shorts: bool,
+    pub page_has_itemprop_date_published: bool,
+    pub page_has_itemprop_upload_date: bool,
+    pub page_has_ld_json_video_object: bool,
+    pub page_ld_json_names_video: bool,
+    /// Which source supplied the publish date: `player_microformat`, `itemprop_date_published`,
+    /// `itemprop_upload_date`, `ld_json` or `none`.
+    pub date_source: String,
+    /// Whether `watch_page` accepted the page for this video.
+    pub page_accepted: bool,
+}
+
+/// The same lookup as `video`, with the watch page reduced to allowlisted structural flags.
+pub fn watch_page_diagnostics(
+    config: &Config,
+    credential: Option<&crate::Credential>,
+    video_id: &str,
+    visitor_data: &str,
+) -> Result<WatchPageDiagnostics> {
+    validate_video_id(video_id)?;
+    let answer = innertube::player(
+        config,
+        credential,
+        video_id,
+        visitor_data,
+        0,
+        "HTML5_PREF_WANTS",
+    )?;
+    let mut record = playback::parse_player_with_id(&answer, Some(video_id))?.video();
+    let player = &answer;
+    let details = &player["videoDetails"];
+    let microformat = &player["microformat"]["playerMicroformatRenderer"];
+    let named = details["videoId"]
+        .as_str()
+        .or_else(|| microformat["externalVideoId"].as_str());
+    let mut sources = vec!["player".to_string()];
+    let mut html = String::new();
+    if record.availability.status == "OK" && !deadline::expired() {
+        let body = fetch_page(config, &format!("/watch?v={video_id}&hl=en"))?;
+        if let Some(watch) = watch_page(&body, video_id) {
+            merge_watch_page(&mut record, watch);
+            sources.push("watch_page".into());
+        }
+        html = body;
+    }
+    let data = embedded_json(&html, "ytInitialData").unwrap_or(Value::Null);
+    let canonical = page_link(&html, "<link rel=\"canonical\" href=\"");
+    let og_url = page_link(&html, "<meta property=\"og:url\" content=\"");
+    let ld_objects = ld_video_objects(&html);
+    let ld_video = ld_objects
+        .iter()
+        .find(|object| video_object_names(object, video_id) && object["uploadDate"].is_string());
+    let ld_names_video = ld_objects
+        .iter()
+        .any(|object| video_object_names(object, video_id));
+    let date_source = if microformat["publishDate"].as_str().is_some()
+        || microformat["uploadDate"].as_str().is_some()
+    {
+        "player_microformat"
+    } else if html.contains("itemprop=\"datePublished\"")
+        || html.contains("itemprop='datePublished'")
+    {
+        "itemprop_date_published"
+    } else if html.contains("itemprop=\"uploadDate\"") || html.contains("itemprop='uploadDate'") {
+        "itemprop_upload_date"
+    } else if ld_video.is_some() {
+        "ld_json"
+    } else {
+        "none"
+    };
+    let page_accepted = sources.iter().any(|source| source == "watch_page");
+    Ok(WatchPageDiagnostics {
+        video_id: video_id.to_string(),
+        sources,
+        published_date: record.published_date.clone(),
+        published_at: record.published_at,
+        content_kind: record.content_kind.clone(),
+        html_bytes: html.len(),
+        player_present: !player.is_null(),
+        player_video_id_matches: named == Some(video_id),
+        player_has_video_details: details.is_object(),
+        player_has_streaming_data: player["streamingData"].is_object(),
+        player_has_microformat: player["microformat"].is_object(),
+        microformat_has_publish_date: microformat["publishDate"].is_string(),
+        microformat_has_upload_date: microformat["uploadDate"].is_string(),
+        microformat_has_category: microformat["category"].is_string(),
+        microformat_has_shorts_eligible: microformat["isShortsEligible"].is_boolean(),
+        microformat_has_live_broadcast_details: microformat["liveBroadcastDetails"].is_object(),
+        data_present: !data.is_null(),
+        data_has_microformat_data_renderer: data["microformat"]["microformatDataRenderer"]
+            .is_object(),
+        data_has_video_primary_info: first_descendant(&data, "videoPrimaryInfoRenderer").is_some(),
+        data_has_date_text: first_descendant(&data, "dateText").is_some(),
+        data_has_related: data["related"].is_array()
+            || first_descendant(&data, "related").is_some(),
+        page_canonical_names_video: canonical.as_deref().is_some_and(|url| {
+            url.contains(&format!("/watch?v={video_id}"))
+                || url.contains(&format!("/shorts/{video_id}"))
+        }),
+        page_og_url_names_video: og_url.as_deref().is_some_and(|url| {
+            url.contains(&format!("/watch?v={video_id}"))
+                || url.contains(&format!("/shorts/{video_id}"))
+        }),
+        page_canonical_is_shorts: canonical
+            .as_deref()
+            .is_some_and(|url| url.contains(&format!("/shorts/{video_id}"))),
+        page_has_itemprop_date_published: html.contains("itemprop=\"datePublished\"")
+            || html.contains("itemprop='datePublished'"),
+        page_has_itemprop_upload_date: html.contains("itemprop=\"uploadDate\"")
+            || html.contains("itemprop='uploadDate'"),
+        page_has_ld_json_video_object: !ld_objects.is_empty(),
+        page_ld_json_names_video: ld_names_video,
+        date_source: date_source.to_string(),
+        page_accepted,
+    })
+}
+
+fn page_link(html: &str, marker: &str) -> Option<String> {
+    let start = html.find(marker)?;
+    let rest = &html[start + marker.len()..];
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
+}
+
+fn ld_json_blocks(html: &str) -> Vec<String> {
+    let mut blocks = Vec::new();
+    let mut rest = html;
+    while let Some(index) = rest.find("application/ld+json") {
+        let after = &rest[index..];
+        let Some(open) = after.find('>') else { break };
+        let body = &after[open + 1..];
+        let Some(close) = body.find("</script>") else {
+            break;
+        };
+        blocks.push(body[..close].to_string());
+        rest = &body[close..];
+    }
+    blocks
 }
 
 fn merge_watch_page(record: &mut Video, watch: WatchPage) {
