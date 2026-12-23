@@ -16,6 +16,9 @@ char *playback = yttv_player_call("{\"type\":\"player\",\"video_id\":\"VIDEO_ID\
 char *answer = yttv_control_call("{\"type\":\"device_code\",\"device_id\":\"device-1\"}");
 ```
 
+Calls block until they finish and may run on several threads at once. The installed header
+states the input ownership, result free and threading contract.
+
 Release every returned string with `yttv_string_free`. Every answer is
 `{"ok":true,"result":...}` or
 `{"ok":false,"error":{"code":"...","message":"...","status":...}}`.

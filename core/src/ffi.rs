@@ -39,7 +39,23 @@ unsafe fn call(request_json: *const c_char, surface: Surface) -> *mut c_char {
         Ok(text) => text,
         Err(_) => return response(Err(Error::InvalidInput("The request is not UTF-8.".into()))),
     };
-    response(handle(request, surface))
+    // A panic must never cross the `extern "C"` boundary, where it would abort the host.
+    response(guarded(|| handle(request, surface)))
+}
+
+/// Runs one operation, turning a panic into an `internal` error so the host keeps running.
+fn guarded<T>(run: impl FnOnce() -> Result<T>) -> Result<T> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+        Ok(result) => result,
+        Err(payload) => {
+            let detail = payload
+                .downcast_ref::<&str>()
+                .map(|text| text.to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown panic".into());
+            Err(Error::Internal(detail))
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -106,6 +122,7 @@ fn response(result: Result<Value>) -> *mut c_char {
                 Error::Api { status, .. } => ("request_failed", *status),
                 Error::InvalidInput(_) => ("invalid_input", None),
                 Error::AuthenticationRequired { status } => ("auth_required", *status),
+                Error::Internal(_) => ("internal", None),
             };
             json!({"ok": false, "error": {"code": code, "message": error.to_string(), "status": status}}).to_string()
         }
@@ -116,19 +133,18 @@ fn response(result: Result<Value>) -> *mut c_char {
 }
 
 fn handle(request: &str, surface: Surface) -> Result<Value> {
-    let request: Value = serde_json::from_str(request)?;
+    let request: Value = serde_json::from_str(request)
+        .map_err(|error| Error::InvalidInput(format!("The request is not valid JSON: {error}")))?;
     let operation = request["type"].as_str().unwrap_or("");
     if !surface.permits(operation) {
         return Err(Error::InvalidInput(
             "The requested operation is not available on this API.".into(),
         ));
     }
-    let config: Config = request
-        .get("config")
-        .cloned()
-        .map(serde_json::from_value)
-        .transpose()?
-        .unwrap_or_default();
+    let config: Config = match request.get("config") {
+        Some(value) if !value.is_null() => decode_input(value.clone(), "config")?,
+        _ => Config::default(),
+    };
     match request["type"].as_str() {
         Some("device_code") => {
             let device_id = request["device_id"].as_str().unwrap_or("youtube-tv-core");
@@ -235,7 +251,7 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
         }
         Some("watch_report") => {
             let credential = required_auth(&request)?;
-            let report: innertube::WatchReport = serde_json::from_value(request["report"].clone())?;
+            let report: innertube::WatchReport = decode_input(request["report"].clone(), "report")?;
             let visitor_data = request["visitor_data"].as_str().unwrap_or("");
             let status = innertube::watch_report(&config, &credential, visitor_data, &report)?;
             Ok(json!({"status": status}))
@@ -294,15 +310,13 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
             Ok(serde_json::to_value(playback)?)
         }
         Some("n_parameters") => {
-            let playback: innertube::Playback =
-                serde_json::from_value(request["playback"].clone())?;
+            let playback: innertube::Playback = decode_input(request["playback"].clone(), "playback")?;
             Ok(json!(innertube::n_parameters(&playback)))
         }
         Some("replace_n") => {
-            let playback: innertube::Playback =
-                serde_json::from_value(request["playback"].clone())?;
+            let playback: innertube::Playback = decode_input(request["playback"].clone(), "playback")?;
             let solved: BTreeMap<String, String> =
-                serde_json::from_value(request["solved"].clone())?;
+                decode_input(request["solved"].clone(), "solved")?;
             let formats = playback
                 .formats
                 .into_iter()
@@ -329,8 +343,7 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
             })?)
         }
         Some("hls_master") => {
-            let playback: innertube::Playback =
-                serde_json::from_value(request["playback"].clone())?;
+            let playback: innertube::Playback = decode_input(request["playback"].clone(), "playback")?;
             Ok(serde_json::to_value(hls::master(&playback)?)?)
         }
         _ => Err(Error::InvalidInput("Unknown request type.".into())),
@@ -342,9 +355,7 @@ fn optional_credential(request: &Value) -> Result<Option<Credential>> {
         return auth::decode_credential(encoded).map(Some);
     }
     if !request["credential"].is_null() {
-        return serde_json::from_value(request["credential"].clone())
-            .map(Some)
-            .map_err(Into::into);
+        return decode_input(request["credential"].clone(), "credential").map(Some);
     }
     Ok(None)
 }
@@ -396,6 +407,30 @@ fn is_personal_browse(body: &Value) -> bool {
     )
 }
 
+/// Decodes one part of the host's request, blaming the request rather than YouTube when it
+/// does not have the expected shape.
+fn decode_input<T: serde::de::DeserializeOwned>(value: Value, field: &str) -> Result<T> {
+    serde_json::from_value(value)
+        .map_err(|error| Error::InvalidInput(format!("The request's {field} is invalid: {error}")))
+}
+
 fn missing(field: &str) -> Error {
     Error::InvalidInput(format!("The request has no {field}."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_panic_in_an_operation_becomes_an_internal_error() {
+        let error = guarded::<()>(|| panic!("boom")).unwrap_err();
+        assert_eq!(error, Error::Internal("boom".into()));
+    }
+
+    #[test]
+    fn a_host_request_that_is_not_json_is_invalid_input() {
+        let error = handle("{", Surface::Control).unwrap_err();
+        assert!(matches!(error, Error::InvalidInput(_)), "{error:?}");
+    }
 }

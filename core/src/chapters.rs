@@ -67,11 +67,11 @@ impl Storyboard {
         let sheet = self.sheets.get((frame / capacity) as usize)?;
         Some(Thumbnail {
             url: sheet.clone(),
-            width: Some(self.width * self.columns),
-            height: Some(self.height * self.rows),
+            width: Some(self.width.checked_mul(self.columns)?),
+            height: Some(self.height.checked_mul(self.rows)?),
             sprite: Some(SpriteCrop {
-                x: (cell % self.columns) * self.width,
-                y: (cell / self.columns) * self.height,
+                x: (cell % self.columns).checked_mul(self.width)?,
+                y: (cell / self.columns).checked_mul(self.height)?,
                 width: self.width,
                 height: self.height,
             }),
@@ -437,16 +437,16 @@ fn parse_storyboard(spec: &str, duration_seconds: Option<f64>) -> Option<Storybo
     let template = parts[0]
         .replace("$L", &selected.index.to_string())
         .replace("$N", &selected.name);
-    let capacity = selected.columns * selected.rows;
+    let capacity = selected.columns.checked_mul(selected.rows)?;
     if selected.count > capacity && !template.contains("$M") {
         return None;
     }
-    let sheet_count = (selected.count + capacity - 1) / capacity;
-    if sheet_count > 4096 {
+    let sheet_count = (selected.count.checked_add(capacity)?.checked_sub(1)?) / capacity;
+    if !(0..=4096).contains(&sheet_count) {
         return None;
     }
     let mut sheets = Vec::new();
-    let mut total_bytes = 0;
+    let mut total_bytes = 0usize;
     for sheet in 0..sheet_count {
         let mut url = Url::parse(&template.replace("$M", &sheet.to_string()))
             .ok()
@@ -461,7 +461,7 @@ fn parse_storyboard(spec: &str, duration_seconds: Option<f64>) -> Option<Storybo
             .extend_pairs(parameters)
             .append_pair("sigh", &selected.signature);
         let url = url.to_string();
-        total_bytes += url.len();
+        total_bytes = total_bytes.checked_add(url.len())?;
         if total_bytes > 1 << 20 {
             return None;
         }
@@ -504,10 +504,13 @@ fn parse_level(raw: &str, index: usize, duration_seconds: Option<f64>) -> Option
         || !(1..=100).contains(&columns)
         || !(1..=100).contains(&rows)
         || interval > 86_400_000
-        || width * columns > 16_384
-        || height * rows > 16_384
-        || width * columns * height * rows > 32 << 20
     {
+        return None;
+    }
+    let sheet_width = width.checked_mul(columns)?;
+    let sheet_height = height.checked_mul(rows)?;
+    let sheet_area = sheet_width.checked_mul(sheet_height)?;
+    if sheet_width > 16_384 || sheet_height > 16_384 || sheet_area > 32 << 20 {
         return None;
     }
     let interval_seconds = if interval == 0 {

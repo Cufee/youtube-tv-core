@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.7
+
+- Host safety: a panic inside a C call returns `{"ok":false,"error":{"code":"internal"}}` instead
+  of aborting the host. Timestamps, storyboard dimensions and HLS byte ranges use checked
+  arithmetic, calendar fields are validated, and long upstream error bodies are shortened.
+  A malformed host `config`, `playback`, `report`, `solved` or `credential` is `invalid_input`.
+  The C header states the input ownership, result free and threading contract.
+
 ## 0.9.6
 
 - Thumbnail validation rejects an HTTPS address with no host path (`https:///missing.png`), so

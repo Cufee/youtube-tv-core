@@ -555,7 +555,7 @@ pub fn watch_report(
         .map_err(|error| innertube_error("watch_report", error))?;
     let status = response.status();
     if !(200..300).contains(&status) {
-        let message = response.into_string().unwrap_or_default();
+        let message = crate::error::truncate(response.into_string().unwrap_or_default());
         return Err(Error::Api {
             status: Some(status),
             message,
@@ -667,6 +667,7 @@ fn innertube_error(command: &str, error: ureq::Error) -> Error {
                         text
                     }
                 });
+            let message = crate::error::truncate(message);
             Error::Api {
                 status: Some(status),
                 message,

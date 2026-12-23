@@ -16,6 +16,22 @@ extern "C" {
 /// request inside video stay direct. A failed proxy is an error, never a direct retry.
 /// Redirecting these base URLs covers the core's own requests only; media URLs inside a
 /// supplied player answer are not rewritten.
+///
+/// Contract:
+/// - The caller keeps ownership of `request_json`. It must be NUL-terminated valid UTF-8 and
+///   stay unchanged for the whole call, which is synchronous and blocks until the answer is
+///   ready. A NULL request returns an `invalid_input` answer.
+/// - The returned string is newly allocated, or NULL if allocation failed. Every non-NULL
+///   result, including an error answer, is independent and must be freed exactly once with
+///   `yttv_string_free`. Freeing NULL is a no-op. Do not free it with another allocator, and
+///   do not modify it or the bytes around it before freeing, because the library needs the
+///   original pointer and terminator position.
+/// - Calls may run on several threads at once; each call is independent. There is no cancel
+///   function, so a call runs until it finishes or its operation deadline passes.
+///
+/// Example:
+///   char *answer = yttv_player_call("{\"type\":\"player\",\"video_id\":\"VIDEO_ID\"}");
+///   if (answer) { use(answer); yttv_string_free(answer); }
 
 /// Calls media-resolution operations. Playback credentials are optional.
 char *yttv_player_call(const char *request_json);

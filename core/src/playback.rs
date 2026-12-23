@@ -640,6 +640,13 @@ pub fn timestamp(value: Option<&str>) -> Option<u64> {
     let year = date_parts.next()?.parse::<i64>().ok()?;
     let month = date_parts.next()?.parse::<i64>().ok()?;
     let day = date_parts.next()?.parse::<i64>().ok()?;
+    if date_parts.next().is_some()
+        || !(1..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || !(1..=days_in_month(year, month)).contains(&day)
+    {
+        return None;
+    }
     let (clock, offset) = match rest.find(['+', '-']) {
         Some(index) => (&rest[..index], &rest[index..]),
         None => (rest.trim_end_matches(['Z', 'z']), ""),
@@ -654,16 +661,42 @@ pub fn timestamp(value: Option<&str>) -> Option<u64> {
         .next()?
         .parse::<i64>()
         .ok()?;
-    let mut seconds =
-        days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second;
-    if let Some((sign, clock)) = offset.split_at_checked(1)
-        && let Some((oh, om)) = clock.split_once(':')
-    {
+    if time_parts.next().is_some() || !(0..24).contains(&hour) || !(0..60).contains(&minute) {
+        return None;
+    }
+    if !(0..=60).contains(&second) {
+        return None;
+    }
+    let mut seconds = days_from_civil(year, month, day)
+        .checked_mul(86_400)?
+        .checked_add(hour * 3600)?
+        .checked_add(minute * 60)?
+        .checked_add(second)?;
+    if !offset.is_empty() {
+        let (sign, clock) = offset.split_at_checked(1)?;
+        let (oh, om) = clock.split_once(':')?;
         let (oh, om) = (oh.parse::<i64>().ok()?, om.parse::<i64>().ok()?);
+        if !(0..=23).contains(&oh) || !(0..=59).contains(&om) {
+            return None;
+        }
         let delta = oh * 3600 + om * 60;
-        seconds += if sign == "+" { -delta } else { delta };
+        seconds = if sign == "+" {
+            seconds.checked_sub(delta)?
+        } else {
+            seconds.checked_add(delta)?
+        };
     }
     u64::try_from(seconds).ok()
+}
+
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 => 29,
+        2 => 28,
+        _ => 0,
+    }
 }
 
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {

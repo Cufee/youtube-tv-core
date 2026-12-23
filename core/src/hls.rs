@@ -102,24 +102,30 @@ fn media_playlist(format: &StreamFormat, duration: f64) -> Result<String> {
     let content_length = format
         .content_length
         .ok_or_else(|| Error::InvalidInput("The stream has no length.".into()))?;
-    let mut init_parts = init_range.split('-');
-    let init_start = init_parts
-        .next()
-        .and_then(|value| value.parse::<i64>().ok())
-        .unwrap_or(0);
-    let init_end = init_parts
-        .next()
-        .and_then(|value| value.parse::<i64>().ok())
-        .unwrap_or(0);
-    let init_length = (init_end - init_start + 1).max(0);
-    let index_end = index_range
-        .rsplit('-')
-        .next()
-        .and_then(|value| value.parse::<i64>().ok())
-        .unwrap_or(0);
-    let media_start = index_end + 1;
-    let media_length = (content_length - media_start).max(0);
-    let target = duration.ceil().max(1.0) as i64;
+    let unusable = || Error::InvalidInput("The stream's byte ranges are not usable.".into());
+    let (init_start, init_end) = parse_range(init_range)?;
+    let (_, index_end) = parse_range(index_range)?;
+    let init_length = init_end
+        .checked_sub(init_start)
+        .and_then(|length| length.checked_add(1))
+        .filter(|length| *length > 0)
+        .ok_or_else(unusable)?;
+    let media_start = index_end.checked_add(1).ok_or_else(unusable)?;
+    let media_length = content_length
+        .checked_sub(media_start)
+        .filter(|length| *length > 0)
+        .ok_or_else(unusable)?;
+    if !duration.is_finite() || duration <= 0.0 {
+        return Err(Error::InvalidInput(
+            "The playback duration is not usable.".into(),
+        ));
+    }
+    let target = duration.ceil().min(i64::MAX as f64) as i64;
+    if target < 1 {
+        return Err(Error::InvalidInput(
+            "The playback duration is not usable.".into(),
+        ));
+    }
     Ok(format!(
         "#EXTM3U\n\
          #EXT-X-VERSION:7\n\
@@ -136,4 +142,16 @@ fn media_playlist(format: &StreamFormat, duration: f64) -> Result<String> {
             .as_deref()
             .ok_or_else(|| Error::InvalidInput("The stream has no address.".into()))?,
     ))
+}
+
+/// A `start-end` byte range as two non-negative inclusive offsets, with `start <= end`.
+fn parse_range(raw: &str) -> Result<(i64, i64)> {
+    let invalid = || Error::InvalidInput(format!("The byte range `{raw}` is not usable."));
+    let (start, end) = raw.split_once('-').ok_or_else(invalid)?;
+    let start = start.trim().parse::<i64>().map_err(|_| invalid())?;
+    let end = end.trim().parse::<i64>().map_err(|_| invalid())?;
+    if start < 0 || end < start {
+        return Err(invalid());
+    }
+    Ok((start, end))
 }

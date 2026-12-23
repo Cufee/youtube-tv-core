@@ -642,7 +642,12 @@ fn owner_avatar(value: &Value) -> Option<(Thumbnail, Option<String>)> {
     let image = sources.and_then(|sources| {
         chapters_thumbnails(&Value::Array(sources.clone()))
             .into_iter()
-            .max_by_key(|thumbnail| thumbnail.width.unwrap_or(0) * thumbnail.height.unwrap_or(0))
+            .max_by_key(|thumbnail| {
+                thumbnail
+                    .width
+                    .unwrap_or(0)
+                    .saturating_mul(thumbnail.height.unwrap_or(0))
+            })
     })?;
     Some((image, avatar_channel_id(value)))
 }

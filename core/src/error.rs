@@ -16,6 +16,8 @@ pub enum Error {
     InvalidInput(String),
     /// The operation needs an account credential, or YouTube rejected the supplied one.
     AuthenticationRequired { status: Option<u16> },
+    /// The core failed internally; the host can keep running.
+    Internal(String),
 }
 
 impl fmt::Display for Error {
@@ -39,6 +41,7 @@ impl fmt::Display for Error {
             Self::AuthenticationRequired { .. } => {
                 write!(f, "this operation requires an account credential")
             }
+            Self::Internal(message) => write!(f, "the core failed internally: {message}"),
         }
     }
 }
@@ -49,7 +52,7 @@ impl From<ureq::Error> for Error {
     fn from(error: ureq::Error) -> Self {
         match error {
             ureq::Error::Status(status, response) => {
-                let message = response.into_string().unwrap_or_default();
+                let message = truncate(response.into_string().unwrap_or_default());
                 Self::Api {
                     status: Some(status),
                     message,
@@ -64,6 +67,18 @@ impl From<serde_json::Error> for Error {
     fn from(error: serde_json::Error) -> Self {
         Self::InvalidResponse(error.to_string())
     }
+}
+
+/// A diagnostic message from an upstream body is kept to one short line so an HTML error page
+/// does not travel through the C boundary in full.
+pub(crate) fn truncate(message: String) -> String {
+    const LIMIT: usize = 300;
+    if message.chars().count() <= LIMIT {
+        return message;
+    }
+    let mut short = message.chars().take(LIMIT).collect::<String>();
+    short.push('…');
+    short
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

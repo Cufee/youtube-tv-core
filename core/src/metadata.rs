@@ -727,7 +727,10 @@ fn largest_banner(value: &Value) -> Option<Thumbnail> {
         .chain(chapters::thumbnails(&value["sources"]))
         .max_by_key(|thumbnail| {
             (
-                thumbnail.width.unwrap_or(0) * thumbnail.height.unwrap_or(0),
+                thumbnail
+                    .width
+                    .unwrap_or(0)
+                    .saturating_mul(thumbnail.height.unwrap_or(0)),
                 thumbnail.width.unwrap_or(0),
             )
         })
