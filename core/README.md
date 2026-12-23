@@ -169,7 +169,4 @@ channel-page `html`. Neither makes a request. For `parse_video` the supplied pla
 read first and the watch-page HTML fills the same fields `parts` asks for, with `["player"]`
 never reading it. For `parse_channel` a browse answer that names the channel wins as a whole;
 the channel-page HTML is read only when the browse answer names no matching channel, and does
-not fill individual missing fields. A `video` or `channel` call always fetches the
-publish date (and, with the default parts, the rest of the watch page) when the player answer
-lacks it, so `parts: ["player"]` keeps the published date and the watch-page fallback still
-runs for `details`-only callers.
+not fill individual missing fields.
