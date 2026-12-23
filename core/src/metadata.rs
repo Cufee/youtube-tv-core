@@ -396,10 +396,8 @@ fn merge_watch_page_with_parts(record: &mut Video, mut watch: WatchPage, parts: 
         watch.storyboard = None;
     }
     if !parts.other {
-        watch.content_kind = record.content_kind.clone();
-        watch.is_live = false;
-        watch.is_upcoming = false;
-        watch.scheduled_start = None;
+        // Classification is not an optional enrichment: `details` classifies the video the
+        // same way the default does, while thumbnails stay the default's part.
         watch.thumbnails.clear();
     }
     merge_watch_page(record, watch);
@@ -1236,7 +1234,11 @@ pub fn watch_page_diagnostics(
     let ld_names_video = ld_objects
         .iter()
         .any(|object| video_object_names(object, video_id));
-    let date_source = if microformat["publishDate"].as_str().is_some()
+    // The source is reported only for a date the record actually carries: a page with a
+    // marker but no accepted date says `none`, never a date with no source.
+    let date_source = if record.published_date.is_none() {
+        "none"
+    } else if microformat["publishDate"].as_str().is_some()
         || microformat["uploadDate"].as_str().is_some()
     {
         "player_microformat"
@@ -1257,7 +1259,7 @@ pub fn watch_page_diagnostics(
     } else if data_display_date(&data).is_some() {
         "display_date"
     } else {
-        "none"
+        "page"
     };
     let page_accepted = sources.iter().any(|source| source == "watch_page");
     Ok(WatchPageDiagnostics {

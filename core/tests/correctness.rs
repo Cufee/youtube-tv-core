@@ -948,15 +948,18 @@ fn a_200_with_an_error_object_and_no_message_is_a_refusal() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut buffer = [0u8; 4096];
-        let _ = stream.read(&mut buffer);
-        let body = json!({"error": {"code": 403, "status": "PERMISSION_DENIED"}}).to_string();
-        let text = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        let _ = stream.write_all(text.as_bytes());
+        for stream in listener.incoming().take(4) {
+            let Ok(mut stream) = stream else { break };
+            let mut buffer = [0u8; 8192];
+            let _ = stream.read(&mut buffer);
+            let body = json!({"error": {"code": 403, "status": "PERMISSION_DENIED"}}).to_string();
+            let text = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(text.as_bytes());
+            let _ = stream.flush();
+        }
     });
     let base_url = format!("http://{address}");
     let answer = call(json!({"type": "browse", "config": {"auth_base_url": base_url, "site_base_url": base_url}, "body": {"browseId": "UCjq9ElqnV7Df6NLb4oDHKqQ"}}));

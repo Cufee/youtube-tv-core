@@ -1113,7 +1113,9 @@ fn public_player_parser_returns_typed_chapters_and_storyboards() {
 
 #[test]
 fn live_anonymous_typed_metadata() {
+    // A live test, ignored unless `YOUTUBETV_LIVE_TESTS` is set; run with `-- --ignored`.
     if std::env::var_os("YOUTUBETV_LIVE_TESTS").is_none() {
+        eprintln!("skipped: set YOUTUBETV_LIVE_TESTS=1 to run the live metadata test");
         return;
     }
     let player = call(json!({"type": "player", "video_id": "rfscVS0vtbw"}));
