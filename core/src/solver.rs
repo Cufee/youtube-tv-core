@@ -154,7 +154,7 @@ mod worker {
     pub fn run(script: &str, n: &[String], s: &[String], limit: Duration) -> Result<Solved> {
         let started = Instant::now();
         let mut slot = slot().lock().unwrap_or_else(|p| p.into_inner());
-        let mut remaining = || limit.saturating_sub(started.elapsed());
+        let remaining = || limit.saturating_sub(started.elapsed());
         // Wait for an abandoned solve to finish before starting another; the wait counts
         // against this caller's deadline.
         if slot.orphaned {

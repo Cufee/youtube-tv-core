@@ -7,6 +7,11 @@
   (`1:99`) is rejected.
 - `video` with a credential YouTube rejects falls back to the anonymous answer instead of
   returning `auth_required`.
+- Core-side player script: `resolve` fetches and caches the TV player script itself when
+  `player_script` is absent and challenges remain (the TV page names the player id), or by
+  `script: {player_id}` / `{url}`; `"fetch": false` keeps it network-free. New `player_script`
+  operation returns the cached script metadata and source. The Apple adapter no longer
+  needs to read the TV page or fetch a script.
 
 ## 0.9.18
 

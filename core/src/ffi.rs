@@ -68,7 +68,13 @@ impl Surface {
     fn permits(self, operation: &str) -> bool {
         let player = matches!(
             operation,
-            "player" | "parse_player" | "n_parameters" | "replace_n" | "hls_master" | "resolve"
+            "player"
+                | "parse_player"
+                | "n_parameters"
+                | "replace_n"
+                | "hls_master"
+                | "resolve"
+                | "player_script"
         );
         let control = matches!(
             operation,
@@ -373,6 +379,19 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
                 decode_input(request["playback"].clone(), "playback")?;
             Ok(serde_json::to_value(hls::master(&playback)?)?)
         }
+        Some("player_script") => {
+            let which = match request["kind"].as_str() {
+                Some("current") => crate::script::Which::Current,
+                _ => crate::script::Which::Downgraded,
+            };
+            let script = match request["player_id"].as_str() {
+                Some(player_id) if !player_id.is_empty() => {
+                    crate::script::fetch_script_by_id(&config, player_id, which)?
+                }
+                _ => crate::script::fetch_script(&config, which)?,
+            };
+            Ok(serde_json::to_value(script)?)
+        }
         Some("resolve") => {
             let playback: innertube::Playback =
                 decode_input(request["playback"].clone(), "playback")?;
@@ -385,9 +404,40 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
                 _ => BTreeMap::new(),
             };
             // With the player script the answer was built with, the core solves the remaining
-            // challenges itself; host-supplied values still win where both are present.
+            // challenges itself; host-supplied values still win where both are present. A
+            // host may pass the script source (`player_script`), or name it (`script` with a
+            // `player_id` or `url`) and let the core fetch and cache it.
             let mut script_signature_timestamp = None;
-            if let Some(script) = request["player_script"].as_str()
+            let script_source = match request["player_script"].as_str() {
+                Some(script) if !script.is_empty() => Some(script.to_string()),
+                _ => match request.get("script") {
+                    Some(script) if !script.is_null() => {
+                        let url = script["url"].as_str();
+                        let which = url
+                            .map(crate::script::which_from_url)
+                            .unwrap_or(crate::script::Which::Downgraded);
+                        let player_id = script["player_id"].as_str();
+                        Some(match player_id {
+                            Some(player_id) if !player_id.is_empty() => {
+                                crate::script::fetch_script_by_id(&config, player_id, which)?.source
+                            }
+                            _ => crate::script::fetch_script(&config, which)?.source,
+                        })
+                    }
+                    // No script named: the core fetches the TV player script the answer was
+                    // built for, unless the host asked for no network (`"fetch": false`).
+                    _ if request["fetch"] != false
+                        && !playback.unresolved(&n, &signatures).is_empty() =>
+                    {
+                        Some(
+                            crate::script::fetch_script(&config, crate::script::Which::Downgraded)?
+                                .source,
+                        )
+                    }
+                    _ => None,
+                },
+            };
+            if let Some(script) = script_source.as_deref()
                 && !script.is_empty()
             {
                 let challenges = playback.challenges();

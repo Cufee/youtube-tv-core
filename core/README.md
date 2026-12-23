@@ -44,7 +44,12 @@ Call `yttv_player_call` with:
   extractor to solve every remaining `n` and signature challenge itself; `n` and `signatures`
   still win where both are supplied. The result also carries `script_signature_timestamp`
   (the value the script embeds) when there is one. The generated solver is cached per script
-  and a solve is bounded in time and memory.
+  and a solve is bounded in time and memory. Without `player_script`, `resolve` fetches
+  the TV player script itself from `auth_base_url` (the TV page names the player id; the
+  page and script are cached for six hours); `script: {player_id}` or `script: {url}` names
+  a specific script, and `"fetch": false` keeps the call network-free. The `player_script`
+  operation `{type, config?, kind?}` returns the cached script's `{player_id, kind,
+  signature_timestamp, url, source}` without solving anything.
 
 `credential` is optional. Without one, `player` obtains and renews anonymous request credentials
 as needed, keeps the last accepted anonymous visitor for each base URL, retries a sign-in

@@ -111,7 +111,8 @@ fn resolve_applies_solved_n_and_signatures_and_reports_what_is_left() {
     let partial = call(json!({
         "type": "resolve",
         "playback": playback,
-        "n": {"pathchallenge": "x"}
+        "n": {"pathchallenge": "x"},
+        "fetch": false
     }));
     let unresolved = partial["result"]["unresolved"].as_array().unwrap();
     assert_eq!(unresolved.len(), 2, "{unresolved:?}");
