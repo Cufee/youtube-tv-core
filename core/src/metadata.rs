@@ -711,12 +711,25 @@ pub fn channel_data(data: &Value, channel_id: &str) -> Option<Channel> {
             .find_map(largest_banner)
         })
         .or_else(|| largest_banner(&metadata["banner"]));
-    let description = header
+    // The header carries only a truncated preview; the metadata renderer carries the full
+    // description. Keep the richer of the two when both are present, so a page lookup does
+    // not replace a full description with its preview.
+    let preview = header
         .and_then(|header| {
             text_or_str(&header["description"]["descriptionPreviewViewModel"]["description"])
         })
-        .or_else(|| metadata["description"].as_str().map(str::to_string))
         .map(|description| strip_more_prompt(&description));
+    let full = metadata["description"].as_str().map(strip_more_prompt);
+    let description = match (preview, full) {
+        (Some(preview), Some(full)) => {
+            if full.chars().count() >= preview.chars().count() {
+                Some(full)
+            } else {
+                Some(preview)
+            }
+        }
+        (preview, full) => preview.or(full),
+    };
     if subscriber_label.is_none() {
         subscriber_label = None;
     }

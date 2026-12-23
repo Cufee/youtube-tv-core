@@ -2493,3 +2493,75 @@ fn subscriber_label_carries_only_the_subscriber_count() {
     );
     assert!(channel["result"]["subscriber_label"].is_null());
 }
+
+#[test]
+fn tile_with_uc_video_id_is_kept_and_channel_tiles_are_excluded() {
+    // An 11-character video id can start with UC: the endpoint-less tile is a video card.
+    let cards = call(
+        json!({"type": "parse_cards", "json": {"contents": [{"tileRenderer": {
+            "contentId": "UCabcdefghi", "contentType": "TILE_CONTENT_TYPE_VIDEO"
+        }}]}}),
+    );
+    let items = cards["result"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"], "UCabcdefghi");
+    assert_eq!(items[0]["content_kind"]["kind"], "video");
+
+    // The control tile is kept too.
+    let cards = call(
+        json!({"type": "parse_cards", "json": {"contents": [{"tileRenderer": {
+            "contentId": "ABabcdefghi", "contentType": "TILE_CONTENT_TYPE_VIDEO"
+        }}]}}),
+    );
+    assert_eq!(cards["result"][0]["id"], "ABabcdefghi");
+
+    // A channel tile: an actual channel id (UC plus 22 characters), with or without a type.
+    for tile in [
+        json!({"tileRenderer": {"contentId": "UCabcdefghijklmnopqrstuv", "contentType": "TILE_CONTENT_TYPE_CHANNEL"}}),
+        json!({"tileRenderer": {"contentId": "UCabcdefghijklmnopqrstuv"}}),
+        json!({"tileRenderer": {"contentId": "UCabcdefghijklmnopqrstuv", "onSelectCommand": {"browseEndpoint": {"browseId": "UCabcdefghijklmnopqrstuv"}}}}),
+    ] {
+        let cards = call(json!({"type": "parse_cards", "json": {"contents": [tile]}}));
+        assert_eq!(cards["result"], json!([]));
+    }
+    // A channel id under browseEndpoint excludes the tile even with a video content type.
+    let cards = call(json!({"type": "parse_cards", "json": {"tileRenderer": {
+        "contentId": "video000001", "contentType": "TILE_CONTENT_TYPE_VIDEO",
+        "onSelectCommand": {"browseEndpoint": {"browseId": "UCabcdefghijklmnopqrstuv"}}
+    }}}));
+    assert_eq!(cards["result"], json!([]));
+}
+
+#[test]
+fn channel_description_keeps_the_full_metadata_description_over_the_header_preview() {
+    let id = format!("UC{}", "A".repeat(22));
+    let data = json!({
+        "header": {"pageHeaderRenderer": {"content": {"pageHeaderViewModel": {
+            "title": {"dynamicTextViewModel": {"text": {"content": "Title"}}},
+            "description": {"descriptionPreviewViewModel": {"description": {"content": "Preview"}}}
+        }}}},
+        "metadata": {"channelMetadataRenderer": {"externalId": id, "title": "Title",
+            "description": "This is the full description, including the last sentence."}}
+    });
+    let html = page("ytInitialData", &data);
+    let channel = call(json!({"type": "parse_channel", "html": html, "channel_id": id}));
+    assert_eq!(channel["ok"], true);
+    assert_eq!(
+        channel["result"]["description"],
+        "This is the full description, including the last sentence."
+    );
+    assert_eq!(channel["result"]["sources"], json!(["channel_page"]));
+    let channel = call(json!({"type": "parse_channel", "json": data, "channel_id": id}));
+    assert_eq!(
+        channel["result"]["description"],
+        "This is the full description, including the last sentence."
+    );
+
+    // With no metadata description the header preview is used.
+    let preview_only = json!({"header": {"pageHeaderRenderer": {"content": {"pageHeaderViewModel": {
+        "title": {"dynamicTextViewModel": {"text": {"content": "Title"}}},
+        "description": {"descriptionPreviewViewModel": {"description": {"content": "Preview"}}}
+    }}}}});
+    let channel = call(json!({"type": "parse_channel", "json": preview_only, "channel_id": id}));
+    assert_eq!(channel["result"]["description"], "Preview");
+}

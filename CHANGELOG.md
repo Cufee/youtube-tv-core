@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.14
+
+- `parse_cards` keeps an endpoint-less TV tile whose 11-character video `contentId` starts
+  with `UC`; the channel exclusion applies only to an actual channel id (`UC` plus 22
+  characters) or a `browseEndpoint` naming one.
+- `channel` and `parse_channel` keep the richer description when the web header's
+  `descriptionPreviewViewModel` preview and the channel metadata renderer's full description
+  are both present.
+
 ## 0.9.13
 
 - The channel header's `subscriber_label` carries only the subscriber count. A web header

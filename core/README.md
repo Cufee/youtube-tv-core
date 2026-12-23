@@ -141,7 +141,8 @@ private"); a generic sign-in, age or bot refusal leaves it false. `Channel` carr
 `thumbnails`, `url`, and `sources`; it reads the TV channel browse first and the channel page
 when that fails. The channel page reads the web `pageHeaderViewModel` header (title, handle,
 subscriber label, avatar, banner and description preview) and falls back to the channel metadata
-renderer. The banner is read from `banner.imageBannerViewModel.image` (and `banner.image` or
+renderer. The header carries only a truncated description preview, so when the metadata
+renderer also has a description the richer of the two is kept. The banner is read from `banner.imageBannerViewModel.image` (and `banner.image` or
 `background.image`), preferring the largest valid image. A thumbnail is used only when its address is HTTPS with a host and a path; an entry
 such as `https:///missing.png` is skipped.
 
@@ -152,7 +153,9 @@ cards in shelves. TV tiles and lockups and web `videoRenderer`, `videoCardRender
 `movieRenderer`, `playlistVideoRenderer` and Shorts cards are read. Ad subtrees are skipped,
 and so are tiles and lockups whose `contentType` is explicitly non-video (a channel, playlist,
 show, podcast, album, course, station, product or game). A video with no kind signal is kept
-and stays `unknown`. A card carries `owner_avatar` when the answer supplies one, and its
+and stays `unknown`. An endpoint-less TV tile is a channel tile only when its `contentId` is
+an actual channel id (`UC` plus 22 characters), so an 11-character video id that starts with
+`UC` is kept. A card carries `owner_avatar` when the answer supplies one, and its
 `channel_id` comes from the byline or the channel thumbnail renderer (for a lockup, the
 channel link in the decorated avatar). A `videoRenderer` whose URL is `/shorts/...` is `short`
 (`shorts_url`), a `watching` label is `stream` (`watching_label`), and `playlistVideoRenderer`

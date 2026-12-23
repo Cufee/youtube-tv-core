@@ -124,6 +124,16 @@ const AD_RENDERERS: [&str; 10] = [
 /// Whether a card's raw `contentType` names something other than a video: a channel, playlist,
 /// show, podcast, album, course, station, product or game. An absent or video-like type is
 /// not excluded, so an unknown-kind video is kept.
+/// A YouTube channel id: `UC` plus 22 URL-safe characters. An 11-character video id can
+/// start with `UC`, so the length and alphabet matter.
+fn is_channel_id(id: &str) -> bool {
+    id.len() == 24
+        && id.starts_with("UC")
+        && id[2..]
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
 fn non_video_type(content_type: Option<&str>) -> bool {
     let Some(content_type) = content_type else {
         return false;
@@ -231,14 +241,16 @@ fn tile(tile: &Value) -> Option<Card> {
     // a video card; its content id is the `UC...` channel id.
     let browse_channel = on_select["browseEndpoint"]["browseId"]
         .as_str()
-        .is_some_and(|id| id.starts_with("UC"));
+        .is_some_and(is_channel_id);
     if watch.is_none() && reel.is_none() && browse_channel {
         return None;
     }
+    // An endpoint-less tile is a channel tile only when its content id is an actual channel
+    // id (`UC` plus 22 characters); an 11-character video id can start with `UC`.
     let id = watch
         .or(reel)
         .or_else(|| tile["contentId"].as_str())
-        .filter(|id| watch.is_some() || reel.is_some() || !id.starts_with("UC"))?;
+        .filter(|id| watch.is_some() || reel.is_some() || !is_channel_id(id))?;
     let overlays = header["thumbnailOverlays"]
         .as_array()
         .cloned()
@@ -407,7 +419,7 @@ fn lockup(lockup: &Value) -> Option<Card> {
         // channel's own uploads page.
         let channel_id = first_descendant(part, "browseEndpoint")
             .and_then(|endpoint| endpoint["browseId"].as_str())
-            .filter(|id| id.starts_with("UC"))
+            .filter(|id| is_channel_id(id))
             .map(str::to_string);
         if info.view_count.is_none()
             && (is_view_count(text) || described.contains("view") || described.contains("watching"))
@@ -643,7 +655,7 @@ fn owner(byline: &Value) -> Option<(Option<String>, Option<String>)> {
         .or_else(|| {
             first_descendant(byline, "browseEndpoint")
                 .and_then(|endpoint| endpoint["browseId"].as_str())
-                .filter(|id| id.starts_with("UC"))
+                .filter(|id| is_channel_id(id))
                 .map(str::to_string)
         });
     Some((id, title))
@@ -678,7 +690,7 @@ fn owner_avatar(value: &Value) -> Option<(Thumbnail, Option<String>)> {
 fn avatar_channel_id(value: &Value) -> Option<String> {
     first_descendant(value, "browseEndpoint")
         .and_then(|endpoint| endpoint["browseId"].as_str())
-        .filter(|id| id.starts_with("UC"))
+        .filter(|id| is_channel_id(id))
         .map(str::to_string)
 }
 
