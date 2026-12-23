@@ -145,16 +145,28 @@ fn media_server() -> (String, Arc<Mutex<Vec<MediaHit>>>) {
                 .unwrap_or_default();
             seen.lock().unwrap().push(MediaHit { path: path.clone(), start, end, user_agent });
             let generation = if path.contains("/1/") { 1 } else { 2 };
-            let in_index = start >= INDEX_START && end <= INDEX_END;
+            // The audio layout is its own: init 0-599, sidx 600-655, media from 656.
+            let in_index = (start >= INDEX_START && end <= INDEX_END)
+                || (start == 600 && end == 655);
             let refused =
                 generation == 1 && !in_index && (REFUSED_FROM..REFUSED_UNTIL).contains(&start);
+            // Each language's audio carries its own byte: es 0xe5, fr 0xf2, en 0xe0 (answer 1
+            // lists en, es, fr; a renewal may list them in another order).
+            let audio_fill = if path.ends_with("/es") {
+                0xe5
+            } else if path.ends_with("/fr") {
+                0xf2
+            } else if path.ends_with("/en") {
+                0xe0
+            } else {
+                if generation == 1 { 0x11 } else { 0x22 }
+            };
             let (status, reason, body) = if refused {
                 (403, "Forbidden", Vec::new())
             } else if in_index {
                 (206, "Partial Content", index.clone())
             } else {
-                let fill = if generation == 1 { 0x11 } else { 0x22 };
-                (206, "Partial Content", vec![fill; (end - start + 1).min(1 << 20) as usize])
+                (206, "Partial Content", vec![audio_fill; (end - start + 1).min(1 << 20) as usize])
             };
             let extra = format!("Content-Range: bytes {start}-{end}/{CONTENT_LENGTH}\r\n");
             let head = format!(
@@ -166,6 +178,56 @@ fn media_server() -> (String, Arc<Mutex<Vec<MediaHit>>>) {
         }
     });
     (format!("http://{address}"), hits)
+}
+
+/// A player answer with three audio tracks listed in the given order (track ids), so a
+/// renewal can list them in another order, drop one or change one.
+fn answer_with_tracks(base: &str, generation: u64, tracks: &[(&str, &str, &str)]) -> Value {
+    let mut formats = vec![
+        json!({
+            "itag": 137, "content": "video_only", "mimeType": "video/mp4; codecs=\"avc1.640028\"",
+            "url": format!("{base}/answer/{generation}/video"), "width": 1920, "height": 1080,
+            "fps": 30, "bitrate": 1_000_000, "initRange": {"start": "0", "end": "699"},
+            "indexRange": {"start": "700", "end": "755"}, "contentLength": CONTENT_LENGTH.to_string(),
+        }),
+    ];
+    for (id, language, label) in tracks {
+        formats.push(json!({
+            "itag": 140, "content": "audio_only", "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+            "url": format!("{base}/answer/{generation}/{language}"), "bitrate": 128_000,
+            "initRange": {"start": "0", "end": "599"}, "indexRange": {"start": "600", "end": "655"},
+            "contentLength": CONTENT_LENGTH.to_string(),
+            "audioTrack": {"id": id, "displayName": label, "audioIsDefault": *language == "en"},
+        }));
+    }
+    json!({
+        "playabilityStatus": {"status": "OK"},
+        "videoDetails": {"videoId": "v1", "lengthSeconds": "600"},
+        "streamingData": {"formats": [], "adaptiveFormats": formats},
+    })
+}
+
+/// The audio playlist's segment URLs, fetched from the origin.
+fn audio_segments(answer: &Value) -> Vec<String> {
+    let master = answer["result"]["delivery_manifest_url"]
+        .as_str()
+        .unwrap_or_else(|| panic!("delivery manifest: {answer}"));
+    let base = master.rsplit_once('/').unwrap().0.to_string();
+    let (status, body) = get(master);
+    assert_eq!(status, 200);
+    let master = String::from_utf8(body).unwrap();
+    let audio = master
+        .lines()
+        .find(|line| line.contains("TYPE=AUDIO") && line.contains("LANGUAGE=\"es\""))
+        .unwrap_or_else(|| panic!("Spanish audio rendition in the master: {master}"));
+    let uri = audio
+        .split("URI=\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("audio playlist URI");
+    let (status, body) = get(uri);
+    assert_eq!(status, 200, "{uri}");
+    segments(&String::from_utf8(body).unwrap())
 }
 
 fn answer_for(base: &str, generation: u64) -> Value {
@@ -184,7 +246,7 @@ fn answer_for(base: &str, generation: u64) -> Value {
                 {
                     "itag": 140, "content": "audio_only", "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
                     "url": format!("{base}/answer/{generation}/audio"), "bitrate": 128_000,
-                    "initRange": {"start": "0", "end": "599"}, "indexRange": {"start": "600", "end": "755"},
+                    "initRange": {"start": "0", "end": "599"}, "indexRange": {"start": "600", "end": "655"},
                     "contentLength": CONTENT_LENGTH.to_string(),
                 },
             ],
@@ -242,15 +304,18 @@ fn get(url: &str) -> (u16, Vec<u8>) {
     stream.write_all(request.as_bytes()).unwrap();
     let mut bytes = Vec::new();
     stream.read_to_end(&mut bytes).unwrap();
-    let text = String::from_utf8_lossy(&bytes);
-    let (head, body) = text.split_once("\r\n\r\n").unwrap();
+    let split = bytes
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("a response head");
+    let head = String::from_utf8_lossy(&bytes[..split]).into_owned();
     let status = head
         .lines()
         .next()
         .and_then(|line| line.split_whitespace().nth(1))
         .and_then(|code| code.parse::<u16>().ok())
         .unwrap_or(0);
-    (status, body.as_bytes().to_vec())
+    (status, bytes[split + 4..].to_vec())
 }
 
 /// The media playlist's segment URLs (non-comment lines).
@@ -370,4 +435,90 @@ fn the_fake_index_box_parses() {
     assert_eq!(fragments.len(), 2);
     assert_eq!(fragments[0].start, FIRST_FRAGMENT);
     assert_eq!(fragments[1].start, SECOND_FRAGMENT);
+}
+
+#[test]
+fn a_renewal_with_reordered_tracks_keeps_each_tracks_identity() {
+    let (media, _hits) = media_server();
+    // Answer 1 lists en, es, fr; the renewal lists en, fr, es (es and fr swapped).
+    let (api, _log) = api_server(
+        vec![
+            answer_with_tracks(&media, 1, &[("en.0", "en", "English"), ("es.0", "es", "Spanish"), ("fr.0", "fr", "French")]),
+            answer_with_tracks(&media, 2, &[("en.0", "en", "English"), ("fr.0", "fr", "French"), ("es.0", "es", "Spanish")]),
+        ],
+        vec![],
+    );
+    let answer = call(json!({
+        "type": "player", "config": config(&api), "video_id": "v1", "delivery_av1": false,
+    }));
+    assert_eq!(answer["ok"], true, "{answer}");
+    // The player picked Spanish: its playlist is the Spanish track (es), in both answers.
+    let segments = audio_segments(&answer);
+    assert_eq!(segments.len(), 2, "{segments:?}");
+    let (status, first) = get(&segments[0]);
+    assert_eq!(status, 206);
+    assert!(first.iter().all(|byte| *byte == 0xe5), "the first Spanish segment is Spanish (got 0x{:02x}, len {})", first.first().copied().unwrap_or(0), first.len());
+    // The second Spanish segment is refused by answer 1 and renewed; the player must still
+    // get Spanish (0xe5) bytes, not French (0xf2) that the reordered renewal put second.
+    let (status, second) = get(&segments[1]);
+    assert_eq!(status, 206);
+    assert!(
+        second.iter().all(|byte| *byte == 0xe5),
+        "after the renewal the Spanish track still serves Spanish bytes (got 0x{:02x})",
+        second.first().copied().unwrap_or(0)
+    );
+}
+
+#[test]
+fn a_renewal_missing_a_track_is_rejected() {
+    let (media, _hits) = media_server();
+    // The renewal drops Spanish; the player already selected it, so the replacement is
+    // incompatible and the next fresh answer (with Spanish) is taken instead.
+    let (api, log) = api_server(
+        vec![
+            answer_with_tracks(&media, 1, &[("en.0", "en", "English"), ("es.0", "es", "Spanish"), ("fr.0", "fr", "French")]),
+            answer_with_tracks(&media, 2, &[("en.0", "en", "English"), ("fr.0", "fr", "French")]),
+            answer_with_tracks(&media, 3, &[("en.0", "en", "English"), ("es.0", "es", "Spanish"), ("fr.0", "fr", "French")]),
+        ],
+        vec![],
+    );
+    let answer = call(json!({
+        "type": "player", "config": config(&api), "video_id": "v1", "delivery_av1": false,
+    }));
+    assert_eq!(answer["ok"], true, "{answer}");
+    let segments = audio_segments(&answer);
+    let (status, second) = get(&segments[1]);
+    assert_eq!(status, 206);
+    assert!(second.iter().all(|byte| *byte == 0xe5), "Spanish bytes after the incompatible renewal was rejected");
+    assert_eq!(log.lock().unwrap().len(), 3, "the initial answer, the rejected renewal and the accepted one");
+}
+
+#[test]
+fn a_renewal_with_a_different_byte_layout_is_rejected() {
+    let (media, _hits) = media_server();
+    // The renewal changes the audio track's content length (+512): the old offsets would be
+    // served wrong, so it is rejected and the next fresh answer is taken.
+    let mut bad = answer_with_tracks(&media, 2, &[("en.0", "en", "English"), ("es.0", "es", "Spanish"), ("fr.0", "fr", "French")]);
+    for format in bad["streamingData"]["adaptiveFormats"].as_array_mut().unwrap() {
+        if format["content"] == "audio_only" {
+            format["contentLength"] = json!((CONTENT_LENGTH + 512).to_string());
+        }
+    }
+    let (api, log) = api_server(
+        vec![
+            answer_with_tracks(&media, 1, &[("en.0", "en", "English"), ("es.0", "es", "Spanish"), ("fr.0", "fr", "French")]),
+            bad,
+            answer_with_tracks(&media, 3, &[("en.0", "en", "English"), ("es.0", "es", "Spanish"), ("fr.0", "fr", "French")]),
+        ],
+        vec![],
+    );
+    let answer = call(json!({
+        "type": "player", "config": config(&api), "video_id": "v1", "delivery_av1": false,
+    }));
+    assert_eq!(answer["ok"], true, "{answer}");
+    let segments = audio_segments(&answer);
+    let (status, second) = get(&segments[1]);
+    assert_eq!(status, 206);
+    assert!(second.iter().all(|byte| *byte == 0xe5), "Spanish bytes after the length-changed renewal was rejected");
+    assert_eq!(log.lock().unwrap().len(), 3, "the initial answer, the rejected renewal and the accepted one");
 }

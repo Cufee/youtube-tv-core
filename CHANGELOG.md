@@ -29,6 +29,12 @@ account answers that carry direct formats):
   playlist request that arrives while the origin's prefetch resolves joins it (waiting up to
   12 s) instead of solving a second time, and the origin answers 503 only after that wait
   has elapsed, so the first master/playlist request no longer races the prefetch.
+- A renewal keeps every rendition's origin name (`v137`, `a1`) from the streams the player
+  is already selecting, matched by track id, language, label and flags for audio and by itag,
+  codec, dimensions, frame rate, range and HDR for video, so a fresh answer that lists the
+  formats in another order still serves each track its own bytes. A replacement that drops a
+  rendition or changes its codec or byte layout is rejected and the next fresh answer is
+  asked for.
 - `delivery` takes the same optional `credential`, `visitor_data`, `signed_in`,
   `anonymous_first`, `signature_timestamp`, `html5_preference` and `sabr` fields as
   `player` so a delivery started from a saved playback renews on the same route.

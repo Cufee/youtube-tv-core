@@ -57,7 +57,8 @@ struct Stream {
     height: Option<i64>,
     fps: Option<f64>,
     bitrate: Option<i64>,
-    /// The audio track's label, language and flags; empty for a video stream.
+    /// The audio track's id (`es.0`), label, language and flags; empty for a video stream.
+    track_id: String,
     label: String,
     language: String,
     is_default: bool,
@@ -123,6 +124,94 @@ impl Streams {
             .iter()
             .chain(self.audio.iter())
             .find(|stream| stream.sid == sid)
+    }
+}
+
+/// Whether two streams are the same rendition: the same media (itag, codec, dimensions and
+/// frame rate for video; track id, language, label and flags for audio), whatever order the
+/// answer that carries them lists them in and whatever their fresh addresses are.
+fn same_rendition(old: &Stream, new: &Stream) -> bool {
+    if old.itag != new.itag || old.codecs != new.codecs {
+        return false;
+    }
+    // The byte layout must be the same too: a replacement with a different length or
+    // different init/index ranges would be served at the old offsets.
+    if old.content_length != new.content_length
+        || (old.init_start, old.init_end) != (new.init_start, new.init_end)
+        || (old.index_start, old.index_end) != (new.index_start, new.index_end)
+    {
+        return false;
+    }
+    if old.mime == "audio/mp4" {
+        // A track id (`es.0`) is the strongest identity; the language, label and flags must
+        // agree with it so a track is never handed another language's bytes. An answer that
+        // names no track id is matched by its language, label and flags alone.
+        (old.track_id.is_empty() || old.track_id == new.track_id)
+            && old.language.eq_ignore_ascii_case(&new.language)
+            && old.label.eq_ignore_ascii_case(&new.label)
+            && old.is_default == new.is_default
+            && old.is_original == new.is_original
+            && old.is_dubbed == new.is_dubbed
+            && old.is_drc == new.is_drc
+    } else {
+        old.width == new.width
+            && old.height == new.height
+            && old.fps == new.fps
+            && old.video_range == new.video_range
+    }
+}
+
+impl Streams {
+    /// Re-maps a renewed answer's streams onto the original ones, so every rendition the
+    /// player may already have selected keeps its origin name (`v137`, `a1`) and therefore
+    /// its identity, language, codec and quality, whatever order the fresh answer lists the
+    /// formats in. A fresh stream matching no original rendition gets a fresh name. `None`
+    /// when an original rendition has no match in the renewed answer: the replacement is
+    /// incompatible and must not be served.
+    fn reidentify(old: &Streams, video: Vec<Stream>, audio: Vec<Stream>) -> Option<Streams> {
+        fn match_into(
+            originals: &[Stream],
+            fresh: Vec<Stream>,
+            next_name: impl Fn(&[Stream], &Stream, usize) -> String,
+        ) -> Option<Vec<Stream>> {
+            let mut fresh: Vec<Option<Stream>> = fresh.into_iter().map(Some).collect();
+            let mut ordered = Vec::with_capacity(originals.len());
+            for original in originals {
+                let index = fresh
+                    .iter()
+                    .position(|candidate| candidate.as_ref().is_some_and(|new| same_rendition(original, new)))?;
+                let mut stream = fresh[index].take()?;
+                stream.sid = original.sid.clone();
+                ordered.push(stream);
+            }
+            // A rendition the original answer did not list keeps a fresh name that collides
+            // with no original one.
+            for leftover in fresh.into_iter().flatten() {
+                let mut stream = leftover;
+                let mut attempt = 0usize;
+                loop {
+                    let candidate = next_name(&ordered, &stream, attempt);
+                    if ordered.iter().all(|known| known.sid != candidate) {
+                        stream.sid = candidate;
+                        break;
+                    }
+                    attempt += 1;
+                }
+                ordered.push(stream);
+            }
+            Some(ordered)
+        }
+        let video = match_into(&old.video, video, |_, stream, attempt| {
+            if attempt == 0 {
+                format!("v{}", stream.itag)
+            } else {
+                format!("v{}_{attempt}", stream.itag)
+            }
+        })?;
+        let audio = match_into(&old.audio, audio, |known, _stream, attempt| {
+            format!("a{}", known.len() + attempt)
+        })?;
+        Some(Streams { video, audio })
     }
 }
 
@@ -210,11 +299,16 @@ impl Delivery {
         if let Some(found) = self.streams.lock().ok().and_then(|slot| slot.clone()) {
             return Some(found);
         }
-        // Claim the resolver role; a request that loses the claim waits for the winner.
+        // Claim the resolver role; a request that loses the claim waits for the winner. The
+        // cache is checked again under the resolver lock, so a caller that arrives just as
+        // the previous resolver finishes reuses its streams instead of resolving again.
         let mut resolving = self
             .resolving
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(found) = self.streams.lock().ok().and_then(|slot| slot.clone()) {
+            return Some(found);
+        }
         if *resolving {
             let deadline = Instant::now() + STREAMS_WAIT;
             loop {
@@ -486,7 +580,19 @@ impl Delivery {
             let Some((video, audio)) = choose_streams(&resolved, self.av1) else {
                 continue;
             };
-            let streams = Arc::new(Streams::new(video, audio));
+            // Keep every rendition's origin name (and so its identity) from the streams the
+            // player is already selecting; a replacement that cannot match them all is
+            // rejected and the next fresh answer is asked for.
+            let Some(streams) = self
+                .streams
+                .lock()
+                .ok()
+                .and_then(|slot| slot.clone())
+                .and_then(|old| Streams::reidentify(&old, video, audio))
+            else {
+                continue;
+            };
+            let streams = Arc::new(streams);
             if let Ok(mut slot) = self.streams.lock() {
                 *slot = Some(streams);
             }
@@ -834,6 +940,7 @@ fn stream_metadata(format: &crate::innertube::StreamFormat) -> Option<Stream> {
         height: format.height,
         fps: format.fps,
         bitrate: format.bitrate,
+        track_id: track.map(|track| track.id.clone()).unwrap_or_default(),
         label: track.map(|track| track.label.clone()).unwrap_or_default(),
         language: track
             .map(|track| track.language_code.clone())
@@ -1851,6 +1958,7 @@ mod tests {
             height: Some(1080),
             fps: Some(30.0),
             bitrate: Some(1_000_000),
+            track_id: String::new(),
             label: String::new(),
             language: String::new(),
             is_default: false,
@@ -2036,7 +2144,7 @@ mod tests {
                     init_start: 0, init_end: 699, index_start: 700, index_end: 1699,
                     content_length: 10_000_000, codecs: "avc1.640028".into(), video_range: None,
                     width: Some(1920), height: Some(1080), fps: Some(30.0), bitrate: Some(1_000_000),
-                    label: String::new(), language: String::new(), is_default: false,
+                    track_id: String::new(), label: String::new(), language: String::new(), is_default: false,
                     is_original: false, is_dubbed: false, is_drc: false,
                 }],
                 vec![],
