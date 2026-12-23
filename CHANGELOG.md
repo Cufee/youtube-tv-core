@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.9.16
+
+- `resolve` can solve the playback's `n` and signature challenges itself: pass
+  `player_script` (the player script the answer was built with) and core runs it in an
+  embedded QuickJS-ng engine (rquickjs 0.15 with `bindgen`) through the bundled EJS
+  extractor, then applies the solved values and returns `{playback, unresolved}` (empty when
+  every challenge was solved) plus `script_signature_timestamp` when the script embeds one.
+  Host-supplied `n` and `signatures` still apply, and win where both are present. The
+  generated solver is compiled to stripped bytecode and cached per engine and script; a
+  solve runs on one worker thread with a 1 MB JavaScript stack and a 256 MB heap, and the
+  caller returns at its own deadline while the abandoned worker finishes on its own (at most
+  one engine runtime at a time).
+- `solver::signature_timestamp(script)` reads the `signatureTimestamp` a player script
+  embeds, so a host can send the matching value in its player request.
+- The C envelope takes the owned result instead of cloning it; the watch-page parser reads
+  each embedded JSON value once and keeps the player's chapters when `ytInitialData` is
+  absent.
+
 ## 0.9.15
 
 - Proxy CONNECT sends `Proxy-Authorization: Basic` with the canonical scheme (vendored

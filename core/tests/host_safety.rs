@@ -102,6 +102,9 @@ fn long_upstream_error_bodies_are_truncated() {
             body.len()
         );
         let _ = stream.write_all(response.as_bytes());
+        let _ = stream.flush();
+        // Let the client read the answer before the connection closes.
+        thread::sleep(std::time::Duration::from_millis(50));
     });
     let answer = call(json!({
         "type": "player",

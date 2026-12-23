@@ -253,3 +253,31 @@ fn sign_in_states_keep_stable_codes() {
     assert_eq!(refused["error"]["code"], "auth_required", "{refused}");
     assert_eq!(refused["error"]["status"], 400);
 }
+
+#[test]
+fn a_player_embedded_in_the_watch_page_keeps_its_chapters_without_initial_data() {
+    let player = json!({
+        "playabilityStatus": {"status": "OK"},
+        "videoDetails": {"videoId": "v1", "lengthSeconds": "60",
+            "shortDescription": "0:00 Intro\n0:20 Middle\n0:40 End"},
+        "microformat": {"playerMicroformatRenderer": {"publishDate": "2025-01-01T00:00:00Z"}},
+        "storyboards": {"playerStoryboardSpecRenderer": {"spec": "https://i.ytimg.com/sb/v1/storyboard3_L$L/$N.jpg?sqp=x|48#27#100#10#10#0#default#sig|80#45#10#10#10#1000#sig"}}
+    });
+    let html = format!("<html><script>var ytInitialPlayerResponse = {player};</script></html>");
+    let answer =
+        call(json!({"type": "parse_video", "json": player, "html": html, "video_id": "v1"}));
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(
+        answer["result"]["chapters"].as_array().unwrap().len(),
+        3,
+        "{answer}"
+    );
+    assert!(answer["result"]["storyboard"].is_object(), "{answer}");
+}
+
+#[test]
+fn embedded_json_reads_the_value_before_trailing_script_text() {
+    let html = r#"<html><script>var ytInitialData = {"a": {"b": 1}};</script></html>"#;
+    let value = youtube_tv_core::metadata::embedded_json(html, "ytInitialData").unwrap();
+    assert_eq!(value["a"]["b"], 1);
+}

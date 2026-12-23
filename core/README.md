@@ -36,10 +36,15 @@ Call `yttv_player_call` with:
 - `n_parameters`: `{type, playback}`
 - `replace_n`: `{type, playback, solved}`
 - `hls_master`: `{type, playback}`
-- `resolve`: `{type, playback, n?, signatures?}`; network-free. `n` maps a raw `n` value to
-  its solved value, `signatures` maps a raw `s` value to its solved signature. Returns
-  `{playback, unresolved}`: the playback with final `url`s (and the manifest address) and the
-  addresses still missing a solution.
+- `resolve`: `{type, playback, n?, signatures?, player_script?}`; network-free. `n` maps a
+  raw `n` value to its solved value, `signatures` maps a raw `s` value to its solved
+  signature. Returns `{playback, unresolved}`: the playback with final `url`s (and the
+  manifest address) and the addresses still missing a solution. When `player_script` is
+  given, core runs that script in its embedded QuickJS engine through the bundled EJS
+  extractor to solve every remaining `n` and signature challenge itself; `n` and `signatures`
+  still win where both are supplied. The result also carries `script_signature_timestamp`
+  (the value the script embeds) when there is one. The generated solver is cached per script
+  and a solve is bounded in time and memory.
 
 `credential` is optional. Without one, `player` obtains and renews anonymous request credentials
 as needed, keeps the last accepted anonymous visitor for each base URL, retries a sign-in

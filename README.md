@@ -37,8 +37,9 @@ The player API resolves playback with an optional credential and provides player
 The control API covers credential lifecycle, accounts, catalog, rating, subscriptions, Watch
 Later, and watch reports. See `core/README.md` for operations, fields, and response shapes.
 
-The host owns credential storage, HTTP caching, cancellation policy, and the JavaScript runtime
-used for `n`-solving. The core owns protocol shapes and parsing.
+The host owns credential storage and HTTP caching. The core owns protocol shapes, parsing and
+`n`/signature solving: `resolve` runs the player script an answer was built with in its own
+embedded QuickJS engine (the bundled EJS extractor in `solver-js/`).
 
 ## Apple hosts
 

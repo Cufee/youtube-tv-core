@@ -345,9 +345,8 @@ pub fn embedded_json(html: &str, name: &str) -> Option<Value> {
                 .map(str::trim_start)
                 .filter(|json| json.starts_with('{'))
             {
-                if let Ok(value) = serde_json::from_str::<Value>(json) {
-                    return Some(value);
-                }
+                // One streaming parse reads the one value that starts here; text after it
+                // (`;</script>`) is left alone.
                 let mut stream = serde_json::Deserializer::from_str(json).into_iter::<Value>();
                 if let Some(Ok(value)) = stream.next() {
                     return Some(value);
@@ -411,27 +410,25 @@ pub fn watch_page(html: &str, video_id: &str) -> Option<WatchPage> {
         status,
     );
     let scheduled_start = timestamp(live_details["startTimestamp"].as_str());
-    // Chapters and storyboards may live in either embedded object; combine both.
-    let mut combined = data.clone();
-    if let Some(target) = combined.as_object_mut() {
-        for (key, value) in [
-            ("playerOverlays", player.get("playerOverlays")),
-            ("videoDetails", player.get("videoDetails")),
-            ("storyboards", player.get("storyboards")),
-        ] {
-            if !target.contains_key(key)
-                && let Some(value) = value
-            {
-                target.insert(key.to_string(), value.clone());
-            }
-        }
-        if !target.contains_key("engagementPanels")
-            && let Some(panels) = data.get("engagementPanels")
+    // Chapters and storyboards may live in either embedded object; combine both. A page
+    // without initial data starts from an empty object so the player's own chapters and
+    // storyboard survive.
+    let mut combined = match data {
+        Value::Object(map) => map,
+        _ => serde_json::Map::new(),
+    };
+    for (key, value) in [
+        ("playerOverlays", player.get("playerOverlays")),
+        ("videoDetails", player.get("videoDetails")),
+        ("storyboards", player.get("storyboards")),
+    ] {
+        if !combined.contains_key(key)
+            && let Some(value) = value
         {
-            target.insert("engagementPanels".into(), panels.clone());
+            combined.insert(key.to_string(), value.clone());
         }
     }
-    let timeline = chapters::timeline(&combined, duration);
+    let timeline = chapters::timeline(&Value::Object(combined), duration);
     let formats = player["streamingData"]["adaptiveFormats"]
         .as_array()
         .into_iter()
@@ -515,14 +512,13 @@ fn merge_watch_page(record: &mut Video, watch: WatchPage) {
     }
     // A watch page only fills a kind the player answer did not know; it never replaces a
     // known kind with `unknown` or a weaker one.
-    if record.content_kind.is_unknown() && !watch.content_kind.is_unknown() {
-        record.content_kind = watch.content_kind;
-    } else if record.content_kind.source.as_deref() == Some("video_details")
+    let fills_unknown = record.content_kind.is_unknown() && !watch.content_kind.is_unknown();
+    let stronger = record.content_kind.source.as_deref() == Some("video_details")
         && matches!(
             watch.content_kind.kind.as_str(),
             "movie" | "short" | "stream"
-        )
-    {
+        );
+    if fills_unknown || stronger {
         record.content_kind = watch.content_kind;
     }
     record.is_live |= watch.is_live;

@@ -114,7 +114,13 @@ pub unsafe extern "C" fn yttv_string_free(string: *mut c_char) {
 
 fn response(result: Result<Value>) -> *mut c_char {
     let text = match result {
-        Ok(result) => json!({"ok": true, "result": result}).to_string(),
+        Ok(result) => {
+            // Put the owned value into the envelope instead of cloning the whole tree.
+            let mut envelope = serde_json::Map::with_capacity(2);
+            envelope.insert("ok".into(), Value::Bool(true));
+            envelope.insert("result".into(), result);
+            Value::Object(envelope).to_string()
+        }
         Err(error) => {
             let (code, status) = match &error {
                 Error::Transport(_) => ("network", None),
@@ -355,17 +361,52 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
         Some("resolve") => {
             let playback: innertube::Playback =
                 decode_input(request["playback"].clone(), "playback")?;
-            let n: BTreeMap<String, String> = match request.get("n") {
+            let mut n: BTreeMap<String, String> = match request.get("n") {
                 Some(value) if !value.is_null() => decode_input(value.clone(), "n")?,
                 _ => BTreeMap::new(),
             };
-            let signatures: BTreeMap<String, String> = match request.get("signatures") {
+            let mut signatures: BTreeMap<String, String> = match request.get("signatures") {
                 Some(value) if !value.is_null() => decode_input(value.clone(), "signatures")?,
                 _ => BTreeMap::new(),
             };
+            // With the player script the answer was built with, the core solves the remaining
+            // challenges itself; host-supplied values still win where both are present.
+            let mut script_signature_timestamp = None;
+            if let Some(script) = request["player_script"].as_str()
+                && !script.is_empty()
+            {
+                let challenges = playback.challenges();
+                let mut wanted_n = Vec::new();
+                let mut wanted_s = Vec::new();
+                for challenge in &challenges {
+                    for value in &challenge.n {
+                        if !n.contains_key(value) && !wanted_n.contains(value) {
+                            wanted_n.push(value.clone());
+                        }
+                    }
+                    if let Some(signature) = &challenge.signature
+                        && !signatures.contains_key(&signature.s)
+                        && !wanted_s.contains(&signature.s)
+                    {
+                        wanted_s.push(signature.s.clone());
+                    }
+                }
+                let solved = crate::solver::solve(script, &wanted_n, &wanted_s)?;
+                script_signature_timestamp = solved.script_signature_timestamp;
+                for (raw, solved) in solved.n {
+                    n.entry(raw).or_insert(solved);
+                }
+                for (raw, solved) in solved.signatures {
+                    signatures.entry(raw).or_insert(solved);
+                }
+            }
             let unresolved = playback.unresolved(&n, &signatures);
             let resolved = playback.resolve(&n, &signatures);
-            Ok(json!({"playback": resolved, "unresolved": unresolved}))
+            let mut result = json!({"playback": resolved, "unresolved": unresolved});
+            if let Some(timestamp) = script_signature_timestamp {
+                result["script_signature_timestamp"] = json!(timestamp);
+            }
+            Ok(result)
         }
         _ => Err(Error::InvalidInput("Unknown request type.".into())),
     }
