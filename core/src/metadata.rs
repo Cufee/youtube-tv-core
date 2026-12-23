@@ -1,14 +1,13 @@
 //! Typed video and channel metadata from the player answer, the watch page and the channel page.
 //! Both operations answer without a credential.
 
-use crate::auth::Config;
+use crate::auth::{Config, agent_for};
 use crate::chapters;
 use crate::error::{Error, Result};
 use crate::innertube;
 use crate::playback::{self, ContentKind, Thumbnail, Video, text_or_str, timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::time::Duration;
 
 /// A channel record.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -91,22 +90,65 @@ pub fn video(
         0,
         "HTML5_PREF_WANTS",
     )?;
-    let mut playback = playback::parse_player_with_id(&answer, Some(video_id))?;
-    let mut record = playback.video();
+    let mut record = parse_video_answer(&answer, None, video_id, parts)?;
     let mut sources = vec!["player".to_string()];
     let missing = record.published_date.is_none()
         || record.chapters.is_empty()
         || record.storyboard.is_none();
-    if parts.watch_page
-        && missing
+    // The player answer carries no publish date, so the watch page is read for it whichever
+    // parts the caller asked for; the other watch-page fields follow the parts.
+    let date_only = !parts.watch_page && record.published_date.is_none();
+    if (parts.watch_page && missing || date_only)
         && record.availability.status == "OK"
         && let Ok(html) = fetch_page(config, &format!("/watch?v={video_id}&hl=en"))
         && let Some(watch) = watch_page(&html, video_id)
     {
-        merge_watch_page(&mut record, watch);
+        merge_watch_page_with_parts(&mut record, watch, parts.watch_page);
         sources.push("watch_page".into());
     }
     record.sources = sources;
+    Ok(record)
+}
+
+/// Reads one video from a supplied player answer and optional watch-page HTML, with no
+/// network request. The watch page fills the same gaps it fills for `video`.
+pub fn parse_video(
+    answer: &Value,
+    html: Option<&str>,
+    video_id: Option<&str>,
+    parts: &Parts,
+) -> Result<Video> {
+    let fallback = video_id.map(str::to_string).or_else(|| {
+        answer["videoDetails"]["videoId"]
+            .as_str()
+            .map(str::to_string)
+    });
+    let id = fallback.as_deref().unwrap_or_default();
+    let mut record = parse_video_answer(answer, None, id, parts)?;
+    let mut sources = vec!["player".to_string()];
+    if let Some(html) = html
+        && let Some(watch) = watch_page(html, &record.id)
+    {
+        merge_watch_page_with_parts(&mut record, watch, parts.watch_page);
+        sources.push("watch_page".into());
+    }
+    record.sources = sources;
+    Ok(record)
+}
+
+/// The video record from a player answer alone, with the caller's parts applied.
+fn parse_video_answer(
+    answer: &Value,
+    html: Option<&str>,
+    video_id: &str,
+    parts: &Parts,
+) -> Result<Video> {
+    let mut record = playback::parse_player_with_id(answer, Some(video_id))?.video();
+    if let Some(html) = html
+        && let Some(watch) = watch_page(html, &record.id)
+    {
+        merge_watch_page_with_parts(&mut record, watch, parts.watch_page);
+    }
     if !parts.details {
         record.title = None;
         record.description = None;
@@ -117,9 +159,20 @@ pub fn video(
     if !parts.storyboard {
         record.storyboard = None;
     }
-    // Keep the unused playback variable meaningful: the player model is the source of details.
-    playback.video_id = record.id.clone();
     Ok(record)
+}
+
+fn merge_watch_page_with_parts(record: &mut Video, mut watch: WatchPage, all: bool) {
+    if !all {
+        watch.chapters.clear();
+        watch.storyboard = None;
+        watch.content_kind = record.content_kind.clone();
+        watch.is_live = false;
+        watch.is_upcoming = false;
+        watch.scheduled_start = None;
+        watch.thumbnails.clear();
+    }
+    merge_watch_page(record, watch);
 }
 
 /// Reads a channel's metadata from the TV channel browse, falling back to the channel page.
@@ -185,7 +238,7 @@ fn validate_channel_id(channel_id: &str) -> Result<()> {
 
 fn fetch_page(config: &Config, path: &str) -> Result<String> {
     let url = format!("{}{path}", config.auth_base_url.trim_end_matches('/'));
-    let response = agent()
+    let response = agent_for(config, true)?
         .get(&url)
         .set("Accept", "text/html,application/xhtml+xml")
         .set("Accept-Language", "en-US,en;q=0.9")
@@ -204,17 +257,6 @@ fn fetch_page(config: &Config, path: &str) -> Result<String> {
     response
         .into_string()
         .map_err(|error| Error::Transport(error.to_string()))
-}
-
-fn agent() -> &'static ureq::Agent {
-    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
-    AGENT.get_or_init(|| {
-        ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(8))
-            .timeout_read(Duration::from_secs(20))
-            .timeout_write(Duration::from_secs(15))
-            .build()
-    })
 }
 
 /// Finds `var NAME = {...}` or `window["NAME"] = {...}` in an HTML page and decodes the one
@@ -293,8 +335,12 @@ pub fn watch_page(html: &str, video_id: &str) -> Option<WatchPage> {
     let is_live_content = details["isLiveContent"].as_bool().unwrap_or(false);
     let is_live = live_details["isLiveNow"].as_bool().unwrap_or(false)
         || details["isLive"].as_bool().unwrap_or(false);
-    let is_upcoming = (is_live_content && live_details["isLiveNow"].as_bool() == Some(false))
-        || details["isUpcoming"].as_bool().unwrap_or(false);
+    // An archived stream reports `isLiveNow: false` and an end time; only a broadcast with
+    // no end time has yet to start.
+    let is_upcoming = details["isUpcoming"].as_bool().unwrap_or(false)
+        || (is_live_content
+            && live_details["isLiveNow"].as_bool() == Some(false)
+            && live_details["endTimestamp"].is_null());
     let scheduled_start = timestamp(live_details["startTimestamp"].as_str());
     // Chapters and storyboards may live in either embedded object; combine both.
     let mut combined = data.clone();
@@ -408,6 +454,33 @@ fn merge_watch_page(record: &mut Video, watch: WatchPage) {
     if record.scheduled_start.is_none() {
         record.scheduled_start = watch.scheduled_start;
     }
+}
+
+/// Reads a channel from a supplied TV browse answer and optional channel-page HTML, with no
+/// network request. The browse answer wins; the page fills a channel the browse does not name.
+pub fn parse_channel(
+    answer: Option<&Value>,
+    html: Option<&str>,
+    channel_id: &str,
+) -> Result<Channel> {
+    validate_channel_id(channel_id)?;
+    let mut sources = Vec::new();
+    let mut channel = answer.and_then(|answer| channel_browse(answer, channel_id));
+    if channel.is_some() {
+        sources.push("browse".into());
+    }
+    if channel.is_none()
+        && let Some(html) = html
+        && let Some(page) = channel_page(html, channel_id)
+    {
+        channel = Some(page);
+        sources.push("channel_page".into());
+    }
+    let mut channel = channel.ok_or_else(|| {
+        Error::InvalidResponse("The supplied answer names no matching channel.".into())
+    })?;
+    channel.sources = sources;
+    Ok(channel)
 }
 
 /// A channel from a TV `browse` answer with channel params.

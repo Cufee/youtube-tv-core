@@ -75,6 +75,8 @@ impl Surface {
                 | "video"
                 | "channel"
                 | "parse_cards"
+                | "parse_video"
+                | "parse_channel"
         );
         match self {
             Self::Player => player || !control,
@@ -257,6 +259,26 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
             let visitor_data = request["visitor_data"].as_str().unwrap_or("");
             let channel =
                 metadata::channel(&config, credential.as_ref(), channel_id, visitor_data)?;
+            Ok(serde_json::to_value(channel)?)
+        }
+        Some("parse_video") => {
+            let answer = request
+                .get("json")
+                .or_else(|| request.get("answer"))
+                .ok_or_else(|| missing("json"))?;
+            let html = request["html"].as_str();
+            let video_id = request["video_id"].as_str();
+            let parts = metadata::Parts::from_request(&request);
+            let video = metadata::parse_video(answer, html, video_id, &parts)?;
+            Ok(serde_json::to_value(video)?)
+        }
+        Some("parse_channel") => {
+            let answer = request.get("json").or_else(|| request.get("answer"));
+            let html = request["html"].as_str();
+            let channel_id = request["channel_id"]
+                .as_str()
+                .ok_or_else(|| missing("channel_id"))?;
+            let channel = metadata::parse_channel(answer, html, channel_id)?;
             Ok(serde_json::to_value(channel)?)
         }
         Some("parse_cards") => {

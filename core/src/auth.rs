@@ -24,6 +24,12 @@ pub struct Config {
     /// The site that serves watch reports and the public TV page.
     #[serde(default = "default_site_base")]
     pub site_base_url: String,
+    /// An optional HTTP proxy URL for non-player requests: catalog calls (`browse`, `search`,
+    /// `next`), `video`'s watch page, `channel`'s browse and page, and account actions. The
+    /// `player` operation and `video`'s player request stay direct. When set, every proxied
+    /// request goes through the proxy and a failed proxy is an error, never a direct retry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_url: Option<String>,
 }
 
 impl Default for Config {
@@ -35,6 +41,7 @@ impl Default for Config {
             device_model: default_device_model(),
             auth_base_url: default_auth_base(),
             site_base_url: default_site_base(),
+            proxy_url: None,
         }
     }
 }
@@ -201,6 +208,30 @@ fn agent() -> &'static ureq::Agent {
             .timeout_write(Duration::from_secs(15))
             .build()
     })
+}
+
+/// The HTTP agent for a request: the direct shared agent, or an agent through the
+/// configured proxy. A set proxy is always used, with no direct fallback.
+pub fn agent_for(config: &Config, proxied: bool) -> Result<ureq::Agent> {
+    if !proxied {
+        return Ok(agent().clone());
+    }
+    let Some(url) = config
+        .proxy_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+    else {
+        return Ok(agent().clone());
+    };
+    let proxy = ureq::Proxy::new(url)
+        .map_err(|error| Error::InvalidInput(format!("The proxy_url is invalid: {error}")))?;
+    Ok(ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(8))
+        .timeout_read(Duration::from_secs(15))
+        .timeout_write(Duration::from_secs(15))
+        .proxy(proxy)
+        .build())
 }
 
 fn missing(field: &str) -> Error {

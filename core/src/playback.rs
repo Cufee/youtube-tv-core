@@ -431,8 +431,12 @@ pub fn parse_player_with_id(value: &Value, fallback_id: Option<&str>) -> Result<
         || live_details["isLiveNow"].as_bool().unwrap_or(false)
         || playability.status == "LIVE";
     let is_live_content = details["isLiveContent"].as_bool().unwrap_or(false);
+    // An archived stream reports `isLiveNow: false` and an end time; only a broadcast with
+    // no end time has yet to start.
     let is_upcoming = details["isUpcoming"].as_bool().unwrap_or(false)
-        || (is_live_content && live_details["isLiveNow"].as_bool() == Some(false))
+        || (is_live_content
+            && live_details["isLiveNow"].as_bool() == Some(false)
+            && live_details["endTimestamp"].is_null())
         || playability.status == "LIVE_STREAM_OFFLINE";
     let scheduled_start = timestamp(live_details["startTimestamp"].as_str());
     let timeline = chapters::timeline(value, duration);

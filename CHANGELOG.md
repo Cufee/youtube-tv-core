@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.9.3
+
+- Cards: `videoCardRenderer` is read; a `videoRenderer` whose URL is `/shorts/{id}` is `short`
+  (`shorts_url`), a `watching` label is `stream` (`watching_label`), `playlistVideoRenderer`
+  `lengthSeconds` gives the duration, cards carry `owner_avatar`, and `channel_id` is read
+  from the byline or the channel thumbnail renderer.
+- `config.proxy_url`: one optional HTTP proxy URL for non-player traffic. `browse`, `search`,
+  `next`, `video`'s watch page, `channel`'s browse and page, and account actions use it;
+  `player` and `video`'s player request stay direct. A failed proxy is an error, never a
+  direct retry.
+- `parse_video` and `parse_channel`: network-free reads of a supplied player or browse answer
+  and optional watch-page or channel-page HTML.
+- An archived stream (`isLiveNow: false` with an `endTimestamp`) is no longer `is_upcoming`.
+  `video` keeps the published date for every `parts` value, including `["player"]`.
+
 ## 0.9.2
 
 - `channel` reads the banner from `backgroundImage.thumbnails` as well as `sources` (and from

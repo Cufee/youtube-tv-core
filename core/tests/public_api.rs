@@ -1531,3 +1531,369 @@ fn channel_fixture_from_the_apple_bindings_reads_its_banner_and_description() {
             .is_some_and(|description| description.starts_with("WWE on YouTube"))
     );
 }
+
+#[test]
+fn parse_cards_reads_a_video_card_renderer() {
+    let cards = call(
+        json!({"type": "parse_cards", "json": {"contents": [{"videoCardRenderer": {
+            "videoId": "abcdefghij3",
+            "title": {"simpleText": "Card"},
+            "metadataText": {"simpleText": "5.6K watching"},
+            "bylineText": {"simpleText": "Card Channel"}
+        }}]}}),
+    );
+    let items = cards["result"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"], "abcdefghij3");
+    assert_eq!(items[0]["title"], "Card");
+    assert_eq!(items[0]["channel_title"], "Card Channel");
+    assert_eq!(items[0]["view_count_label"], "5.6K watching");
+    assert_eq!(items[0]["content_kind"]["kind"], "stream");
+    assert_eq!(items[0]["content_kind"]["source"], "watching_label");
+
+    // A card with no watching label and no badge keeps its video kind, and with no signal at
+    // all stays unknown.
+    let cards = call(
+        json!({"type": "parse_cards", "json": {"contents": [{"videoCardRenderer": {
+            "videoId": "abcdefghij4", "title": {"simpleText": "Plain"}, "metadataText": {"simpleText": "1.2M views"}
+        }}]}}),
+    );
+    assert_eq!(cards["result"][0]["content_kind"]["kind"], "video");
+    assert_eq!(cards["result"][0]["content_kind"]["source"], "renderer");
+}
+
+#[test]
+fn parse_cards_marks_a_shorts_url_and_a_watching_label_on_a_video_renderer() {
+    let cards = call(json!({"type": "parse_cards", "json": {"contents": [
+        {"videoRenderer": {"videoId": "abcdefghij6", "title": {"simpleText": "A Short"},
+            "navigationEndpoint": {"commandMetadata": {"webCommandMetadata": {"url": "/shorts/abcdefghij6"}}}}},
+        {"videoRenderer": {"videoId": "abcdefghij2", "title": {"simpleText": "Live"},
+            "viewCountText": {"simpleText": "1,124 watching"}}},
+        {"videoRenderer": {"videoId": "abcdefghij5", "title": {"simpleText": "Plain"},
+            "viewCountText": {"simpleText": "33 views"}}}
+    ]}}));
+    let items = cards["result"].as_array().unwrap();
+    assert_eq!(items[0]["content_kind"]["kind"], "short");
+    assert_eq!(items[0]["content_kind"]["source"], "shorts_url");
+    assert_eq!(items[1]["content_kind"]["kind"], "stream");
+    assert_eq!(items[1]["content_kind"]["source"], "watching_label");
+    assert_eq!(items[2]["content_kind"]["kind"], "video");
+    assert_eq!(items[2]["content_kind"]["source"], "renderer");
+}
+
+#[test]
+fn parse_cards_reads_playlist_video_length_seconds() {
+    let cards = call(
+        json!({"type": "parse_cards", "json": {"contents": [{"playlistVideoRenderer": {
+            "videoId": "abcdefghij7", "title": {"simpleText": "Episode"}, "lengthSeconds": "63"
+        }}]}}),
+    );
+    assert_eq!(cards["result"][0]["duration_seconds"], 63.0);
+    // A playlist entry with a lengthText still works.
+    let cards = call(
+        json!({"type": "parse_cards", "json": {"contents": [{"playlistVideoRenderer": {
+            "videoId": "abcdefghij8", "title": {"simpleText": "Episode"}, "lengthText": {"simpleText": "1:03"}
+        }}]}}),
+    );
+    assert_eq!(cards["result"][0]["duration_seconds"], 63.0);
+}
+
+#[test]
+fn parse_cards_reads_owner_avatar_and_owner_id_from_the_thumbnail_renderer() {
+    let avatar = "https://yt3.ggpht.com/avatar=s88-c-k-c0x00ffffff-no-rj";
+    let cards = call(
+        json!({"type": "parse_cards", "json": {"contents": [{"videoRenderer": {
+            "videoId": "abcdefghijk", "title": {"simpleText": "Example video"},
+            "ownerText": {"runs": [{"text": "Example Owner"}]},
+            "channelThumbnailSupportedRenderers": {"channelThumbnailWithLinkRenderer": {
+                "thumbnail": {"thumbnails": [{"url": avatar, "width": 68, "height": 68}]},
+                "navigationEndpoint": {"browseEndpoint": {"browseId": "UCabcdefghijklmnopqrstuv"}}
+            }},
+            "viewCountText": {"simpleText": "33 watching"}
+        }}]}}),
+    );
+    let card = &cards["result"][0];
+    assert_eq!(card["channel_id"], "UCabcdefghijklmnopqrstuv");
+    assert_eq!(card["channel_title"], "Example Owner");
+    assert_eq!(card["owner_avatar"]["url"], avatar);
+    assert_eq!(card["owner_avatar"]["width"], 68);
+    assert_eq!(card["content_kind"]["kind"], "stream");
+
+    // An owner avatar on a lockup's decorated avatar, with its channel id.
+    let cards = call(json!({"type": "parse_cards", "json": {"lockupViewModel": {
+        "contentId": "video000001", "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+        "contentImage": {"thumbnailViewModel": {"image": {"sources": [{"url": "https://i.ytimg.com/vi/video000001/hq.jpg", "width": 480, "height": 270}]}, "overlays": []}},
+        "metadata": {"lockupMetadataViewModel": {"title": {"content": "Lockup"},
+            "image": {"decoratedAvatarViewModel": {"avatar": {"avatarViewModel": {"image": {"sources": [{"url": avatar, "width": 68, "height": 68}]}}},
+                "rendererContext": {"commandContext": {"onTap": {"innertubeCommand": {"browseEndpoint": {"browseId": "UCabcdefghijklmnopqrstuv"}}}}}}},
+            "metadata": {"contentMetadataViewModel": {"metadataRows": [{"metadataParts": [{"text": {"content": "Example Owner"}}]}]}}}},
+        "rendererContext": {"commandContext": {"onTap": {"innertubeCommand": {"watchEndpoint": {"videoId": "video000001"}}}}}
+    }}}));
+    let card = &cards["result"][0];
+    assert_eq!(card["channel_id"], "UCabcdefghijklmnopqrstuv");
+    assert_eq!(card["owner_avatar"]["url"], avatar);
+}
+
+#[test]
+fn archived_stream_is_not_upcoming_and_keeps_its_date_in_every_part() {
+    // A saved stream: live content with an end time. The player answer carries the date via
+    // microformat on the watch page; with `parts: ["player"]` the watch page is still read
+    // for the publish date.
+    let watch_html = format!(
+        "{}{}",
+        page(
+            "ytInitialPlayerResponse",
+            &json!({
+                "playabilityStatus": {"status": "OK"},
+                "videoDetails": {"videoId": "GODPh96F0M0", "lengthSeconds": "13221", "isLiveContent": true},
+                "microformat": {"playerMicroformatRenderer": {"category": "Science & Technology", "publishDate": "2026-01-23T21:25:29-08:00",
+                    "liveBroadcastDetails": {"isLiveNow": false, "startTimestamp": "2026-01-24T01:34:34+00:00", "endTimestamp": "2026-01-24T05:15:17+00:00"}}}
+            })
+        ),
+        page("ytInitialData", &json!({"playerOverlays": {}}))
+    );
+    let visitor = (
+        200,
+        "application/json",
+        json!({"responseContext": {"visitorData": "anonymous-visitor"}}).to_string(),
+    );
+    let player = (200, "application/json", json!({
+        "playabilityStatus": {"status": "OK"},
+        "videoDetails": {"videoId": "GODPh96F0M0", "lengthSeconds": "13221", "isLiveContent": true, "title": "Archived stream"},
+        "streamingData": {"hlsManifestUrl": "https://media.example.invalid/master.m3u8"}
+    }).to_string());
+    let watch = (200, "text/html", watch_html);
+    let (base_url, _receiver) = mixed_server(vec![
+        visitor.clone(),
+        player.clone(),
+        watch.clone(),
+        visitor,
+        player,
+        watch,
+    ]);
+    let answer =
+        call(json!({"type": "video", "config": config(&base_url), "video_id": "GODPh96F0M0"}));
+    let video = &answer["result"];
+    assert_eq!(video["is_live_content"], true);
+    assert_eq!(video["is_live"], false);
+    assert_eq!(video["is_upcoming"], false);
+    assert_eq!(video["scheduled_start"], 1769218474_u64);
+    assert_eq!(video["published_at"], 1769232329_u64);
+    assert_eq!(video["content_kind"]["kind"], "stream");
+    assert_eq!(video["duration_seconds"], 13221.0);
+
+    // The player-only parts still keep the published date and the same flags.
+    let answer = call(
+        json!({"type": "video", "config": config(&base_url), "video_id": "GODPh96F0M0", "parts": ["player"]}),
+    );
+    let video = &answer["result"];
+    assert_eq!(video["is_upcoming"], false);
+    assert_eq!(video["published_at"], 1769232329_u64);
+    assert_eq!(video["content_kind"]["kind"], "stream");
+}
+
+#[test]
+fn video_routes_its_player_direct_and_its_watch_page_through_the_proxy() {
+    // A proxy that records the absolute URL it receives and answers with a watch page.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy_address = listener.local_addr().unwrap();
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        for _ in 0..1 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = read_request(&mut stream);
+            sender.send(request).unwrap();
+            let body = page(
+                "ytInitialPlayerResponse",
+                &json!({
+                    "playabilityStatus": {"status": "OK"},
+                    "videoDetails": {"videoId": "dQw4w9WgXcQ", "lengthSeconds": "213"},
+                    "microformat": {"playerMicroformatRenderer": {"category": "Music", "publishDate": "2009-10-24T23:57:33-07:00"}}
+                }),
+            );
+            let response = format!(
+                "HTTP/1.1 200 Test\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len(),
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        }
+    });
+    let (player_url, player_receiver) = mock_server(vec![
+        (
+            200,
+            json!({"responseContext": {"visitorData": "anonymous-visitor"}}),
+        ),
+        (
+            200,
+            json!({"playabilityStatus": {"status": "OK"}, "videoDetails": {"videoId": "dQw4w9WgXcQ", "lengthSeconds": "213", "title": "A Video"}}),
+        ),
+    ]);
+    let answer = call(json!({"type": "video", "video_id": "dQw4w9WgXcQ",
+        "config": {"auth_base_url": player_url, "proxy_url": format!("http://{proxy_address}")}}));
+    assert_eq!(answer["ok"], true);
+    assert_eq!(answer["result"]["published_at"], 1256453853_u64);
+    // The player and visitor requests went straight to the player host, not the proxy.
+    let player_requests = received(&player_receiver, 2);
+    assert!(player_requests[0].starts_with("POST /youtubei/v1/visitor_id"));
+    assert!(player_requests[1].starts_with("POST /youtubei/v1/player"));
+    // The watch page went through the proxy as an absolute-form request.
+    let proxied = receiver.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(proxied.starts_with("GET http://"), "{proxied}");
+    assert!(proxied.contains("/watch?v=dQw4w9WgXcQ&hl=en"));
+}
+
+#[test]
+fn channel_routes_both_browse_and_page_through_the_proxy_with_no_direct_fallback() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy_address = listener.local_addr().unwrap();
+    let (sender, receiver) = mpsc::channel();
+    let page_html = page(
+        "ytInitialData",
+        &json!({
+            "metadata": {"channelMetadataRenderer": {"externalId": "UCuAXFkgsw1L7xaCfnd5JJOw", "title": "A Channel"}}
+        }),
+    );
+    thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = read_request(&mut stream);
+            let is_get = request.starts_with("GET ");
+            sender.send(request).unwrap();
+            let (status, content_type, body) = if is_get {
+                (200, "text/html", page_html.clone())
+            } else {
+                (
+                    400,
+                    "application/json",
+                    json!({"error": {"message": "Precondition check failed."}}).to_string(),
+                )
+            };
+            let response = format!(
+                "HTTP/1.1 {status} Test\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len(),
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        }
+    });
+    let answer = call(
+        json!({"type": "channel", "channel_id": "UCuAXFkgsw1L7xaCfnd5JJOw",
+        "config": {"auth_base_url": "http://127.0.0.1:9", "proxy_url": format!("http://{proxy_address}")}}),
+    );
+    assert_eq!(answer["ok"], true);
+    assert_eq!(answer["result"]["title"], "A Channel");
+    let requests = received(&receiver, 2);
+    assert!(
+        requests[0].starts_with("POST http://127.0.0.1:9/youtubei/v1/browse"),
+        "{}",
+        requests[0]
+    );
+    assert!(
+        requests[1].starts_with("GET http://127.0.0.1:9/channel/UCuAXFkgsw1L7xaCfnd5JJOw"),
+        "{}",
+        requests[1]
+    );
+
+    // With the proxy down there is no direct fallback: the call fails.
+    let answer = call(
+        json!({"type": "channel", "channel_id": "UCuAXFkgsw1L7xaCfnd5JJOw",
+        "config": {"auth_base_url": "http://127.0.0.1:9", "proxy_url": format!("http://{proxy_address}")}}),
+    );
+    assert_eq!(answer["ok"], false);
+    assert_eq!(answer["error"]["code"], "network");
+}
+
+#[test]
+fn playback_stays_direct_when_a_proxy_is_configured() {
+    let (player_url, receiver) = mock_server(vec![
+        (
+            200,
+            json!({"responseContext": {"visitorData": "anonymous-visitor"}}),
+        ),
+        (
+            200,
+            json!({"playabilityStatus": {"status": "OK"}, "videoDetails": {"videoId": "dQw4w9WgXcQ", "lengthSeconds": "60"},
+            "streamingData": {"hlsManifestUrl": "https://media.example.invalid/master.m3u8"}}),
+        ),
+    ]);
+    // A proxy address nothing listens on: if playback used it, the call would fail.
+    let answer = call(json!({"type": "player", "video_id": "dQw4w9WgXcQ",
+        "config": {"auth_base_url": player_url, "proxy_url": "http://127.0.0.1:9"}}));
+    assert_eq!(answer["ok"], true);
+    received(&receiver, 2);
+}
+
+#[test]
+fn parse_video_and_parse_channel_are_network_free() {
+    let answer = json!({
+        "playabilityStatus": {"status": "OK"},
+        "videoDetails": {"videoId": "dQw4w9WgXcQ", "lengthSeconds": "213", "title": "A Video"}
+    });
+    let html = format!(
+        "{}{}",
+        page(
+            "ytInitialPlayerResponse",
+            &json!({
+                "playabilityStatus": {"status": "OK"},
+                "videoDetails": {"videoId": "dQw4w9WgXcQ", "lengthSeconds": "213"},
+                "microformat": {"playerMicroformatRenderer": {"category": "Music", "publishDate": "2009-10-24T23:57:33-07:00"}}
+            })
+        ),
+        page(
+            "ytInitialData",
+            &json!({"playerOverlays": {"playerOverlayRenderer": {"decoratedPlayerBarRenderer": {"decoratedPlayerBarRenderer": {"playerBar": {"multiMarkersPlayerBarRenderer": {"markersMap": [{"key": "DESCRIPTION_CHAPTERS", "value": {"chapters": [
+                {"chapterRenderer": {"title": {"simpleText": "Intro"}, "timeRangeStartMillis": 0}},
+                {"chapterRenderer": {"title": {"simpleText": "Middle"}, "timeRangeStartMillis": 60000}},
+                {"chapterRenderer": {"title": {"simpleText": "End"}, "timeRangeStartMillis": 120000}}
+            ]}}]}}}}}}})
+        )
+    );
+    let video = call(
+        json!({"type": "parse_video", "json": answer, "html": html, "config": {"auth_base_url": "http://127.0.0.1:9"}}),
+    );
+    assert_eq!(video["ok"], true);
+    assert_eq!(video["result"]["id"], "dQw4w9WgXcQ");
+    assert_eq!(video["result"]["title"], "A Video");
+    assert_eq!(
+        video["result"]["published_date"],
+        "2009-10-24T23:57:33-07:00"
+    );
+    assert_eq!(video["result"]["chapters"].as_array().unwrap().len(), 3);
+    assert_eq!(video["result"]["sources"], json!(["player", "watch_page"]));
+
+    // Without HTML the supplied player answer alone is read.
+    let video = call(json!({"type": "parse_video", "json": answer}));
+    assert_eq!(video["result"]["sources"], json!(["player"]));
+    assert!(video["result"]["published_date"].is_null());
+
+    let browse = json!({"contents": {"channelHeaderRenderer": {
+        "title": {"simpleText": "Example"},
+        "backgroundImage": {"thumbnails": [{"url": "https://example.invalid/banner", "width": 1920, "height": 1080}]},
+        "selectableDescription": {"selectableTextRenderer": {"compactDescription": {"runs": [{"text": "About"}, {"text": " ...more"}]}}}
+    }}});
+    let channel = call(
+        json!({"type": "parse_channel", "json": browse, "channel_id": "UCuAXFkgsw1L7xaCfnd5JJOw"}),
+    );
+    assert_eq!(channel["ok"], true);
+    assert_eq!(channel["result"]["title"], "Example");
+    assert_eq!(channel["result"]["banner"]["width"], 1920);
+    assert_eq!(channel["result"]["description"], "About");
+    assert_eq!(channel["result"]["sources"], json!(["browse"]));
+
+    // A browse answer that names no channel falls back to the supplied page HTML.
+    let html = page(
+        "ytInitialData",
+        &json!({
+            "metadata": {"channelMetadataRenderer": {"externalId": "UCuAXFkgsw1L7xaCfnd5JJOw", "title": "From page"}}
+        }),
+    );
+    let channel = call(
+        json!({"type": "parse_channel", "json": {"contents": {}}, "html": html, "channel_id": "UCuAXFkgsw1L7xaCfnd5JJOw"}),
+    );
+    assert_eq!(channel["result"]["title"], "From page");
+    assert_eq!(channel["result"]["sources"], json!(["channel_page"]));
+    // Neither answer nor HTML: an invalid response, and an invalid id is invalid input.
+    let channel = call(json!({"type": "parse_channel", "channel_id": "UCuAXFkgsw1L7xaCfnd5JJOw"}));
+    assert_eq!(channel["error"]["code"], "invalid_response");
+    let channel = call(json!({"type": "parse_channel", "json": browse, "channel_id": "nope"}));
+    assert_eq!(channel["error"]["code"], "invalid_input");
+}

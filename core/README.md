@@ -93,11 +93,15 @@ Call `yttv_control_call` with:
 - `video`: `{type, config?, credential?, video_id, visitor_data?, parts?}`; returns `Video`
 - `channel`: `{type, config?, credential?, channel_id, visitor_data?}`; returns `Channel`
 - `parse_cards`: `{type, json}`; returns the video cards of a `browse`, `search` or `next` answer
+- `parse_video`: `{type, json, html?, video_id?, parts?}`; reads a supplied player answer and optional watch-page HTML with no network
+- `parse_channel`: `{type, json?, html?, channel_id}`; reads a supplied browse answer and optional channel-page HTML with no network
 
 `video` and `channel` answer without a credential and never return `auth_required`; a credential
 only adds what the account can see. `video` reads the player answer first and then the watch
-page when the answer lacks a publish date or chapter markers, unless `parts` skips it
-(`["details"]`, `["chapters", "storyboard"]`, `["player"]`). `sources` names what contributed.
+page when the answer lacks a publish date, chapter markers or a storyboard; the publish date is
+always read, whichever `parts` are asked for (`["details"]`, `["chapters", "storyboard"]`,
+`["player"]`), while chapters, storyboard and the rest of the watch page follow `parts`.
+`sources` names what contributed.
 A video YouTube refuses is a successful answer carrying its `availability`. `video_id` is 11
 characters and `channel_id` is `UC` plus 22; anything else returns `invalid_input`.
 
@@ -113,10 +117,14 @@ when that fails.
 `parse_cards` returns `{id, title?, channel_id?, channel_title?, duration_seconds?, thumbnails,
 view_count_label?, published_label?, resume_percent?, content_kind, content_type?, is_playable?,
 badge_labels, shelf?}` for each video card, with `shelf: {title?, kind?}` when the answer groups
-cards in shelves. TV tiles and lockups and web video, movie and Shorts cards are read. Ad
-subtrees are skipped, and so are tiles and lockups whose `contentType` is explicitly non-video
-(a channel, playlist, show, podcast, album, course, station, product or game). A video with no
-kind signal is kept and stays `unknown`.
+cards in shelves. TV tiles and lockups and web `videoRenderer`, `videoCardRenderer`,
+`movieRenderer`, `playlistVideoRenderer` and Shorts cards are read. Ad subtrees are skipped,
+and so are tiles and lockups whose `contentType` is explicitly non-video (a channel, playlist,
+show, podcast, album, course, station, product or game). A video with no kind signal is kept
+and stays `unknown`. A card carries `owner_avatar` when the answer supplies one, and its
+`channel_id` comes from the byline or the channel thumbnail renderer. A `videoRenderer` whose
+URL is `/shorts/...` is `short` (`shorts_url`), a `watching` label is `stream`
+(`watching_label`), and `playlistVideoRenderer` `lengthSeconds` gives the duration.
 
 Public catalog calls accept an optional credential and personalize the answer when one is present.
 Account-only catalog pages and every other account operation return the stable error code
@@ -142,3 +150,16 @@ The core builds the query YouTube's stats server reads and sends it with the acc
 
 `config` defaults to the TV app's OAuth client, `https://www.youtube.com`, and the TV client's
 version and user agent.
+
+`config.proxy_url` is an optional HTTP proxy URL for non-player traffic: `browse`, `search`,
+`next`, `video`'s watch page, `channel`'s browse and page, and account actions go through it.
+`player`, and the player request inside `video`, stay direct. When `proxy_url` is set a failed
+proxy is an error, never a direct retry. OAuth token calls use the direct agent.
+
+`parse_video` takes a raw player answer as `json`, optional watch-page `html` and the same
+`parts` as `video`; `parse_channel` takes an optional browse answer as `json` and optional
+channel-page `html`. Neither makes a request. The browse or player answer wins; the HTML fills
+the same gaps it fills for `video` and `channel`. A `video` or `channel` call always fetches the
+publish date (and, with the default parts, the rest of the watch page) when the player answer
+lacks it, so `parts: ["player"]` keeps the published date and the watch-page fallback still
+runs for `details`-only callers.

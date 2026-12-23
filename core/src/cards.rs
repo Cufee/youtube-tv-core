@@ -2,6 +2,7 @@
 //! Shorts cards. A card's kind comes only from signals YouTube sent.
 
 use crate::chapters::thumbnails;
+use crate::chapters::thumbnails as chapters_thumbnails;
 use crate::playback::{ContentKind, Thumbnail, text_or_str};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -16,6 +17,9 @@ pub struct Card {
     pub channel_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel_title: Option<String>,
+    /// The owner's avatar image, when the card carries one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_avatar: Option<Thumbnail>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_seconds: Option<f64>,
     #[serde(default)]
@@ -92,6 +96,7 @@ fn walk(node: &Value, shelf: Option<&Shelf>, cards: &mut Vec<Card>) {
             | "playlistVideoRenderer"
             | "pivotVideoRenderer" => found.extend(video(value)),
             "movieRenderer" | "gridMovieRenderer" => found.extend(movie(value)),
+            "videoCardRenderer" => found.extend(video_card(value)),
             "shortsLockupViewModel" | "reelItemRenderer" => found.extend(shorts(value, key)),
             _ => walk(value, shelf, cards),
         }
@@ -158,6 +163,7 @@ fn shelf_from(object: &serde_json::Map<String, Value>) -> Option<Shelf> {
     Some(Shelf { title, kind })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn card_kind(
     content_type: Option<&str>,
     reel: bool,
@@ -165,6 +171,8 @@ fn card_kind(
     upcoming: bool,
     style: Option<&str>,
     renderer: bool,
+    shorts_url: bool,
+    watching: bool,
 ) -> ContentKind {
     if let Some(content_type) = content_type {
         let upper = content_type.to_ascii_uppercase();
@@ -181,11 +189,17 @@ fn card_kind(
     if style == Some("SHORTS") {
         return ContentKind::new("short", "time_status");
     }
+    if shorts_url {
+        return ContentKind::new("short", "shorts_url");
+    }
     if live || style == Some("LIVE") {
         return ContentKind::new("stream", "badge_style");
     }
     if upcoming || style == Some("UPCOMING") {
         return ContentKind::new("stream", "badge_style");
+    }
+    if watching {
+        return ContentKind::new("stream", "watching_label");
     }
     match content_type {
         Some(content_type) => {
@@ -284,6 +298,7 @@ fn tile(tile: &Value) -> Option<Card> {
         title: text_or_str(&metadata["title"]),
         channel_id: info.channel_id,
         channel_title: info.channel_title,
+        owner_avatar: None,
         duration_seconds: if style == Some("DEFAULT") {
             status
                 .and_then(|status| text_or_str(&status["text"]))
@@ -295,7 +310,16 @@ fn tile(tile: &Value) -> Option<Card> {
         view_count_label: info.view_count,
         published_label: info.published,
         resume_percent,
-        content_kind: card_kind(content_type, reel.is_some(), false, false, style, false),
+        content_kind: card_kind(
+            content_type,
+            reel.is_some(),
+            false,
+            false,
+            style,
+            false,
+            false,
+            false,
+        ),
         content_type: content_type.map(str::to_string),
         is_playable: None,
         badge_labels: info.badges,
@@ -375,20 +399,23 @@ fn lockup(lockup: &Value) -> Option<Card> {
             info.view_count = Some(text.to_string());
         } else if info.channel_title.is_none() {
             info.channel_title = Some(text.to_string());
-            info.channel_id = part
-                .as_object()
-                .and_then(|_| first_descendant(part, "browseEndpoint"))
+            info.channel_id = first_descendant(part, "browseEndpoint")
                 .and_then(|endpoint| endpoint["browseId"].as_str())
                 .map(str::to_string);
         } else if info.published.is_none() {
             info.published = Some(text.to_string());
         }
     }
+    let avatar = owner_avatar(&metadata["image"]);
+    if info.channel_id.is_none() {
+        info.channel_id = avatar_channel_id(&metadata["image"]);
+    }
     Some(Card {
         id: id.to_string(),
         title: text_or_str(&metadata["title"]),
         channel_id: info.channel_id,
         channel_title: info.channel_title,
+        owner_avatar: avatar.map(|avatar| avatar.0),
         duration_seconds: if live || upcoming { None } else { duration },
         thumbnails: thumbnails(sources),
         view_count_label: info.view_count,
@@ -396,7 +423,16 @@ fn lockup(lockup: &Value) -> Option<Card> {
         resume_percent: first_descendant(lockup, "percentDurationWatched")
             .and_then(Value::as_i64)
             .or_else(|| first_descendant(lockup, "progressPercentage").and_then(Value::as_i64)),
-        content_kind: card_kind(content_type, reel.is_some(), live, upcoming, None, false),
+        content_kind: card_kind(
+            content_type,
+            reel.is_some(),
+            live,
+            upcoming,
+            None,
+            false,
+            false,
+            false,
+        ),
         content_type: content_type.map(str::to_string),
         is_playable: None,
         badge_labels: badges
@@ -443,30 +479,179 @@ fn video(node: &Value) -> Option<Card> {
             .and_then(|status| text_or_str(&status["text"]))
             .and_then(|text| parse_duration(&text))
             .or_else(|| text_or_str(&node["lengthText"]).and_then(|text| parse_duration(&text)))
+            .or_else(|| {
+                node["lengthSeconds"]
+                    .as_str()
+                    .and_then(|seconds| seconds.parse::<f64>().ok())
+                    .filter(|seconds| *seconds > 0.0)
+            })
     };
+    let (channel_id, channel_title) = owner(&node["ownerText"])
+        .or_else(|| owner(&node["shortBylineText"]))
+        .or_else(|| owner(&node["longBylineText"]))
+        .unwrap_or((None, text_or_str(byline)));
+    let thumbnail_owner =
+        &node["channelThumbnailSupportedRenderers"]["channelThumbnailWithLinkRenderer"];
+    let avatar =
+        owner_avatar(&node["avatar"]).or_else(|| owner_avatar(&thumbnail_owner["thumbnail"]));
+    let channel_id = channel_id
+        .or_else(|| {
+            thumbnail_owner["navigationEndpoint"]["browseEndpoint"]["browseId"]
+                .as_str()
+                .map(str::to_string)
+        })
+        .or_else(|| avatar.as_ref().and_then(|avatar| avatar.1.clone()));
+    let view_count =
+        text_or_str(&node["shortViewCountText"]).or_else(|| text_or_str(&node["viewCountText"]));
+    let watching = view_count.as_deref().is_some_and(is_watching);
+    let shorts_url = node["navigationEndpoint"]["commandMetadata"]["webCommandMetadata"]["url"]
+        .as_str()
+        .is_some_and(|url| url.starts_with("/shorts/"));
     Some(Card {
         id: id.to_string(),
         title: text_or_str(&node["title"]),
-        channel_id: byline["runs"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|run| run["navigationEndpoint"]["browseEndpoint"]["browseId"].as_str())
-            .next_back()
-            .map(str::to_string),
-        channel_title: text_or_str(byline),
+        channel_id,
+        channel_title,
+        owner_avatar: avatar.map(|avatar| avatar.0),
         duration_seconds: duration,
         thumbnails: thumbnails(&node["thumbnail"]["thumbnails"]),
-        view_count_label: text_or_str(&node["shortViewCountText"])
-            .or_else(|| text_or_str(&node["viewCountText"])),
+        view_count_label: view_count,
         published_label: text_or_str(&node["publishedTimeText"]),
         resume_percent: None,
-        content_kind: card_kind(None, false, live, upcoming, style, true),
+        content_kind: card_kind(
+            None, false, live, upcoming, style, true, shorts_url, watching,
+        ),
         content_type: None,
         is_playable: node["isPlayable"].as_bool(),
         badge_labels: Vec::new(),
         shelf: None,
     })
+}
+
+/// A `videoCardRenderer`: a video card whose kind is read from its badges and watching
+/// label. A card with no signal stays unknown.
+fn video_card(node: &Value) -> Option<Card> {
+    let id = node["videoId"].as_str()?;
+    let mut info = Info {
+        channel_title: text_or_str(&node["bylineText"]),
+        ..Info::default()
+    };
+    if let Some(label) = text_or_str(&node["metadataText"]) {
+        if is_view_count(&label) {
+            info.view_count = Some(label);
+        } else {
+            info.published = Some(label);
+        }
+    }
+    for badge in node["badges"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|badge| badge["metadataBadgeRenderer"].as_object())
+    {
+        let style = badge
+            .get("style")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let label = badge
+            .get("label")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if style == "BADGE_STYLE_TYPE_LIVE_NOW" {
+            info.badges.push("LIVE".into());
+        } else if !label.is_empty() {
+            info.badges.push(label.to_string());
+        }
+    }
+    let live = info.badges.iter().any(|badge| badge == "LIVE");
+    let watching = info.view_count.as_deref().is_some_and(is_watching);
+    let owner = owner(&node["ownerText"])
+        .or_else(|| owner(&node["shortBylineText"]))
+        .or_else(|| owner(&node["longBylineText"]));
+    let (channel_id, channel_title) = match owner {
+        Some((id, title)) => (id, title.or_else(|| info.channel_title.clone())),
+        None => (None, info.channel_title.clone()),
+    };
+    let thumbnail_owner =
+        &node["channelThumbnailSupportedRenderers"]["channelThumbnailWithLinkRenderer"];
+    let avatar =
+        owner_avatar(&node["avatar"]).or_else(|| owner_avatar(&thumbnail_owner["thumbnail"]));
+    let channel_id = channel_id
+        .or_else(|| {
+            thumbnail_owner["navigationEndpoint"]["browseEndpoint"]["browseId"]
+                .as_str()
+                .map(str::to_string)
+        })
+        .or_else(|| avatar.as_ref().and_then(|avatar| avatar.1.clone()));
+    Some(Card {
+        id: id.to_string(),
+        title: text_or_str(&node["title"]),
+        channel_id,
+        channel_title,
+        owner_avatar: avatar.map(|avatar| avatar.0),
+        duration_seconds: text_or_str(&node["lengthText"]).and_then(|text| parse_duration(&text)),
+        thumbnails: thumbnails(&node["thumbnail"]["thumbnails"]),
+        view_count_label: info.view_count,
+        published_label: info.published,
+        resume_percent: None,
+        content_kind: card_kind(None, false, live, false, None, true, false, watching),
+        content_type: None,
+        is_playable: None,
+        badge_labels: info.badges,
+        shelf: None,
+    })
+}
+
+/// An owner's name and channel id from a byline `runs` list.
+fn owner(byline: &Value) -> Option<(Option<String>, Option<String>)> {
+    let runs = byline["runs"].as_array()?;
+    if runs.is_empty() {
+        return None;
+    }
+    let title = text_or_str(byline);
+    let id = runs
+        .iter()
+        .rev()
+        .find_map(|run| {
+            run["navigationEndpoint"]["browseEndpoint"]["browseId"]
+                .as_str()
+                .map(str::to_string)
+        })
+        .or_else(|| {
+            first_descendant(byline, "browseEndpoint")
+                .and_then(|endpoint| endpoint["browseId"].as_str())
+                .filter(|id| id.starts_with("UC"))
+                .map(str::to_string)
+        });
+    Some((id, title))
+}
+
+/// An owner's avatar and channel id from a decorated avatar, avatar view model or thumbnail
+/// container. The image is validated like every other thumbnail.
+fn owner_avatar(value: &Value) -> Option<(Thumbnail, Option<String>)> {
+    let value = if value["decoratedAvatarViewModel"].is_object() {
+        &value["decoratedAvatarViewModel"]
+    } else {
+        value
+    };
+    let sources = value["avatar"]["avatarViewModel"]["image"]["sources"]
+        .as_array()
+        .or_else(|| value["avatarViewModel"]["image"]["sources"].as_array())
+        .or_else(|| value["image"]["sources"].as_array())
+        .or_else(|| value["thumbnails"].as_array());
+    let image = sources.and_then(|sources| {
+        chapters_thumbnails(&Value::Array(sources.clone()))
+            .into_iter()
+            .max_by_key(|thumbnail| thumbnail.width.unwrap_or(0) * thumbnail.height.unwrap_or(0))
+    })?;
+    Some((image, avatar_channel_id(value)))
+}
+
+fn avatar_channel_id(value: &Value) -> Option<String> {
+    first_descendant(value, "browseEndpoint")
+        .and_then(|endpoint| endpoint["browseId"].as_str())
+        .filter(|id| id.starts_with("UC"))
+        .map(str::to_string)
 }
 
 fn movie(node: &Value) -> Option<Card> {
@@ -483,6 +668,7 @@ fn movie(node: &Value) -> Option<Card> {
             .next_back()
             .map(str::to_string),
         channel_title: text_or_str(byline),
+        owner_avatar: None,
         duration_seconds: text_or_str(&node["lengthText"]).and_then(|text| parse_duration(&text)),
         thumbnails: thumbnails(&node["thumbnail"]["thumbnails"]),
         view_count_label: None,
@@ -524,6 +710,7 @@ fn shorts(node: &Value, key: &str) -> Option<Card> {
         title,
         channel_id: None,
         channel_title: None,
+        owner_avatar: None,
         duration_seconds: None,
         thumbnails: thumbnails(&node["thumbnail"]["thumbnails"])
             .into_iter()
@@ -590,6 +777,10 @@ impl Info {
             self.published = meaningful.first().cloned();
         }
     }
+}
+
+fn is_watching(label: &str) -> bool {
+    label.to_ascii_lowercase().contains("watching")
 }
 
 fn is_view_count(label: &str) -> bool {

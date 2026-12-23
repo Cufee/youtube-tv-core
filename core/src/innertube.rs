@@ -1,7 +1,4 @@
-use std::sync::OnceLock;
-use std::time::Duration;
-
-use crate::auth::Config;
+use crate::auth::{Config, agent_for};
 use crate::error::{Error, Result};
 use crate::{CLIENT_NAME, CLIENT_NUMBER, CLIENT_SCREEN, CLIENT_VERSION, Credential, USER_AGENT};
 use serde::{Deserialize, Serialize};
@@ -201,6 +198,7 @@ fn anonymous_player_once(
         }),
         anonymous_context(visitor_data),
     );
+    // The player request stays direct; only non-player traffic goes through the proxy.
     send(
         config,
         None,
@@ -208,12 +206,21 @@ fn anonymous_player_once(
         &body,
         visitor_data,
         &ANONYMOUS_PROFILE,
+        false,
     )
 }
 
 fn request_visitor_id(config: &Config) -> Result<String> {
     let body = json!({"context": anonymous_context("")});
-    let answer = send(config, None, "visitor_id", &body, "", &ANONYMOUS_PROFILE)?;
+    let answer = send(
+        config,
+        None,
+        "visitor_id",
+        &body,
+        "",
+        &ANONYMOUS_PROFILE,
+        false,
+    )?;
     let visitor = answer["responseContext"]["visitorData"]
         .as_str()
         .filter(|visitor| visitor.len() > 8)
@@ -529,7 +536,7 @@ pub fn watch_report(
     report: &WatchReport,
 ) -> Result<u16> {
     let url = watch_report_url(&config.site_base_url, report);
-    let mut request = agent()
+    let mut request = agent_for(config, true)?
         .get(&url)
         .set("Accept", "*/*")
         .set("User-Agent", USER_AGENT)
@@ -580,6 +587,7 @@ fn call(
         &body_with_context,
         visitor_data,
         &profile,
+        true,
     )
 }
 
@@ -590,12 +598,13 @@ fn send(
     body: &Value,
     visitor_data: &str,
     profile: &ClientProfile,
+    proxied: bool,
 ) -> Result<Value> {
     let url = format!(
         "{}/youtubei/v1/{command}?prettyPrint=false",
         config.auth_base_url
     );
-    let mut request = agent()
+    let mut request = agent_for(config, proxied)?
         .post(url.as_str())
         .set("Content-Type", "application/json")
         .set("Accept", "application/json")
@@ -765,17 +774,6 @@ pub fn request_body_for_test(
 
 fn seconds(value: f64) -> String {
     format!("{:.3}", value.max(0.0))
-}
-
-fn agent() -> &'static ureq::Agent {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(|| {
-        ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(8))
-            .timeout_read(Duration::from_secs(15))
-            .timeout_write(Duration::from_secs(15))
-            .build()
-    })
 }
 
 fn query_value(url: &str, name: &str) -> Option<String> {
