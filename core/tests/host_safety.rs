@@ -76,7 +76,10 @@ fn host_mistakes_are_invalid_input_not_youtube_failures() {
     ] {
         let answer = call(request.clone());
         assert_eq!(answer["ok"], false, "{request}");
-        assert_eq!(answer["error"]["code"], "invalid_input", "{request}: {answer}");
+        assert_eq!(
+            answer["error"]["code"], "invalid_input",
+            "{request}: {answer}"
+        );
     }
     let malformed = call(json!({"type": "player", "video_id": "v1", "config": "nope"}));
     assert_eq!(malformed["error"]["code"], "invalid_input");
@@ -108,6 +111,10 @@ fn long_upstream_error_bodies_are_truncated() {
     assert_eq!(answer["error"]["code"], "request_failed");
     assert_eq!(answer["error"]["status"], 429);
     let message = answer["error"]["message"].as_str().unwrap();
-    assert!(message.chars().count() <= 400, "{} chars", message.chars().count());
+    assert!(
+        message.chars().count() <= 400,
+        "{} chars",
+        message.chars().count()
+    );
     assert!(message.ends_with("…"));
 }

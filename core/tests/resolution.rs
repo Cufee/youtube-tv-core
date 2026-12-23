@@ -1,0 +1,291 @@
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::ffi::{CStr, CString};
+use youtube_tv_core::ffi::{yttv_control_call, yttv_player_call, yttv_string_free};
+use youtube_tv_core::innertube;
+
+fn call(request: Value) -> Value {
+    let player = matches!(
+        request["type"].as_str(),
+        Some("player" | "parse_player" | "n_parameters" | "replace_n" | "hls_master" | "resolve")
+    );
+    let request = CString::new(request.to_string()).unwrap();
+    let pointer = unsafe {
+        if player {
+            yttv_player_call(request.as_ptr())
+        } else {
+            yttv_control_call(request.as_ptr())
+        }
+    };
+    assert!(!pointer.is_null());
+    let answer = unsafe { CStr::from_ptr(pointer) }
+        .to_str()
+        .unwrap()
+        .to_string();
+    unsafe { yttv_string_free(pointer) };
+    serde_json::from_str(&answer).unwrap()
+}
+
+fn player_answer() -> Value {
+    json!({
+        "playabilityStatus": {"status": "OK"},
+        "videoDetails": {"videoId": "v1", "lengthSeconds": "60", "title": "A video"},
+        "streamingData": {
+            "hlsManifestUrl": "https://manifest.example.invalid/api/manifest/expire/1800000000/n/pathchallenge/abc.m3u8",
+            "formats": [{
+                "itag": 18,
+                "mimeType": "video/mp4; codecs=\"avc1.42001E\"",
+                "url": "https://stream.example.invalid/v.mp4?n=first&n=second&expire=1800000100"
+            }],
+            "adaptiveFormats": [
+                {
+                    "itag": 137,
+                    "mimeType": "video/mp4; codecs=\"avc1.640028\"",
+                    "width": 1920, "height": 1080,
+                    "signatureCipher": "s=cipherSig&sp=sig&url=https%3A%2F%2Fstream.example.invalid%2Fv137.mp4%3Fn%3Dcipherchallenge%26expire%3D1800000200"
+                },
+                {
+                    "itag": 140,
+                    "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+                    "url": "https://stream.example.invalid/a.m4a?expire=1800000050",
+                    "initRange": {"start": "0", "end": "599"},
+                    "indexRange": {"start": "600", "end": "900"},
+                    "contentLength": "500000"
+                }
+            ]
+        }
+    })
+}
+
+#[test]
+fn path_style_challenges_and_expiry_are_read_and_replaced() {
+    let playback = innertube::parse_player(&player_answer()).unwrap();
+    let n = innertube::n_parameters(&playback);
+    assert!(n.contains(&"pathchallenge".to_string()), "{n:?}");
+    assert!(n.contains(&"first".to_string()), "{n:?}");
+    assert!(n.contains(&"second".to_string()), "{n:?}");
+    assert!(n.contains(&"cipherchallenge".to_string()), "{n:?}");
+    // The earliest expiry is in the format URL, not only the query-form ones.
+    assert_eq!(playback.expires_at, Some(1_800_000_000));
+    let cipher = playback
+        .formats
+        .iter()
+        .find(|format| format.itag == "137")
+        .unwrap();
+    assert_eq!(cipher.expires_at, Some(1_800_000_200));
+    let hls = playback.hls_manifest_url.as_deref().unwrap();
+    assert!(hls.contains("expire/1800000000/"));
+}
+
+#[test]
+fn resolve_applies_solved_n_and_signatures_and_reports_what_is_left() {
+    let playback = innertube::parse_player(&player_answer()).unwrap();
+    let before = playback.challenges();
+    assert_eq!(before.len(), 3, "{before:?}");
+    let cipher_challenge = before
+        .iter()
+        .find(|challenge| challenge.itag == "137")
+        .unwrap();
+    let signature = cipher_challenge.signature.as_ref().unwrap();
+    assert_eq!(signature.sp, "sig");
+    assert_eq!(signature.s, "cipherSig");
+
+    let n = BTreeMap::from([
+        ("pathchallenge".to_string(), "solved path".to_string()),
+        ("first".to_string(), "s1".to_string()),
+        ("second".to_string(), "s2".to_string()),
+        ("cipherchallenge".to_string(), "sc".to_string()),
+    ]);
+    let signatures = BTreeMap::from([("cipherSig".to_string(), "SIG+1".to_string())]);
+    let answer = call(json!({
+        "type": "resolve",
+        "playback": playback,
+        "n": n,
+        "signatures": signatures
+    }));
+    assert_eq!(answer["ok"], true, "{answer}");
+    let resolved: innertube::Playback =
+        serde_json::from_value(answer["result"]["playback"].clone()).unwrap();
+    assert_eq!(answer["result"]["unresolved"], json!([]));
+    // A partial solution names exactly what is left.
+    let partial = call(json!({
+        "type": "resolve",
+        "playback": playback,
+        "n": {"pathchallenge": "x"}
+    }));
+    let unresolved = partial["result"]["unresolved"].as_array().unwrap();
+    assert_eq!(unresolved.len(), 2, "{unresolved:?}");
+    assert!(
+        unresolved
+            .iter()
+            .any(|item| item["itag"] == "137" && item["signature"]["s"] == "cipherSig")
+    );
+    let hls = resolved.hls_manifest_url.unwrap();
+    assert!(hls.contains("n/solved%20path/"), "{hls}");
+    assert!(!hls.contains("pathchallenge"));
+    let format = |itag: &str| {
+        resolved
+            .formats
+            .iter()
+            .find(|format| format.itag == itag)
+            .unwrap()
+    };
+    let video = format("18");
+    let url = video.url.as_deref().unwrap();
+    assert!(url.contains("n=s1") && url.contains("n=s2"), "{url}");
+    assert!(
+        !url.contains("n=first") && !url.contains("n=second"),
+        "{url}"
+    );
+    let cipher = format("137");
+    let url = cipher.url.as_deref().unwrap();
+    assert!(url.contains("n=sc"), "{url}");
+    assert!(url.contains("sig=SIG%2B1"), "{url}");
+    assert!(!url.contains("n=cipherchallenge"));
+    assert_eq!(cipher.expires_at, Some(1_800_000_200));
+    assert_eq!(resolved.expires_at, Some(1_800_000_000));
+}
+
+#[test]
+fn relative_expiry_counts_from_the_player_answer_not_the_parse() {
+    let mut answer = player_answer();
+    answer["streamingData"] =
+        json!({"formats": [], "adaptiveFormats": [], "expiresInSeconds": 500});
+    let mut first = innertube::parse_player(&answer).unwrap();
+    let base = 1_800_000_000_u64;
+    answer["received_at"] = json!(base);
+    let parsed = innertube::parse_player(&answer).unwrap();
+    assert_eq!(parsed.expires_at, Some(base + 380));
+    // A playback stamped by `player` keeps that stamp when reparsed later.
+    first.received_at = Some(base);
+    let reparsed: innertube::Playback =
+        serde_json::from_value(serde_json::to_value(&first).unwrap()).unwrap();
+    assert_eq!(reparsed.received_at, Some(base));
+}
+
+#[test]
+fn player_returns_typed_playback_and_challenges_beside_the_raw_fields() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let answer = player_answer();
+    thread::spawn(move || {
+        let responses = vec![
+            json!({"responseContext": {"visitorData": "typed-visitor"}}),
+            answer,
+        ];
+        for response in responses {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut bytes = Vec::new();
+            let mut buffer = [0; 4096];
+            loop {
+                let count = stream.read(&mut buffer).unwrap();
+                bytes.extend_from_slice(&buffer[..count]);
+                if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&bytes[..end]);
+                    let length = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().unwrap())
+                        })
+                        .unwrap_or(0);
+                    if bytes.len() >= end + 4 + length {
+                        break;
+                    }
+                }
+            }
+            let body = response.to_string();
+            let text = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(text.as_bytes()).unwrap();
+        }
+    });
+    let base_url = format!("http://{address}");
+    let answer = call(json!({
+        "type": "player",
+        "config": {"auth_base_url": base_url, "site_base_url": base_url},
+        "video_id": "v1"
+    }));
+    assert_eq!(answer["ok"], true, "{answer}");
+    let result = &answer["result"];
+    // The raw player fields are still there for existing hosts.
+    assert!(result["streamingData"]["hlsManifestUrl"].as_str().is_some());
+    assert_eq!(result["playabilityStatus"]["status"], "OK");
+    // The typed model and the challenge list are additive.
+    assert_eq!(result["playback"]["video_id"], "v1");
+    assert_eq!(result["playback"]["title"], "A video");
+    assert_eq!(result["playback"]["formats"].as_array().unwrap().len(), 3);
+    assert!(result["received_at"].as_u64().is_some());
+    let challenges = result["challenges"].as_array().unwrap();
+    assert_eq!(challenges.len(), 3, "{challenges:?}");
+    let cipher = challenges
+        .iter()
+        .find(|challenge| challenge["itag"] == "137")
+        .unwrap();
+    assert_eq!(cipher["signature"]["s"], "cipherSig");
+    assert_eq!(cipher["n"][0], "cipherchallenge");
+    let hls = challenges
+        .iter()
+        .find(|challenge| challenge["itag"] == "hls")
+        .unwrap();
+    assert_eq!(hls["n"][0], "pathchallenge");
+}
+
+#[test]
+fn resolve_keeps_every_other_query_byte_of_a_signed_in_tv_address() {
+    // A signed-in TVHTML5 answer: direct addresses with an `n` and other parameters whose
+    // encoding is part of what YouTube signed.
+    let answer = json!({
+        "playabilityStatus": {"status": "OK"},
+        "videoDetails": {"videoId": "v1", "lengthSeconds": "60", "title": "Signed in"},
+        "streamingData": {
+            "adaptiveFormats": [
+                {
+                    "itag": 137,
+                    "mimeType": "video/mp4; codecs=\"avc1.640028\"",
+                    "width": 1920, "height": 1080,
+                    "url": "https://rr1.example.invalid/videoplayback?expire=1800000000&fexp=24001373%2C24007246&n=directchallenge&sig=AbC%2BdE%3D&lsparams=mh%2Cmm&mh=1",
+                    "initRange": {"start": "0", "end": "699"},
+                    "indexRange": {"start": "700", "end": "1200"},
+                    "contentLength": "50000000"
+                },
+                {
+                    "itag": 140,
+                    "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+                    "url": "https://rr1.example.invalid/videoplayback?expire=1800000000&fexp=24001373%2C24007246&n=directchallenge&sig=XyZ%3D&mh=1",
+                    "initRange": {"start": "0", "end": "599"},
+                    "indexRange": {"start": "600", "end": "900"},
+                    "contentLength": "5000000"
+                }
+            ]
+        }
+    });
+    let playback = innertube::parse_player(&answer).unwrap();
+    assert_eq!(
+        playback.challenges()[0].n,
+        vec!["directchallenge".to_string()]
+    );
+    let n = BTreeMap::from([("directchallenge".to_string(), "solved-value".to_string())]);
+    let resolved = playback.resolve(&n, &BTreeMap::new());
+    for format in &resolved.formats {
+        let url = format.url.as_deref().unwrap();
+        assert!(url.contains("n=solved-value"), "{url}");
+        assert!(url.contains("fexp=24001373%2C24007246"), "{url}");
+        assert!(
+            url.contains("sig=AbC%2BdE%3D") || url.contains("sig=XyZ%3D"),
+            "{url}"
+        );
+        assert!(
+            url.contains("lsparams=mh%2Cmm") || !url.contains("lsparams"),
+            "{url}"
+        );
+        assert!(url.contains("expire=1800000000"), "{url}");
+        assert_eq!(resolved.challenges()[0].n, vec!["solved-value".to_string()]);
+    }
+}

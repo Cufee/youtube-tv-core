@@ -68,7 +68,7 @@ impl Surface {
     fn permits(self, operation: &str) -> bool {
         let player = matches!(
             operation,
-            "player" | "parse_player" | "n_parameters" | "replace_n" | "hls_master"
+            "player" | "parse_player" | "n_parameters" | "replace_n" | "hls_master" | "resolve"
         );
         let control = matches!(
             operation,
@@ -312,11 +312,13 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
             Ok(serde_json::to_value(playback)?)
         }
         Some("n_parameters") => {
-            let playback: innertube::Playback = decode_input(request["playback"].clone(), "playback")?;
+            let playback: innertube::Playback =
+                decode_input(request["playback"].clone(), "playback")?;
             Ok(json!(innertube::n_parameters(&playback)))
         }
         Some("replace_n") => {
-            let playback: innertube::Playback = decode_input(request["playback"].clone(), "playback")?;
+            let playback: innertube::Playback =
+                decode_input(request["playback"].clone(), "playback")?;
             let solved: BTreeMap<String, String> =
                 decode_input(request["solved"].clone(), "solved")?;
             let formats = playback
@@ -345,8 +347,24 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
             })?)
         }
         Some("hls_master") => {
-            let playback: innertube::Playback = decode_input(request["playback"].clone(), "playback")?;
+            let playback: innertube::Playback =
+                decode_input(request["playback"].clone(), "playback")?;
             Ok(serde_json::to_value(hls::master(&playback)?)?)
+        }
+        Some("resolve") => {
+            let playback: innertube::Playback =
+                decode_input(request["playback"].clone(), "playback")?;
+            let n: BTreeMap<String, String> = match request.get("n") {
+                Some(value) if !value.is_null() => decode_input(value.clone(), "n")?,
+                _ => BTreeMap::new(),
+            };
+            let signatures: BTreeMap<String, String> = match request.get("signatures") {
+                Some(value) if !value.is_null() => decode_input(value.clone(), "signatures")?,
+                _ => BTreeMap::new(),
+            };
+            let unresolved = playback.unresolved(&n, &signatures);
+            let resolved = playback.resolve(&n, &signatures);
+            Ok(json!({"playback": resolved, "unresolved": unresolved}))
         }
         _ => Err(Error::InvalidInput("Unknown request type.".into())),
     }

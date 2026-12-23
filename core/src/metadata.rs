@@ -5,11 +5,11 @@ use crate::auth::{Config, agent_for};
 use crate::chapters;
 use crate::deadline;
 use crate::error::{Error, Result};
-use std::time::Duration;
 use crate::innertube;
 use crate::playback::{self, ContentKind, Thumbnail, Video, text_or_str, timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::time::Duration;
 
 /// A channel record.
 #[derive(Debug, Clone, Serialize, Deserialize)]

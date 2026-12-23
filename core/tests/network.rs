@@ -67,9 +67,7 @@ fn json_response(body: &Value) -> String {
 
 /// One listener that keeps its connections open: every request on a connection is answered
 /// from `answers`, and the second request on the first connection is left unanswered.
-fn keep_alive_server(
-    answers: Vec<Value>,
-) -> (String, std::sync::mpsc::Receiver<String>) {
+fn keep_alive_server(answers: Vec<Value>) -> (String, std::sync::mpsc::Receiver<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let (sender, receiver) = std::sync::mpsc::channel();
@@ -78,9 +76,7 @@ fn keep_alive_server(
         for answer in answers {
             let request = read_request(&mut stream);
             sender.send(request).unwrap();
-            stream
-                .write_all(json_response(&answer).as_bytes())
-                .unwrap();
+            stream.write_all(json_response(&answer).as_bytes()).unwrap();
         }
         let request = read_request(&mut stream);
         sender.send(request).unwrap();

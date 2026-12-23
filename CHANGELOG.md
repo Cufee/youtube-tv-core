@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.10
+
+- Typed address resolution: one URL traversal reads and rewrites `n` and `expire` in query and
+  path form, including cipher URLs, without touching any other byte. `player` adds `playback`
+  and `challenges` beside the raw fields; `resolve` applies solved `n` values and signatures
+  and returns the final playback plus the unresolved addresses. Relative expiry counts from
+  when the answer was received.
+
 ## 0.9.9
 
 - Network: one shared agent per route with a whole-request timeout and up to eight idle

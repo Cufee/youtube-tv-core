@@ -1,13 +1,13 @@
 use crate::auth::{Config, agent_for};
 use crate::deadline;
 use crate::error::{Error, Result};
+use crate::{CLIENT_NAME, CLIENT_NUMBER, CLIENT_SCREEN, CLIENT_VERSION, Credential, USER_AGENT};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::time::Duration;
-use crate::{CLIENT_NAME, CLIENT_NUMBER, CLIENT_SCREEN, CLIENT_VERSION, Credential, USER_AGENT};
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 use url::form_urlencoded::Serializer as FormSerializer;
 
 pub use crate::playback::*;
@@ -97,11 +97,26 @@ pub fn player(
             false,
         ),
     };
-    let object = answer
-        .as_object_mut()
-        .ok_or_else(|| Error::InvalidResponse("The player answer is not a JSON object.".into()))?;
-    object.insert("request_headers".into(), json!({"User-Agent": user_agent}));
-    object.insert("authenticated".into(), json!(authenticated));
+    let received_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    {
+        let object = answer.as_object_mut().ok_or_else(|| {
+            Error::InvalidResponse("The player answer is not a JSON object.".into())
+        })?;
+        object.insert("request_headers".into(), json!({"User-Agent": user_agent}));
+        object.insert("authenticated".into(), json!(authenticated));
+        // Relative expiry counts from when YouTube answered, not from when a host later
+        // parses a cached answer.
+        object.insert("received_at".into(), json!(received_at));
+    }
+    let playback = parse_player_with_id(&answer, Some(video_id))?;
+    let challenges = playback.challenges();
+    if let Some(object) = answer.as_object_mut() {
+        object.insert("playback".into(), serde_json::to_value(playback)?);
+        object.insert("challenges".into(), serde_json::to_value(challenges)?);
+    }
     Ok(answer)
 }
 
@@ -725,17 +740,17 @@ pub fn n_parameters(playback: &Playback) -> Vec<String> {
     for url in playback
         .formats
         .iter()
-        .filter_map(|format| {
-            format
-                .url
-                .as_deref()
-                .or(format.cipher.as_ref().map(|cipher| cipher.url.as_str()))
+        .flat_map(|format| {
+            [
+                format.url.as_deref(),
+                format.cipher.as_ref().map(|cipher| cipher.url.as_str()),
+            ]
+            .into_iter()
+            .flatten()
         })
         .chain(playback.hls_manifest_url.as_deref())
     {
-        if let Some(n) = query_value(url, "n") {
-            seen.insert(n);
-        }
+        seen.extend(crate::urls::n_values(url));
     }
     seen.into_iter().collect()
 }
@@ -743,34 +758,7 @@ pub fn n_parameters(playback: &Playback) -> Vec<String> {
 /// Replaces the `n` value in an address with the one the player script derived. The solved
 /// value is percent-encoded so a value containing `&`, `=`, `+` or `%` stays one query value.
 pub fn replace_n(url: &str, solved: &std::collections::BTreeMap<String, String>) -> String {
-    let Some((before, query)) = url.split_once('?') else {
-        return url.to_string();
-    };
-    let mut changed = false;
-    let query = query
-        .split('&')
-        .map(|pair| {
-            if let Some((key, value)) = pair.split_once('=')
-                && key == "n"
-                && let Some(replacement) = solved.get(value)
-            {
-                changed = true;
-                // Form encoding writes a space as `+`; use `%20` so the address matches the
-                // one a host builds by replacing the query item itself.
-                let encoded = url::form_urlencoded::byte_serialize(replacement.as_bytes())
-                    .collect::<String>()
-                    .replace('+', "%20");
-                return format!("n={encoded}");
-            }
-            pair.to_string()
-        })
-        .collect::<Vec<_>>()
-        .join("&");
-    if changed {
-        format!("{before}?{query}")
-    } else {
-        url.to_string()
-    }
+    crate::urls::replace_n(url, solved)
 }
 
 /// The body of an InnerTube call: the client context under `context`, and the call's own
@@ -817,12 +805,4 @@ pub fn request_body_for_test(
 
 fn seconds(value: f64) -> String {
     format!("{:.3}", value.max(0.0))
-}
-
-fn query_value(url: &str, name: &str) -> Option<String> {
-    let query = url.split_once('?')?.1;
-    query.split('&').find_map(|pair| {
-        let (key, value) = pair.split_once('=')?;
-        (key == name).then(|| value.to_string())
-    })
 }

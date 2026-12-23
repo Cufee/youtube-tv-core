@@ -132,6 +132,9 @@ pub struct Playback {
     /// Conservative Unix expiry of the returned media URLs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<u64>,
+    /// When the player answer was received, for relative expiry on a reparse.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub received_at: Option<u64>,
     #[serde(default)]
     pub request_headers: BTreeMap<String, String>,
     #[serde(default)]
@@ -201,6 +204,145 @@ impl Playback {
             storyboard: self.storyboard.clone(),
             authenticated: self.authenticated,
             sources: self.sources.clone(),
+        }
+    }
+}
+
+/// One media address that still carries an `n` challenge or an encrypted signature.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Challenge {
+    /// The format itag, or `hls` for the manifest address.
+    pub itag: String,
+    /// The `n` values the address carries.
+    pub n: Vec<String>,
+    /// The signature the address needs, with its raw `s` value, when the format still
+    /// carries an encrypted signature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<SignatureChallenge>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SignatureChallenge {
+    pub sp: String,
+    pub s: String,
+}
+
+impl Playback {
+    /// Every address in this playback that still needs a solved `n` or signature.
+    pub fn challenges(&self) -> Vec<Challenge> {
+        let mut challenges = Vec::new();
+        for format in &self.formats {
+            let (url, signature) = match (&format.url, &format.cipher) {
+                (Some(url), _) => (Some(url.as_str()), None),
+                (None, Some(cipher)) => (
+                    Some(cipher.url.as_str()),
+                    cipher.s.as_ref().map(|s| SignatureChallenge {
+                        sp: cipher.sp.clone().unwrap_or_else(|| "signature".into()),
+                        s: s.clone(),
+                    }),
+                ),
+                (None, None) => (None, None),
+            };
+            let n = url.map(crate::urls::n_values).unwrap_or_default();
+            if !n.is_empty() || signature.is_some() {
+                challenges.push(Challenge {
+                    itag: format.itag.clone(),
+                    n,
+                    signature,
+                });
+            }
+        }
+        if let Some(url) = &self.hls_manifest_url {
+            let n = crate::urls::n_values(url);
+            if !n.is_empty() {
+                challenges.push(Challenge {
+                    itag: "hls".into(),
+                    n,
+                    signature: None,
+                });
+            }
+        }
+        challenges
+    }
+
+    /// The addresses whose `n` or signature has no solution in the supplied maps.
+    pub fn unresolved(
+        &self,
+        n: &BTreeMap<String, String>,
+        signatures: &BTreeMap<String, String>,
+    ) -> Vec<Challenge> {
+        self.challenges()
+            .into_iter()
+            .filter_map(|challenge| {
+                let missing_n = challenge
+                    .n
+                    .iter()
+                    .filter(|value| !n.contains_key(*value))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let signature = challenge
+                    .signature
+                    .filter(|signature| !signatures.contains_key(&signature.s));
+                (!missing_n.is_empty() || signature.is_some()).then_some(Challenge {
+                    n: missing_n,
+                    signature,
+                    ..challenge
+                })
+            })
+            .collect()
+    }
+
+    /// Applies solved `n` values and solved signatures to every address, returning the final
+    /// playback with a `url` on each format and the HLS manifest address. `n` maps a raw `n`
+    /// value to its solved value; `signatures` maps a raw `s` value to its solved signature.
+    pub fn resolve(
+        &self,
+        n: &BTreeMap<String, String>,
+        signatures: &BTreeMap<String, String>,
+    ) -> Playback {
+        let resolve_url = |url: &str| crate::urls::replace_n(url, n);
+        let formats = self
+            .formats
+            .iter()
+            .map(|format| {
+                let mut format = format.clone();
+                match (format.url.take(), format.cipher.take()) {
+                    (Some(url), _) => format.url = Some(resolve_url(&url)),
+                    (None, Some(cipher)) => {
+                        let signed = cipher
+                            .s
+                            .as_deref()
+                            .and_then(|s| signatures.get(s))
+                            .map(|signature| {
+                                crate::urls::append_signature(
+                                    &cipher.url,
+                                    cipher.sp.as_deref(),
+                                    signature,
+                                )
+                            })
+                            .unwrap_or_else(|| cipher.url.clone());
+                        let url = resolve_url(&signed);
+                        if format.expires_at.is_none() {
+                            format.expires_at = crate::urls::expire(&url);
+                        }
+                        format.url = Some(url);
+                    }
+                    (None, None) => {}
+                }
+                format
+            })
+            .collect::<Vec<_>>();
+        let hls_manifest_url = self.hls_manifest_url.as_deref().map(resolve_url);
+        let expires_at = self
+            .expires_at
+            .into_iter()
+            .chain(formats.iter().filter_map(|format| format.expires_at))
+            .min();
+        Playback {
+            formats,
+            hls_manifest_url,
+            expires_at,
+            ..self.clone()
         }
     }
 }
@@ -382,6 +524,10 @@ pub fn parse_player_with_id(value: &Value, fallback_id: Option<&str>) -> Result<
             } else {
                 content
             };
+            let expires_at = cipher
+                .as_ref()
+                .and_then(|cipher| crate::urls::expire(&cipher.url))
+                .or_else(|| direct.and_then(crate::urls::expire));
             formats.push(StreamFormat {
                 itag: format["itag"]
                     .as_i64()
@@ -404,7 +550,14 @@ pub fn parse_player_with_id(value: &Value, fallback_id: Option<&str>) -> Result<
                     .map(|value| value as i64)
                     .or_else(|| {
                         direct
-                            .and_then(|url| query_number(url, "clen"))
+                            .and_then(|url| Url::parse(url).ok())
+                            .and_then(|url| {
+                                url.query_pairs()
+                                    .find(|(key, _)| key == "clen")?
+                                    .1
+                                    .parse::<u64>()
+                                    .ok()
+                            })
                             .map(|value| value as i64)
                     }),
                 codecs: codecs(&mime_type),
@@ -420,7 +573,7 @@ pub fn parse_player_with_id(value: &Value, fallback_id: Option<&str>) -> Result<
                     .filter_map(|family| family.as_str().map(str::to_string))
                     .collect(),
                 audio_track: audio_track(&format),
-                expires_at: direct.and_then(|url| query_number(url, "expire")),
+                expires_at,
             });
         }
     }
@@ -468,17 +621,19 @@ pub fn parse_player_with_id(value: &Value, fallback_id: Option<&str>) -> Result<
     let content_kind = content_kind(is_live_content, is_live, is_upcoming, microformat, &formats);
     let is_private =
         details["isPrivate"].as_bool().unwrap_or(false) || private_refusal(&playability);
+    let expires_at = expiry(value, &formats);
     Ok(Playback {
         video_id,
         duration_seconds: duration,
-        formats: formats.clone(),
+        formats,
         watchtime_url: value["playbackTracking"]["videostatsWatchtimeUrl"]["baseUrl"]
             .as_str()
             .map(str::to_string),
         hls_manifest_url: value["streamingData"]["hlsManifestUrl"]
             .as_str()
             .map(str::to_string),
-        expires_at: expiry(value, &formats),
+        expires_at,
+        received_at: value["received_at"].as_u64(),
         request_headers: value["request_headers"]
             .as_object()
             .into_iter()
@@ -777,15 +932,26 @@ fn expiry(value: &Value, formats: &[StreamFormat]) -> Option<u64> {
     let from_urls = value["streamingData"]["hlsManifestUrl"]
         .as_str()
         .into_iter()
-        .chain(formats.iter().filter_map(|format| format.url.as_deref()))
-        .filter_map(|url| query_number(url, "expire"))
+        .chain(formats.iter().flat_map(|format| {
+            [
+                format.url.as_deref(),
+                format.cipher.as_ref().map(|cipher| cipher.url.as_str()),
+            ]
+            .into_iter()
+            .flatten()
+        }))
+        .filter_map(crate::urls::expire)
         .min();
     let fallback = number(&value["streamingData"]["expiresInSeconds"]).map(|seconds| {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        now.saturating_add((seconds as u64).saturating_sub(120))
+        // Relative expiry counts from when the answer was received, so reparsing a cached
+        // answer does not extend it.
+        let received = value["received_at"].as_u64().unwrap_or_else(|| {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs()
+        });
+        received.saturating_add((seconds as u64).saturating_sub(120))
     });
     match (from_urls, fallback) {
         (Some(left), Some(right)) => Some(left.min(right)),
@@ -795,16 +961,6 @@ fn expiry(value: &Value, formats: &[StreamFormat]) -> Option<u64> {
 
 fn number(value: &Value) -> Option<f64> {
     value.as_f64().or_else(|| value.as_str()?.parse().ok())
-}
-
-fn query_number(url: &str, name: &str) -> Option<u64> {
-    Url::parse(url)
-        .ok()?
-        .query_pairs()
-        .find(|(key, _)| key == name)?
-        .1
-        .parse()
-        .ok()
 }
 
 fn byte_range(value: &Value) -> Option<String> {

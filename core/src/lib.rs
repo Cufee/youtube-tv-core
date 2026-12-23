@@ -14,6 +14,7 @@ pub mod hls;
 pub mod innertube;
 pub mod metadata;
 pub mod playback;
+pub mod urls;
 
 pub use error::{Error, Result};
 

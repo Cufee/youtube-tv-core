@@ -36,6 +36,10 @@ Call `yttv_player_call` with:
 - `n_parameters`: `{type, playback}`
 - `replace_n`: `{type, playback, solved}`
 - `hls_master`: `{type, playback}`
+- `resolve`: `{type, playback, n?, signatures?}`; network-free. `n` maps a raw `n` value to
+  its solved value, `signatures` maps a raw `s` value to its solved signature. Returns
+  `{playback, unresolved}`: the playback with final `url`s (and the manifest address) and the
+  addresses still missing a solution.
 
 `credential` is optional. Without one, `player` obtains and renews anonymous request credentials
 as needed, keeps the last accepted anonymous visitor for each base URL, retries a sign-in
@@ -45,6 +49,12 @@ that answer has no directly playable media, the core can use a directly playable
 instead. Playback returns all offered adaptive formats; the host chooses the codecs and quality it
 supports. When YouTube still refuses a video, or offers no stream, the answer carries
 `playabilityStatus` and the reason rather than an error.
+
+`player` also returns `playback` (the same typed model as `parse_player`) and `challenges`:
+the addresses that still carry an `n` value (query or path form) or an encrypted signature,
+each with its itag (`hls` for the manifest), its raw `n` values and its `{sp, s}` signature.
+Pass that `playback` with solved maps to `resolve` to get final addresses. Every other query
+parameter and path byte of an address is kept as YouTube sent it.
 
 `html5_preference` defaults to `HTML5_PREF_WANTS`. A returned HLS manifest is available at
 `streamingData.hlsManifestUrl`. Use the response's `request_headers` when opening its media URLs.
