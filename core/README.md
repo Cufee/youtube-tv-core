@@ -156,8 +156,9 @@ another video is ignored, so its date and category do not leak. When the TV play
 timestamped date or a Shorts/movie kind, `video` asks the anonymous WEB client's player for
 its `microformat` (`publishDate`, `category`, `isShortsEligible`, `liveBroadcastDetails`),
 which carries them even when its own playback is refused, and fills the publish date and kind
-from it against the TV answer's formats (`sources` adds `web_microformat`). A WEB answer that
-names another video in `videoDetails.videoId` or `externalVideoId` is ignored. `parts: ["player"]`
+from it against the TV answer's formats (`sources` adds `web_microformat`). A WEB answer is used only
+when at least one identity (`videoDetails.videoId`, `externalVideoId`,
+`currentVideoEndpoint.watchEndpoint.videoId`) names this video and none names another. `parts: ["player"]`
 skips this request too.
 A video YouTube refuses is a successful answer carrying its `availability`. `video_id` is 11
 characters and `channel_id` is `UC` plus 22; anything else returns `invalid_input`.

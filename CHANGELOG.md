@@ -2,8 +2,9 @@
 
 ## 0.9.26
 
-- The anonymous WEB fallback is used only when its answer names this video (`videoDetails.videoId`
-  or `playerMicroformatRenderer.externalVideoId`); an UNPLAYABLE answer naming another video
+- The anonymous WEB fallback is used only when its answer names this video and no other: at
+  least one of `videoDetails.videoId`, `externalVideoId` or the current video endpoint names
+  it, and none names a different video. An UNPLAYABLE answer naming another video or no video
   no longer lends its publish date, category or Shorts signal.
 
 ## 0.9.25

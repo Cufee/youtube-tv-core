@@ -188,14 +188,21 @@ fn fill_from_web_microformat(config: &Config, video_id: &str, record: &mut Video
 }
 
 fn fill_from_web_microformat_answer(answer: &Value, video_id: &str, record: &mut Video) -> bool {
-    // The WEB answer must name this video: an UNPLAYABLE answer can omit `videoDetails` and
-    // name another video in its microformat's `externalVideoId`, whose date and category are
-    // not this video's.
+    // The WEB answer must name this video and no other: at least one identity names it, and
+    // none names a different video. An UNPLAYABLE answer can omit `videoDetails`, carry
+    // another video in `externalVideoId`, or carry no id at all; its date and category are
+    // then not this video's.
     let microformat = &answer["microformat"]["playerMicroformatRenderer"];
-    let named = answer["videoDetails"]["videoId"]
-        .as_str()
-        .or_else(|| microformat["externalVideoId"].as_str());
-    if named.is_some_and(|named| named != video_id) {
+    let names = [
+        answer["videoDetails"]["videoId"].as_str(),
+        microformat["externalVideoId"].as_str(),
+        answer["currentVideoEndpoint"]["watchEndpoint"]["videoId"].as_str(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|name| !name.is_empty())
+    .collect::<Vec<_>>();
+    if names.is_empty() || names.iter().any(|name| *name != video_id) {
         return false;
     }
     let Ok(web) = playback::parse_player_with_id(answer, Some(video_id)) else {

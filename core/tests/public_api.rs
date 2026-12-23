@@ -3082,20 +3082,66 @@ fn video_ignores_a_web_answer_that_names_another_video() {
             "isShortsEligible": true
         }}
     });
+    let conflicting_web = json!({
+        "playabilityStatus": {"status": "UNPLAYABLE"},
+        "videoDetails": {"videoId": "abcdefghijk"},
+        "microformat": {"playerMicroformatRenderer": {
+            "externalVideoId": "01234567890",
+            "publishDate": "2020-05-07T09:00:00Z",
+            "category": "News & Politics",
+            "isShortsEligible": true
+        }}
+    });
+    let anonymous_web = json!({
+        "playabilityStatus": {"status": "UNPLAYABLE"},
+        "microformat": {"playerMicroformatRenderer": {
+            "publishDate": "2020-05-07T09:00:00Z",
+            "category": "News & Politics",
+            "isShortsEligible": true
+        }}
+    });
+    for web in [other_web, conflicting_web, anonymous_web] {
+        let (base_url, _receiver) = mixed_server(vec![
+            (200, "application/json", json!({"responseContext": {"visitorData": "anonymous-visitor"}}).to_string()),
+            (200, "application/json", tv_player.to_string()),
+            (200, "text/html", page_html.clone()),
+            (200, "application/json", web.to_string()),
+        ]);
+        let answer = call(json!({"type": "video", "config": config(&base_url), "video_id": "abcdefghijk"}));
+        assert_eq!(answer["ok"], true, "{answer}");
+        let video = &answer["result"];
+        assert_eq!(video["published_date"], "2026-01-27", "{web}");
+        assert_eq!(video["published_at"], Value::Null);
+        assert_eq!(video["content_kind"]["kind"], "video");
+        assert_eq!(video["content_kind"]["source"], "page_metadata");
+        assert_eq!(video["sources"], json!(["player", "watch_page"]));
+    }
+
+    // A WEB answer that names this video (both identities agreeing) fills the date and kind.
+    let own_web = json!({
+        "playabilityStatus": {"status": "UNPLAYABLE"},
+        "videoDetails": {"videoId": "abcdefghijk"},
+        "microformat": {"playerMicroformatRenderer": {
+            "externalVideoId": "abcdefghijk",
+            "publishDate": "2020-05-07T09:00:00Z",
+            "category": "News & Politics",
+            "isShortsEligible": true
+        }}
+    });
     let (base_url, _receiver) = mixed_server(vec![
         (200, "application/json", json!({"responseContext": {"visitorData": "anonymous-visitor"}}).to_string()),
         (200, "application/json", tv_player.to_string()),
         (200, "text/html", page_html),
-        (200, "application/json", other_web.to_string()),
+        (200, "application/json", own_web.to_string()),
     ]);
     let answer = call(json!({"type": "video", "config": config(&base_url), "video_id": "abcdefghijk"}));
     assert_eq!(answer["ok"], true, "{answer}");
     let video = &answer["result"];
-    assert_eq!(video["published_date"], "2026-01-27");
-    assert_eq!(video["published_at"], Value::Null);
-    assert_eq!(video["content_kind"]["kind"], "video");
-    assert_eq!(video["content_kind"]["source"], "page_metadata");
-    assert_eq!(video["sources"], json!(["player", "watch_page"]));
+    assert_eq!(video["published_date"], "2020-05-07T09:00:00Z");
+    assert_eq!(video["published_at"], 1588842000_u64);
+    assert_eq!(video["content_kind"]["kind"], "short");
+    assert_eq!(video["content_kind"]["source"], "shorts_eligible");
+    assert_eq!(video["sources"], json!(["player", "watch_page", "web_microformat"]));
 }
 
 #[test]
