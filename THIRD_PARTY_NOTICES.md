@@ -1,5 +1,12 @@
 # Third-party notices
 
+## ureq 2.12.1
+
+`third_party/ureq/` is ureq 2.12.1 (https://github.com/algesten/ureq), distributed under
+MIT OR Apache-2.0. It is vendored with one change: `Proxy::connect` sends
+`Proxy-Authorization: Basic` with the canonical scheme. The license texts are in
+`third_party/ureq/LICENSE-MIT` and `third_party/ureq/LICENSE-APACHE`.
+
 The following projects are bundled in `solver-js/`:
 
 ## yt-dlp EJS solver
