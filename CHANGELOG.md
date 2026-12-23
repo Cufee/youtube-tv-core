@@ -2,6 +2,8 @@
 
 ## 0.10.7
 
+- A coalesced TV page or script fetch fills the cache before releasing the flight, so a
+  caller arriving as a fetch finishes cannot start a second download.
 - Solver worker: a script's first compile gets the worker's own 30 s budget, so a caller
   that times out at a short deadline still leaves the script compiled and warm for the next
   call; the solve itself stays bounded by the caller's limit.

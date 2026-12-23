@@ -189,14 +189,16 @@ pub fn player_id(config: &Config) -> Result<String> {
         return Ok(id.clone());
     }
     let key = format!("page:{}", config.auth_base_url);
-    let page = coalesced(page_flights(), key, || {
-        fetch(config, "/tv", "text/html,application/xhtml+xml")
-    })?;
-    let id = player_id_from_page(&page).ok_or_else(|| {
-        Error::InvalidResponse("The YouTube TV page names no player script.".into())
-    })?;
-    remember_id(config, &id);
-    Ok(id)
+    // The cache is filled inside the shared fetch, before the flight is released, so a caller
+    // that arrives just as the fetch finishes finds either the flight or the cached id.
+    coalesced(page_flights(), key, || {
+        let page = fetch(config, "/tv", "text/html,application/xhtml+xml")?;
+        let id = player_id_from_page(&page).ok_or_else(|| {
+            Error::InvalidResponse("The YouTube TV page names no player script.".into())
+        })?;
+        remember_id(config, &id);
+        Ok(id)
+    })
 }
 
 /// Re-reads the TV page for its current player id (bypassing the cache) and returns every
@@ -295,18 +297,20 @@ pub fn fetch_script_by_id(config: &Config, player_id: &str, which: Which) -> Res
     let path = format!("/s/player/{player_id}/{}", which.file());
     let key = format!("script:{}{path}", config.auth_base_url);
     let url = format!("{}{path}", config.auth_base_url.trim_end_matches('/'));
-    let script = coalesced(script_flights(), key, || {
+    // The cache is filled inside the shared fetch, before the flight is released, so a caller
+    // that arrives just as the fetch finishes finds either the flight or the cached script.
+    coalesced(script_flights(), key, || {
         let source = fetch(config, &path, "application/javascript,*/*")?;
-        Ok(PlayerScript {
+        let script = PlayerScript {
             player_id: player_id.to_string(),
             kind: kind_name(which).into(),
             signature_timestamp: crate::solver::signature_timestamp(&source),
             url: url.clone(),
             source,
-        })
-    })?;
-    remember_script(config, player_id, which, &script);
-    Ok(script)
+        };
+        remember_script(config, player_id, which, &script);
+        Ok(script)
+    })
 }
 
 fn kind_name(which: Which) -> &'static str {
