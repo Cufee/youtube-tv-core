@@ -1,5 +1,6 @@
 use crate::auth::{Config, agent_for};
 use crate::deadline;
+use crate::delivery::{Renewal, Tail};
 use crate::error::{Error, Result};
 use crate::sabr;
 use crate::{CLIENT_NAME, CLIENT_NUMBER, CLIENT_SCREEN, CLIENT_VERSION, Credential, USER_AGENT};
@@ -93,7 +94,7 @@ pub(crate) fn anonymous_sabr(
     if answer["playabilityStatus"]["status"] == "OK" {
         crate::delivery::attach_sabr(&mut answer, config, video_id, timestamp, av1, mode)?;
     }
-    finish_player(answer, USER_AGENT, false, timestamp, script, video_id, None)
+    finish_player(answer, USER_AGENT, false, timestamp, script, video_id, None, None, false)
 }
 
 fn tv_timestamp(config: &Config, supplied: i64) -> (i64, Option<crate::script::PlayerScript>) {
@@ -130,6 +131,7 @@ pub fn player(
         false,
         Some(delivery_av1),
         sabr::Mode::Native,
+        true,
     )
 }
 
@@ -143,6 +145,7 @@ pub(crate) fn player_with_sabr(
     anonymous_first: bool,
     delivery_av1: Option<bool>,
     mode: sabr::Mode,
+    refresh: bool,
 ) -> Result<Value> {
     let mut fetched_script = None;
     let mut signature_timestamp = signature_timestamp;
@@ -224,6 +227,17 @@ pub(crate) fn player_with_sabr(
                         {
                             let (answer, user_agent, authenticated) =
                                 (account_answer, USER_AGENT, true);
+                            let renewal = Renewal {
+                                config: config.clone(),
+                                credential: account.cloned(),
+                                video_id: video_id.to_string(),
+                                visitor_data: visitor_data.to_string(),
+                                anonymous_first,
+                                signature_timestamp,
+                                html5_preference: html5_preference.to_string(),
+                                delivery_av1,
+                                mode,
+                            };
                             return finish_player(
                                 answer,
                                 user_agent,
@@ -232,6 +246,8 @@ pub(crate) fn player_with_sabr(
                                 fetched_script,
                                 video_id,
                                 delivery_av1,
+                                Some(&renewal),
+                                refresh,
                             );
                         }
                         Ok(_) => return Err(error),
@@ -285,6 +301,17 @@ pub(crate) fn player_with_sabr(
             false,
         ),
     };
+    let renewal = Renewal {
+        config: config.clone(),
+        credential: account.cloned(),
+        video_id: video_id.to_string(),
+        visitor_data: visitor_data.to_string(),
+        anonymous_first,
+        signature_timestamp,
+        html5_preference: html5_preference.to_string(),
+        delivery_av1,
+        mode,
+    };
     finish_player(
         answer,
         user_agent,
@@ -293,11 +320,33 @@ pub(crate) fn player_with_sabr(
         fetched_script,
         video_id,
         delivery_av1,
+        Some(&renewal),
+        refresh,
+    )
+}
+
+/// Asks YouTube for a fresh player answer for the delivery origin when a media range was
+/// refused mid-play: the same call `player` makes, with the same route, credential and
+/// preferences, so the renewed addresses serve the same way. The renewed answer is already
+/// stamped, parsed and given its delivery (without another tail refresh).
+pub fn renew_delivery(renewal: &Renewal, video_id: &str) -> Result<Value> {
+    player_with_sabr(
+        &renewal.config,
+        renewal.credential.as_ref(),
+        video_id,
+        &renewal.visitor_data,
+        renewal.signature_timestamp,
+        &renewal.html5_preference,
+        renewal.anonymous_first,
+        renewal.delivery_av1,
+        renewal.mode,
+        false,
     )
 }
 
 /// Adds the request headers, receipt time, script timestamp and parsed playback to a player
 /// answer.
+#[allow(clippy::too_many_arguments)]
 fn finish_player(
     mut answer: Value,
     user_agent: &str,
@@ -306,6 +355,8 @@ fn finish_player(
     fetched_script: Option<crate::script::PlayerScript>,
     video_id: &str,
     delivery_av1: Option<bool>,
+    renewal: Option<&Renewal>,
+    refresh: bool,
 ) -> Result<Value> {
     let received_at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -340,15 +391,51 @@ fn finish_player(
         object.insert("playback".into(), serde_json::to_value(playback)?);
         object.insert("challenges".into(), serde_json::to_value(challenges)?);
     }
-    // One manifest address a player opens directly, for a playback the core can mux. The
-    // delivery is also named on `streamingData.hlsManifestUrl` and `playback.hls_manifest_url`
-    // so a host that plays the answer's manifest gets the fast path without choosing it.
+    // The direct (non-SABR) delivery hands the player YouTube's media addresses. A fresh
+    // answer's address can be served only for a prefix of its bytes and refused (403) beyond
+    // it. Check the top pair's tail: when it is refused and a refresh is allowed, ask once
+    // more through the same route and take the fresh answer only when both of its tails are
+    // confirmed served. An unknown tail keeps the answer (best effort).
     if let Some(av1) = delivery_av1
         && answer["delivery_transport"] != "sabr"
     {
-        crate::delivery::attach(&mut answer, av1);
+        if refresh
+            && let Some(renewal) = renewal
+            && tail_served(&answer, video_id, av1, user_agent) == Some(Tail::Refused)
+        {
+            match renew_delivery(renewal, video_id) {
+                Ok(renewed) => {
+                    let renewed_agent = renewed["request_headers"]["User-Agent"]
+                        .as_str()
+                        .unwrap_or(user_agent)
+                        .to_string();
+                    if tail_served(&renewed, video_id, av1, &renewed_agent) == Some(Tail::Served) {
+                        return Ok(renewed);
+                    }
+                }
+                // A rejected credential on the refresh is the host's to renew; report it
+                // rather than hiding it behind the prefix-refused answer.
+                Err(error @ Error::AuthenticationRequired { .. }) => return Err(error),
+                Err(_) => {}
+            }
+        }
+        crate::delivery::attach(&mut answer, av1, renewal);
     }
     Ok(answer)
+}
+
+/// What the stamped answer's delivery pair answers for the last 2 KB of its content. `None`
+/// when the answer has no delivery pair to check (a refusal, a live stream, a missing or
+/// non-positive duration, no separate MP4 streams, a challenged answer whose addresses are
+/// not resolved yet).
+fn tail_served(
+    answer: &Value,
+    video_id: &str,
+    delivery_av1: bool,
+    user_agent: &str,
+) -> Option<Tail> {
+    let playback = parse_player_with_id(answer, Some(video_id)).ok()?;
+    crate::delivery::tail_served(&playback, delivery_av1, user_agent)
 }
 
 /// Whether an error from the anonymous player attempt is an HTTP refusal the account might

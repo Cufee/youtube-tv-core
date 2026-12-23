@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.11.1
+
+Direct-file delivery fixes on top of 0.11.0 (the SABR path is unchanged; these cover the
+answers that still hand the player YouTube's direct media addresses: anonymous answers and
+account answers that carry direct formats):
+
+- The delivery origin proxies the media bytes itself. Each media playlist's segments are
+  origin paths (`/d/<token>/s/v137?b=<start>-<length>`), not YouTube's addresses, and the
+  origin fetches each range from YouTube with the answer's own headers and streams it to the
+  player. No stream is muxed or re-encoded; the bytes are YouTube's.
+- A range refused mid-file (HTTP 403/429) renews the source answer through the route that
+  served it (same credential, headers and identity: anonymous stays anonymous, signed in
+  stays signed in) and retries the range on the new address, so the player only ever sees
+  206 and never downshifts quality. Concurrent refused ranges share one renewal. A fresh
+  answer observed on mac-server could serve its 2 KB tail yet refuse a range ~3% into the
+  file, which the tail check alone could not see; the proxy handles it where it happens.
+- `player` checks the delivery pair's tail (the last 2 KB of the top video rendition and
+  of the default audio track, in parallel on one 1.5 s deadline, with the answer's own
+  User-Agent) before returning a direct delivery. When the tail is refused (403/429), it
+  asks once more through the route that served the answer and takes the fresh answer only
+  when both of its tails are confirmed served; an unknown tail (404/500, transport failure,
+  spent deadline) keeps the answer. A 401 on the account refresh is reported as
+  `auth_required` for the host to renew the credential. A missing or non-positive duration
+  skips the check. `delivery::tail_served` exposes the check as `Tail::{Served, Refused,
+  Unknown}`.
+- `delivery` takes the same optional `credential`, `visitor_data`, `signed_in`,
+  `anonymous_first`, `signature_timestamp`, `html5_preference` and `sabr` fields as
+  `player` so a delivery started from a saved playback renews on the same route.
+
+## 0.11.0
 ## 0.10.9
 
 Delivery path corrections (v0.10.8's muxed loopback origin is replaced by a standard HLS master

@@ -269,6 +269,7 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
                 signed_in.is_none() && request["anonymous_first"] == true,
                 delivery_av1,
                 mode,
+                true,
             )
         }
         Some("browse") => catalog(&config, &request, innertube::browse),
@@ -485,12 +486,41 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
                 decode_input(request["playback"].clone(), "playback")?;
             let resolved = request["resolved"].as_bool() == Some(true);
             let av1 = request["delivery_av1"].as_bool().unwrap_or(true);
+            // The same inputs and defaults the `player` arm uses, so a refusal inside the
+            // file renews the answer on the same route as the original.
+            let signed_in = request["signed_in"].as_bool();
+            let mode = match &request["sabr"] {
+                Value::Bool(false) => crate::sabr::Mode::Disabled,
+                Value::String(value) if value == "host" => crate::sabr::Mode::Host,
+                _ => crate::sabr::Mode::Native,
+            };
+            let credential = if signed_in == Some(false) {
+                None
+            } else {
+                optional_credential(&request)?
+            };
+            let renewal = crate::delivery::Renewal {
+                config: config.clone(),
+                credential,
+                video_id: playback.video_id.clone(),
+                visitor_data: request["visitor_data"].as_str().unwrap_or("").to_string(),
+                anonymous_first: signed_in.is_none() && request["anonymous_first"] == true,
+                signature_timestamp: request["signature_timestamp"].as_i64().unwrap_or(0),
+                html5_preference: request["html5_preference"]
+                    .as_str()
+                    .unwrap_or("HTML5_PREF_WANTS")
+                    .to_string(),
+                delivery_av1: Some(av1),
+                mode,
+            };
             let (url, max_height, max_fps, expires_at) =
-                crate::delivery::start(&playback, !resolved, av1).ok_or_else(|| {
-                    Error::InvalidInput(
-                        "The playback has no separate video and audio streams to deliver.".into(),
-                    )
-                })?;
+                crate::delivery::start_with(&playback, !resolved, av1, Some(&renewal))
+                    .ok_or_else(|| {
+                        Error::InvalidInput(
+                            "The playback has no separate video and audio streams to deliver."
+                                .into(),
+                        )
+                    })?;
             Ok(json!({
                 "url": url,
                 "max_height": max_height,

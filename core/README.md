@@ -135,9 +135,20 @@ The
 delivery address is written to `streamingData.hlsManifestUrl` and `playback.hls_manifest_url`;
 YouTube's own manifest stays in `playback.source_hls_manifest_url`. `probe` checks the source
 media behind a delivery manifest (`kind: "delivery_source"`) rather than the loopback origin.
-The `delivery` operation `{type, playback, resolved?, delivery_av1?}` starts the origin for a
-playback and returns `{url, max_height, max_fps, expires_at, av1}`; `delivery_status`
-`{type, url}` returns `{valid, expires_at}`. `delivery_av1: bool` (default `true`) is the
+The `delivery` operation `{type, playback, resolved?, delivery_av1?, credential?,
+visitor_data?, signed_in?, anonymous_first?, signature_timestamp?, html5_preference?, sabr?}`
+starts the origin for a playback and returns `{url, max_height, max_fps, expires_at, av1}`;
+`delivery_status` `{type, url}` returns `{valid, expires_at}`. For a direct (non-SABR)
+delivery the origin proxies the media bytes: each media playlist's segments are origin
+paths (`/d/<token>/s/v137?b=<start>-<length>`), and a range YouTube refuses mid-file
+(403/429) renews the answer through the route and credential above and retries on the new
+address, so the player only sees 206. Before returning a direct delivery, `player` checks
+that the last 2 KB of the top video rendition and of the default audio track answer with
+the answer's own User-Agent (two parallel range requests on a short 1.5 s deadline); a
+refused tail makes it ask once more through the same route and take the fresh answer only
+when both tails are confirmed served, an unknown tail keeps the answer, and a 401 on the
+account refresh is reported as `auth_required`. A missing or non-positive duration skips
+the check. `delivery_av1: bool` (default `true`) is the
 caller's player AV1 decode capability: when `false`, AV1 renditions are left out of the
 delivery master, its quality hints and the delivery source probe, so a player that cannot
 decode AV1 never selects an AV1 variant; the answer's own `formats` stay intact, and the

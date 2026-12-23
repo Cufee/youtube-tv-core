@@ -27,14 +27,21 @@ const AUDIO_GROUP: &str = "audio";
 /// How long one range request to a stream may take, and how long a `403`/`429` on a freshly
 /// issued address is retried before the stream's fragments fall back to one whole segment.
 const RANGE_TIMEOUT: Duration = Duration::from_secs(8);
-const RANGE_RETRY: Duration = Duration::from_secs(6);
 const RANGE_PAUSE: Duration = Duration::from_millis(150);
+/// How many times one range request renews the source answer before giving up.
+const MAX_RENEWALS: u32 = 3;
+/// How many fresh answers a renewal asks for before keeping the current source.
+const RENEW_ATTEMPTS: u32 = 3;
 
 /// One stream the origin can serve: its address, byte ranges and the qualities it offers.
 #[derive(Clone)]
 struct Stream {
     itag: String,
+    /// The origin's name for this stream (`v137`, `a0`), stable across a renewed answer.
+    sid: String,
     url: String,
+    /// The media type the origin answers a proxied segment with (`video/mp4`, `audio/mp4`).
+    mime: String,
     sabr: Option<Arc<sabr::Track>>,
     init_start: u64,
     init_end: u64,
@@ -68,12 +75,6 @@ impl Stream {
     fn media_length(&self) -> u64 {
         self.content_length - self.media_start()
     }
-
-    /// The fragment cache key: the resolved address and the index range, since two audio
-    /// tracks share an itag but have their own addresses and indexes.
-    fn cache_key(&self) -> String {
-        format!("{}|{}|{}", self.url, self.index_start, self.index_end)
-    }
 }
 
 /// One media fragment of a stream: an absolute byte range and its duration in seconds.
@@ -91,6 +92,71 @@ struct Streams {
     audio: Vec<Stream>,
 }
 
+impl Streams {
+    /// Names each stream for the origin: video by its itag (`v137`), audio by its track
+    /// index (`a0`), both stable across a renewed answer.
+    fn new(video: Vec<Stream>, audio: Vec<Stream>) -> Self {
+        let video = video
+            .into_iter()
+            .map(|mut stream| {
+                stream.sid = format!("v{}", stream.itag);
+                stream
+            })
+            .collect();
+        let audio = audio
+            .into_iter()
+            .enumerate()
+            .map(|(index, mut stream)| {
+                stream.sid = format!("a{index}");
+                stream
+            })
+            .collect();
+        Self { video, audio }
+    }
+
+    /// The stream named by an origin segment path (`v137`, `a0`).
+    fn find(&self, sid: &str) -> Option<&Stream> {
+        self.video
+            .iter()
+            .chain(self.audio.iter())
+            .find(|stream| stream.sid == sid)
+    }
+}
+
+/// Everything needed to ask YouTube for a fresh answer when a media range is refused
+/// mid-play: the same inputs the original `player` call used, so the renewed answer comes
+/// from the same route with matching headers and identity.
+#[derive(Clone)]
+pub struct Renewal {
+    pub config: Config,
+    pub credential: Option<crate::Credential>,
+    /// The video to ask for again; filled from the playback when left empty.
+    pub video_id: String,
+    pub visitor_data: String,
+    pub anonymous_first: bool,
+    pub signature_timestamp: i64,
+    pub html5_preference: String,
+    /// `None` when the caller disabled local delivery (`delivery: false`).
+    pub delivery_av1: Option<bool>,
+    pub(crate) mode: sabr::Mode,
+}
+
+impl Default for Renewal {
+    fn default() -> Self {
+        Self {
+            config: Config::default(),
+            credential: None,
+            video_id: String::new(),
+            visitor_data: String::new(),
+            anonymous_first: false,
+            signature_timestamp: 0,
+            html5_preference: "HTML5_PREF_WANTS".to_string(),
+            delivery_av1: Some(true),
+            mode: sabr::Mode::Native,
+        }
+    }
+}
+
 /// One delivery: the streams it serves and when its origin forgets them.
 struct Delivery {
     playback: Playback,
@@ -99,7 +165,19 @@ struct Delivery {
     /// serve. An answer from `player` carries them raw; an already-resolved playback does not.
     resolve: bool,
     streams: Mutex<Option<Arc<Streams>>>,
-    /// Each stream's fragment table, fetched from its `indexRange` on first request.
+    /// The request headers (User-Agent and friends) of the answer currently serving, replaced
+    /// with the renewed answer's headers when a range is refused.
+    headers: Mutex<std::collections::BTreeMap<String, String>>,
+    /// How to ask YouTube for a fresh answer when a media range is refused mid-play. `None`
+    /// when the delivery cannot renew (a playback handed in by a caller with no route).
+    renewal: Option<Arc<Renewal>>,
+    /// Bumped each time a renewed answer replaces the streams, so a request that saw an old
+    /// address knows whether someone else already renewed.
+    generation: AtomicU64,
+    /// Serialises renewal: the first refused range renews, the others wait and reuse it.
+    refresh_lock: Mutex<()>,
+    /// Each stream's fragment table, fetched from its `indexRange` on first request, keyed
+    /// by the origin's stream name (`v137`, `a0`) so it survives a renewal.
     fragments: Mutex<HashMap<String, Arc<Vec<Fragment>>>>,
     /// The announced minimum lifetime: the earlier of the source media expiry and the origin's
     /// idle lifetime at start. A delivery is never forgotten before this.
@@ -120,28 +198,33 @@ impl Delivery {
         if let Some(found) = self.streams.lock().ok().and_then(|slot| slot.clone()) {
             return Some(found);
         }
-        let playback = if !self.resolve || self.playback.challenges().is_empty() {
-            self.playback.clone()
-        } else {
-            let _budget = crate::deadline::scope(Some(8000));
-            match crate::resolve::resolve(
-                &Config::default(),
-                &self.playback,
-                crate::resolve::ResolveOptions {
-                    fetch: true,
-                    ..Default::default()
-                },
-            ) {
-                Ok(resolved) if resolved.unresolved.is_empty() => resolved.playback,
-                _ => return None,
-            }
-        };
+        let playback = self.resolve_playback(self.playback.clone())?;
         let (video, audio) = choose_streams(&playback, self.av1)?;
-        let streams = Arc::new(Streams { video, audio });
+        let streams = Arc::new(Streams::new(video, audio));
         if let Ok(mut slot) = self.streams.lock() {
             *slot = Some(streams.clone());
         }
         Some(streams)
+    }
+
+    /// Solves a playback's `n`/signature challenges when it carries them, inside a short
+    /// budget, so its addresses serve. An already-resolved playback is returned as is.
+    fn resolve_playback(&self, playback: Playback) -> Option<Playback> {
+        if !self.resolve || playback.challenges().is_empty() {
+            return Some(playback);
+        }
+        let _budget = crate::deadline::scope(Some(8000));
+        match crate::resolve::resolve(
+            &Config::default(),
+            &playback,
+            crate::resolve::ResolveOptions {
+                fetch: true,
+                ..Default::default()
+            },
+        ) {
+            Ok(resolved) if resolved.unresolved.is_empty() => Some(resolved.playback),
+            _ => None,
+        }
     }
 
     /// Whether the delivery may still be served. A VOD with a known source expiry is kept
@@ -166,6 +249,14 @@ impl Delivery {
         }
     }
 
+    /// The request headers the answer currently serving needs on its media addresses.
+    fn headers(&self) -> std::collections::BTreeMap<String, String> {
+        self.headers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
     /// The stream's fragments from its `sidx`, fetched once. `None` when the index cannot be
     /// read or parsed; the playlist then keeps one whole-stream segment.
     fn fragments(&self, stream: &Stream) -> Option<Arc<Vec<Fragment>>> {
@@ -173,12 +264,12 @@ impl Delivery {
             .fragments
             .lock()
             .ok()
-            .and_then(|cache| cache.get(&stream.cache_key()).cloned())
+            .and_then(|cache| cache.get(&stream.sid).cloned())
         {
             return Some(found);
         }
-        let bytes = self
-            .range(stream, stream.index_start, stream.index_end)
+        let (bytes, _) = self
+            .fetch(&stream.sid, stream.index_start, stream.index_end)
             .ok()?;
         let ranges = sidx::fragments(&bytes, stream.index_start, Some(stream.content_length))?;
         let fragments = ranges
@@ -194,61 +285,183 @@ impl Delivery {
         }
         let fragments = Arc::new(fragments);
         if let Ok(mut cache) = self.fragments.lock() {
-            cache.insert(stream.cache_key(), fragments.clone());
+            cache.insert(stream.sid.clone(), fragments.clone());
         }
         Some(fragments)
     }
 
-    /// Fetches one byte range of a stream. A `403` or `429` on a freshly issued address is
-    /// retried on the same address, the way `probe` does: YouTube accepts a fresh answer's
-    /// media addresses a few seconds after issuing them.
-    fn range(&self, stream: &Stream, start: u64, end: u64) -> Result<Vec<u8>> {
-        let agent = agent_for(&Config::default(), false)?;
-        let started = Instant::now();
+    /// Opens `start..=end` of the stream named `sid` from its current source address. A
+    /// `403` or `429` renews the source answer (once, shared by every waiting request) and
+    /// retries on the new address, so a refusal inside the file costs a short delay and never
+    /// reaches the player. Returns the reader, the range's length and the stream's media type.
+    fn open(&self, sid: &str, start: u64, end: u64) -> Result<Opened> {
+        let mut renewals = 0u32;
         loop {
-            let left = RANGE_RETRY.saturating_sub(started.elapsed());
+            let generation = self.generation.load(Ordering::SeqCst);
+            let streams = self
+                .streams()
+                .ok_or_else(|| Error::Transport("The delivery's streams are not resolved.".into()))?;
+            let stream = streams
+                .find(sid)
+                .cloned()
+                .ok_or_else(|| Error::Transport(format!("The delivery has no stream {sid}.")))?;
+            let headers = self.headers();
+            let length = end - start + 1;
+            match self.open_range(&stream, &headers, start, end) {
+                Ok(reader) => {
+                    return Ok(Opened {
+                        reader,
+                        length,
+                        content_type: stream.mime.clone(),
+                    });
+                }
+                Err(RangeError::Refused) => {
+                    if renewals >= MAX_RENEWALS || !self.renew(generation) {
+                        return Err(Error::Transport(format!(
+                            "The stream range of {sid} answered 403 and the source could not be renewed."
+                        )));
+                    }
+                    renewals += 1;
+                }
+                Err(RangeError::Failed(message)) => return Err(Error::Transport(message)),
+            }
+        }
+    }
+
+    /// Fetches the full bytes of `start..=end` of the stream named `sid`, renewing the source
+    /// on a refused range.
+    fn fetch(&self, sid: &str, start: u64, end: u64) -> Result<(Vec<u8>, String)> {
+        let mut opened = self.open(sid, start, end)?;
+        let mut bytes = Vec::with_capacity(opened.length.min(4 * 1024 * 1024) as usize);
+        opened
+            .reader
+            .by_ref()
+            .take(opened.length)
+            .read_to_end(&mut bytes)
+            .map_err(|error| Error::Transport(format!("The stream range was cut short: {error}")))?;
+        if bytes.len() as u64 != opened.length {
+            return Err(Error::Transport(
+                "The stream range was shorter than asked.".into(),
+            ));
+        }
+        Ok((bytes, opened.content_type))
+    }
+
+    /// Asks the stream's current address for `start..=end`. A `403`/`429` is retried once on
+    /// the same address after a short pause (a freshly issued address can refuse briefly);
+    /// still refused, it is reported as `Refused` for the caller to renew the answer.
+    fn open_range(
+        &self,
+        stream: &Stream,
+        headers: &std::collections::BTreeMap<String, String>,
+        start: u64,
+        end: u64,
+    ) -> std::result::Result<Box<dyn Read + Send + Sync>, RangeError> {
+        let agent = agent_for(&Config::default(), false)
+            .map_err(|error| RangeError::Failed(error.to_string()))?;
+        let mut attempt = 0;
+        loop {
             let mut request = agent
                 .get(&stream.url)
-                .timeout(RANGE_TIMEOUT.min(left.max(Duration::from_millis(1))))
+                .timeout(RANGE_TIMEOUT)
                 .set("Range", &format!("bytes={start}-{end}"));
-            for (name, value) in &self.playback.request_headers {
+            for (name, value) in headers {
                 request = request.set(name, value);
             }
-            let status = match request.call() {
+            match request.call() {
                 Ok(response) => {
                     if response.status() != 206 {
-                        return Err(Error::Transport(format!(
+                        return Err(RangeError::Failed(format!(
                             "The stream range answered {}.",
                             response.status()
                         )));
                     }
-                    let expected = end - start + 1;
-                    let mut bytes = Vec::with_capacity(expected.min(4 * 1024 * 1024) as usize);
-                    response
-                        .into_reader()
-                        .take(expected)
-                        .read_to_end(&mut bytes)
-                        .map_err(|error| {
-                            Error::Transport(format!("The stream range was cut short: {error}"))
-                        })?;
-                    if bytes.len() as u64 != expected {
-                        return Err(Error::Transport(
-                            "The stream range was shorter than asked.".into(),
-                        ));
-                    }
-                    return Ok(bytes);
+                    return Ok(Box::new(response.into_reader()));
                 }
-                Err(ureq::Error::Status(status, _)) => status,
-                Err(error) => return Err(Error::Transport(format!("The stream range failed: {error}"))),
-            };
-            if (status != 403 && status != 429) || left <= RANGE_PAUSE {
-                return Err(Error::Transport(format!(
-                    "The stream range answered {status}."
-                )));
+                Err(ureq::Error::Status(status, _)) if status == 403 || status == 429 => {
+                    attempt += 1;
+                    if attempt > 1 {
+                        return Err(RangeError::Refused);
+                    }
+                    std::thread::sleep(RANGE_PAUSE);
+                }
+                Err(ureq::Error::Status(status, _)) => {
+                    return Err(RangeError::Failed(format!(
+                        "The stream range answered {status}."
+                    )));
+                }
+                Err(error) => {
+                    return Err(RangeError::Failed(format!(
+                        "The stream range failed: {error}"
+                    )));
+                }
             }
-            std::thread::sleep(RANGE_PAUSE.min(left / 2));
         }
     }
+
+    /// Renews the source answer when its addresses refused a range. `seen` is the generation
+    /// the refused request read; when another request already renewed, its answer is reused.
+    /// Returns whether the streams now come from a newer answer.
+    fn renew(&self, seen: u64) -> bool {
+        let _guard = self
+            .refresh_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if self.generation.load(Ordering::SeqCst) != seen {
+            return true;
+        }
+        let Some(renewal) = self.renewal.as_ref() else {
+            return false;
+        };
+        for _ in 0..RENEW_ATTEMPTS {
+            let video_id = if renewal.video_id.is_empty() {
+                self.playback.video_id.as_str()
+            } else {
+                renewal.video_id.as_str()
+            };
+            let Ok(answer) = crate::innertube::renew_delivery(renewal, video_id) else {
+                continue;
+            };
+            let Ok(playback) = serde_json::from_value::<Playback>(
+                answer["playback"].clone(),
+            ) else {
+                continue;
+            };
+            let Some(resolved) = self.resolve_playback(playback) else {
+                continue;
+            };
+            let Some((video, audio)) = choose_streams(&resolved, self.av1) else {
+                continue;
+            };
+            let streams = Arc::new(Streams::new(video, audio));
+            if let Ok(mut slot) = self.streams.lock() {
+                *slot = Some(streams);
+            }
+            if let Ok(mut headers) = self.headers.lock() {
+                *headers = resolved.request_headers.clone();
+            }
+            if let Ok(mut cache) = self.fragments.lock() {
+                cache.clear();
+            }
+            self.generation.fetch_add(1, Ordering::SeqCst);
+            return true;
+        }
+        false
+    }
+}
+
+/// Why one range request did not produce bytes: the address refused it (403/429, the caller
+/// renews the answer and retries) or the request failed for another reason.
+enum RangeError {
+    Refused,
+    Failed(String),
+}
+
+/// One opened range: the reader for its bytes, the range's length and its media type.
+struct Opened {
+    reader: Box<dyn Read + Send + Sync>,
+    length: u64,
+    content_type: String,
 }
 
 /// The master a player opens: one audio group with every audio track, and every video
@@ -347,10 +560,12 @@ fn audio_title(stream: &Stream) -> String {
     }
 }
 
-/// One media playlist: the stream's fragments as byte-range segments of its own address, so
-/// the player fetches the media straight from YouTube and can seek or switch quality at each
-/// fragment. A stream whose index cannot be read keeps one whole-stream segment.
-fn media_playlist(stream: &Stream, fragments: Option<&[Fragment]>, duration: f64) -> String {
+/// One media playlist: the stream's fragments as segments of the origin's own segment path,
+/// which proxies the bytes from YouTube (and renews the source on a refused range), so the
+/// player only ever sees the origin. A stream whose index cannot be read keeps one
+/// whole-stream segment.
+fn media_playlist(stream: &Stream, fragments: Option<&[Fragment]>, duration: f64, base: &str) -> String {
+    let segment = |start: u64, length: u64| format!("{base}/s/{}?b={start}-{length}", stream.sid);
     let (target, body) = match fragments {
         Some(fragments) if !fragments.is_empty() => {
             let target = fragments
@@ -362,8 +577,9 @@ fn media_playlist(stream: &Stream, fragments: Option<&[Fragment]>, duration: f64
             let mut body = String::new();
             for fragment in fragments {
                 body.push_str(&format!(
-                    "#EXTINF:{:.3},\n#EXT-X-BYTERANGE:{}@{}\n{}\n",
-                    fragment.duration, fragment.length, fragment.start, stream.url
+                    "#EXTINF:{:.3},\n{}\n",
+                    fragment.duration,
+                    segment(fragment.start, fragment.length)
                 ));
             }
             (target, body)
@@ -373,19 +589,15 @@ fn media_playlist(stream: &Stream, fragments: Option<&[Fragment]>, duration: f64
             (
                 target,
                 format!(
-                    "#EXTINF:{duration:.3},\n#EXT-X-BYTERANGE:{}@{}\n{}\n",
-                    stream.media_length(),
-                    stream.media_start(),
-                    stream.url
+                    "#EXTINF:{duration:.3},\n{}\n",
+                    segment(stream.media_start(), stream.media_length())
                 ),
             )
         }
     };
     format!(
-        "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:{target}\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-MAP:URI=\"{url}\",BYTERANGE=\"{init_length}@{init_start}\"\n{body}#EXT-X-ENDLIST\n",
-        url = stream.url,
-        init_length = stream.init_length(),
-        init_start = stream.init_start,
+        "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:{target}\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-MAP:URI=\"{map}\"\n{body}#EXT-X-ENDLIST\n",
+        map = segment(stream.init_start, stream.init_length()),
     )
 }
 
@@ -545,7 +757,13 @@ fn stream_metadata(format: &crate::innertube::StreamFormat) -> Option<Stream> {
     let track = format.audio_track.as_ref();
     Some(Stream {
         itag: format.itag.clone(),
+        sid: String::new(),
         url: String::new(),
+        mime: if format.mime_type.starts_with("audio/mp4") {
+            "audio/mp4".to_string()
+        } else {
+            "video/mp4".to_string()
+        },
         sabr: None,
         init_start,
         init_end,
@@ -676,6 +894,87 @@ fn now_secs() -> u64 {
         .as_secs()
 }
 
+/// How long the tail check may take, shared by both streams: one small range request per
+/// stream, in parallel.
+const TAIL_TIMEOUT: Duration = Duration::from_millis(1500);
+
+/// What a tail probe found for one stream: its last 2 KB served, the address refused them
+/// (403/429, the prefix-refused answer), or no verdict (another status such as 404/500, a
+/// transport failure or a spent deadline).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tail {
+    Served,
+    Refused,
+    Unknown,
+}
+
+/// What the top video rendition and the default audio track answer for the last 2 KB of
+/// their content. A fresh answer's media address can be served only for a prefix of its
+/// bytes and refused (403) beyond it; a player with per-fragment playlists then stops at the
+/// prefix. Checks both streams in parallel on one shared short deadline, with the User-Agent
+/// the answer carries (`user_agent`; the answer is not finished yet when this runs).
+/// `Some(Tail::Served)` only when both answer 2xx; `Some(Tail::Refused)` when either is
+/// refused; `Some(Tail::Unknown)` otherwise. `None` when the playback has no delivery pair.
+pub fn tail_served(playback: &Playback, av1: bool, user_agent: &str) -> Option<Tail> {
+    // The same eligibility `start` uses: a live stream, a missing or non-positive duration,
+    // or a challenged playback whose addresses are not resolved yet has no delivery pair.
+    if playback.is_live
+        || playback.duration_seconds.is_none_or(|seconds| seconds <= 0.0)
+        || !playback.challenges().is_empty()
+    {
+        return None;
+    }
+    let (video, audio) = choose_streams(playback, av1)?;
+    let top_video = video.first()?.clone();
+    let default_audio = audio.first()?.clone();
+    let mut headers = playback.request_headers.clone();
+    if !user_agent.is_empty() {
+        headers.insert("User-Agent".to_string(), user_agent.to_string());
+    }
+    let deadline = Instant::now() + TAIL_TIMEOUT;
+    let audio_headers = headers.clone();
+    let audio_check = std::thread::spawn(move || tail_answers(&default_audio, &audio_headers, deadline));
+    let video = tail_answers(&top_video, &headers, deadline);
+    let audio = audio_check.join().unwrap_or(Tail::Unknown);
+    Some(match (video, audio) {
+        (Tail::Refused, _) | (_, Tail::Refused) => Tail::Refused,
+        (Tail::Served, Tail::Served) => Tail::Served,
+        _ => Tail::Unknown,
+    })
+}
+
+/// What a stream's last 2 KB answer with the given headers before `deadline`: a 2xx is
+/// served, a 403/429 is the prefix-refused answer; any other status, a transport failure
+/// or a spent deadline gives no verdict.
+fn tail_answers(
+    stream: &Stream,
+    headers: &std::collections::BTreeMap<String, String>,
+    deadline: Instant,
+) -> Tail {
+    let Ok(agent) = agent_for(&Config::default(), false) else {
+        return Tail::Unknown;
+    };
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Tail::Unknown;
+    }
+    let end = stream.content_length - 1;
+    let start = end.saturating_sub(2047);
+    let mut request = agent
+        .get(&stream.url)
+        .timeout(left)
+        .set("Range", &format!("bytes={start}-{end}"));
+    for (name, value) in headers {
+        request = request.set(name, value);
+    }
+    match request.call() {
+        Ok(response) if (200..300).contains(&response.status()) => Tail::Served,
+        Ok(_) => Tail::Unknown,
+        Err(ureq::Error::Status(status, _)) if status == 403 || status == 429 => Tail::Refused,
+        Err(_) => Tail::Unknown,
+    }
+}
+
 /// Registers a playback with the origin and returns the address a player opens, its quality
 /// hints and when the origin forgets it. `None` when the playback has no separate MP4 video
 /// and audio streams to serve.
@@ -683,6 +982,17 @@ pub fn start(
     playback: &Playback,
     resolve: bool,
     av1: bool,
+) -> Option<(String, Option<i64>, Option<f64>, u64)> {
+    start_with(playback, resolve, av1, None)
+}
+
+/// Registers a playback with the origin, with the renewal context that lets the origin ask
+/// YouTube for a fresh answer when a media range is refused mid-play.
+pub fn start_with(
+    playback: &Playback,
+    resolve: bool,
+    av1: bool,
+    renewal: Option<&Renewal>,
 ) -> Option<(String, Option<i64>, Option<f64>, u64)> {
     if playback.is_live || playback.duration_seconds.is_none_or(|seconds| seconds <= 0.0) {
         return None;
@@ -710,9 +1020,11 @@ pub fn start(
         challenged,
         choose_streams(playback, av1),
         None,
+        renewal,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn register(
     playback: &Playback,
     resolve: bool,
@@ -720,6 +1032,7 @@ fn register(
     challenged: bool,
     ladder: Option<(Vec<Stream>, Vec<Stream>)>,
     sabr: Option<sabr::Session>,
+    renewal: Option<&Renewal>,
 ) -> Option<(String, Option<i64>, Option<f64>, u64)> {
     let server = server()?;
     let token = format!(
@@ -740,7 +1053,11 @@ fn register(
         playback: playback.clone(),
         sabr,
         resolve,
-        streams: Mutex::new(cached.map(|(video, audio)| Arc::new(Streams { video, audio }))),
+        streams: Mutex::new(cached.map(|(video, audio)| Arc::new(Streams::new(video, audio)))),
+        headers: Mutex::new(playback.request_headers.clone()),
+        renewal: renewal.map(|renewal| Arc::new(renewal.clone())),
+        generation: AtomicU64::new(0),
+        refresh_lock: Mutex::new(()),
         fragments: Mutex::new(HashMap::new()),
         expires_at,
         source_expires_at: playback.expires_at,
@@ -909,6 +1226,7 @@ pub(crate) fn attach_sabr(
         false,
         Some((video, audio)),
         Some(session),
+        None,
     )
     .ok_or_else(unavailable)?;
     let base = url.strip_suffix("/master.m3u8").ok_or_else(unavailable)?;
@@ -1017,16 +1335,12 @@ fn sabr_reply(session: &sabr::Session, streams: &Streams, base: &str, resource: 
             data
         }
     };
-    Reply {
-        status: 200,
-        reason: "OK",
-        content_type: if video.is_some() {
-            "video/mp4"
-        } else {
-            "audio/mp4"
-        },
-        body,
-    }
+    let content_type = if video.is_some() {
+        "video/mp4"
+    } else {
+        "audio/mp4"
+    };
+    Reply::bytes(200, "OK", content_type, body)
 }
 
 /// The state of one delivery address: whether the origin still serves it and when it forgets
@@ -1090,7 +1404,7 @@ fn token_of(url: &str) -> Option<&str> {
 /// manifest gets the fast path without choosing it. YouTube's own manifest stays as
 /// `source_hls_manifest_url` on the typed playback. A playback the origin cannot serve (a live
 /// stream, no separate MP4 streams, no complete pair) is left as it was.
-pub fn attach(answer: &mut serde_json::Value, av1: bool) {
+pub fn attach(answer: &mut serde_json::Value, av1: bool, renewal: Option<&Renewal>) {
     let Some(playback) = answer
         .get("playback")
         .cloned()
@@ -1098,7 +1412,7 @@ pub fn attach(answer: &mut serde_json::Value, av1: bool) {
     else {
         return;
     };
-    let Some((url, max_height, max_fps, expires_at)) = start(&playback, true, av1) else {
+    let Some((url, max_height, max_fps, expires_at)) = start_with(&playback, true, av1, renewal) else {
         return;
     };
     publish(answer, av1, url, max_height, max_fps, expires_at);
@@ -1169,7 +1483,7 @@ fn handle(mut stream: TcpStream, server: &Arc<Server>) -> std::io::Result<()> {
     let mut parts = request.split_whitespace();
     let method = parts.next().unwrap_or("");
     let target = parts.next().unwrap_or("/");
-    let path = target.split('?').next().unwrap_or("/");
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
     if !matches!(method, "GET" | "HEAD") {
         return write_reply(
             &mut stream,
@@ -1198,6 +1512,28 @@ fn handle(mut stream: TcpStream, server: &Arc<Server>) -> std::io::Result<()> {
         return write_reply(&mut stream, Reply::text(410, "Gone", "text/plain", b""));
     }
     delivery.touch(now);
+    // A proxied segment of a direct (non-SABR) stream: `/s/<sid>?b=<start>-<length>`. The
+    // origin fetches the bytes from YouTube itself and renews the source answer when a range
+    // is refused, so the player only ever sees 206 from the origin.
+    if method == "GET"
+        && let Some(sid) = resource.strip_prefix("s/")
+    {
+        let Some((start, length)) = query
+            .strip_prefix("b=")
+            .and_then(|value| value.split_once('-'))
+            .and_then(|(start, length)| {
+                Some((start.parse::<u64>().ok()?, length.parse::<u64>().ok()?))
+            })
+            .filter(|(_, length)| *length > 0)
+        else {
+            return write_reply(&mut stream, Reply::text(400, "Bad Request", "text/plain", b""));
+        };
+        let end = start.saturating_add(length - 1);
+        return match delivery.open(sid, start, end) {
+            Ok(opened) => write_reply(&mut stream, Reply::stream(206, "Partial Content", opened)),
+            Err(_) => write_reply(&mut stream, Reply::text(502, "Bad Gateway", "text/plain", b"")),
+        };
+    }
     let Some(streams) = delivery.streams() else {
         return write_reply(
             &mut stream,
@@ -1228,11 +1564,18 @@ fn handle(mut stream: TcpStream, server: &Arc<Server>) -> std::io::Result<()> {
     write_reply(&mut stream, reply)
 }
 
+/// One origin response: a small body (a playlist, a SABR fragment) or a streamed media range.
 struct Reply {
     status: u16,
     reason: &'static str,
-    content_type: &'static str,
-    body: Arc<Vec<u8>>,
+    content_type: String,
+    length: u64,
+    body: ReplyBody,
+}
+
+enum ReplyBody {
+    Bytes(Arc<Vec<u8>>),
+    Stream(Box<dyn Read + Send + Sync>),
 }
 
 impl Reply {
@@ -1240,8 +1583,29 @@ impl Reply {
         Self {
             status,
             reason,
-            content_type,
-            body: Arc::new(body.to_vec()),
+            content_type: content_type.to_string(),
+            length: body.len() as u64,
+            body: ReplyBody::Bytes(Arc::new(body.to_vec())),
+        }
+    }
+
+    fn bytes(status: u16, reason: &'static str, content_type: &'static str, body: Arc<Vec<u8>>) -> Self {
+        Self {
+            status,
+            reason,
+            content_type: content_type.to_string(),
+            length: body.len() as u64,
+            body: ReplyBody::Bytes(body),
+        }
+    }
+
+    fn stream(status: u16, reason: &'static str, opened: Opened) -> Self {
+        Self {
+            status,
+            reason,
+            content_type: opened.content_type,
+            length: opened.length,
+            body: ReplyBody::Stream(opened.reader),
         }
     }
 }
@@ -1249,13 +1613,26 @@ impl Reply {
 fn write_reply(stream: &mut TcpStream, reply: Reply) -> std::io::Result<()> {
     let head = format!(
         "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
-        reply.status,
-        reply.reason,
-        reply.content_type,
-        reply.body.len()
+        reply.status, reply.reason, reply.content_type, reply.length
     );
     stream.write_all(head.as_bytes())?;
-    stream.write_all(&reply.body)?;
+    match reply.body {
+        ReplyBody::Bytes(body) => stream.write_all(&body)?,
+        ReplyBody::Stream(mut reader) => {
+            // A fixed-size buffer: a segment is streamed as YouTube sends it, never held whole.
+            let mut buffer = vec![0u8; 64 * 1024];
+            let mut left = reply.length;
+            while left > 0 {
+                let want = left.min(buffer.len() as u64) as usize;
+                let read = reader.read(&mut buffer[..want])?;
+                if read == 0 {
+                    break;
+                }
+                stream.write_all(&buffer[..read])?;
+                left -= read as u64;
+            }
+        }
+    }
     stream.flush()
 }
 
@@ -1285,7 +1662,7 @@ fn route(
             return Reply::text(404, "Not Found", "text/plain", b"");
         };
         let fragments = delivery.fragments(stream);
-        let text = media_playlist(stream, fragments.as_deref().map(|f| f.as_slice()), duration);
+        let text = media_playlist(stream, fragments.as_deref().map(|f| f.as_slice()), duration, &base);
         return Reply::text(200, "OK", playlist, text.as_bytes());
     }
     if let Some(itag) = resource.strip_prefix('v').and_then(|name| name.strip_suffix(".m3u8")) {
@@ -1293,7 +1670,7 @@ fn route(
             return Reply::text(404, "Not Found", "text/plain", b"");
         };
         let fragments = delivery.fragments(stream);
-        let text = media_playlist(stream, fragments.as_deref().map(|f| f.as_slice()), duration);
+        let text = media_playlist(stream, fragments.as_deref().map(|f| f.as_slice()), duration, &base);
         return Reply::text(200, "OK", playlist, text.as_bytes());
     }
     Reply::text(404, "Not Found", "text/plain", b"")
@@ -1404,7 +1781,9 @@ mod tests {
     fn a_media_playlist_is_one_byte_range_of_the_streams_own_address() {
         let stream = Stream {
             itag: "137".into(),
+            sid: "v137".into(),
             url: "https://v.example/137".into(),
+            mime: "video/mp4".into(),
             sabr: None,
             init_start: 0,
             init_end: 699,
@@ -1424,9 +1803,10 @@ mod tests {
             is_dubbed: false,
             is_drc: false,
         };
-        let text = media_playlist(&stream, None, 600.0);
-        assert!(text.contains("#EXT-X-MAP:URI=\"https://v.example/137\",BYTERANGE=\"700@0\""), "{text}");
-        assert!(text.contains("#EXT-X-BYTERANGE:9998300@1700"), "{text}");
+        let text = media_playlist(&stream, None, 600.0, "http://o");
+        assert!(text.contains("#EXT-X-MAP:URI=\"http://o/s/v137?b=0-700\""), "{text}");
+        assert!(text.contains("http://o/s/v137?b=1700-9998300\n"), "{text}");
+        assert!(!text.contains("v.example"), "the player only sees the origin: {text}");
         assert!(text.contains("#EXT-X-TARGETDURATION:600"));
     }
 
@@ -1445,7 +1825,7 @@ mod tests {
             },
             "streamingData": {"hlsManifestUrl": "https://manifest.example/master.m3u8"},
         });
-        attach(&mut answer, true);
+        attach(&mut answer, true, None);
         let url = answer["delivery_manifest_url"].as_str().expect("delivery url");
         assert!(url.starts_with("http://127.0.0.1:"), "{url}");
         assert_eq!(answer["delivery_max_height"], 1080);
@@ -1480,6 +1860,10 @@ mod tests {
             sabr: None,
             resolve: false,
             streams: Mutex::new(None),
+            headers: Mutex::new(playback.request_headers.clone()),
+            renewal: None,
+            generation: AtomicU64::new(0),
+            refresh_lock: Mutex::new(()),
             fragments: Mutex::new(HashMap::new()),
             expires_at,
             source_expires_at,
@@ -1550,7 +1934,7 @@ mod tests {
             },
             "streamingData": {"hlsManifestUrl": "https://manifest.example/master.m3u8"},
         });
-        attach(&mut answer, true);
+        attach(&mut answer, true, None);
         assert!(answer.get("delivery_manifest_url").is_none());
         assert_eq!(answer["playback"]["hls_manifest_url"], "https://manifest.example/master.m3u8");
         assert!(answer["playback"].get("source_hls_manifest_url").is_none());
