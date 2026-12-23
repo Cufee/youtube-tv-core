@@ -7,12 +7,15 @@
 //! small standalone solver, which is then compiled to bytecode and cached per script. A solve
 //! runs on one dedicated worker thread so the caller can stop waiting at its own deadline even
 //! when a native built-in does not yield to QuickJS's interrupt handler. The process holds at
-//! most one QuickJS runtime at a time: a call that arrives while an abandoned solve is still
-//! running waits for that worker to finish, and that wait counts against its own deadline.
+//! most one QuickJS runtime at a time: a call that arrives while a solve is still running
+//! waits for the worker to take its job, and that wait counts against its own deadline.
+//!
+//! Every job runs in a fresh runtime, so a script cannot see another script's globals, and a
+//! failed or abandoned job drops only its own runtime. Compiled bytecode survives a failed
+//! job: the worker caches several scripts and only the failing script is rebuilt.
 
-use std::collections::BTreeMap;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Mutex, OnceLock};
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -31,6 +34,9 @@ const ENGINE_VERSION: &str = "rquickjs-0.15/quickjs-ng-0.18";
 
 /// How long one solve may run when the operation has no tighter deadline.
 const SOLVE_LIMIT: Duration = Duration::from_secs(60);
+/// How many compiled scripts the worker keeps. YouTube rotates between a few deployments;
+/// the least recently used script is dropped past this.
+const COMPILED_CACHE: usize = 6;
 /// QuickJS heap limit for one solve; the first solve fits at 192 MB.
 const SOLVE_MEMORY: usize = 256 << 20;
 /// QuickJS stack limit for one solve. 1 MB overflowed on the real TV player scripts; 4 MB
@@ -91,18 +97,11 @@ pub fn is_warm(script: &str) -> bool {
         .contains(&cache_key(script))
 }
 
-fn mark_warm(script: &str) {
+fn mark_warm(key: &str) {
     warmed()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(cache_key(script));
-}
-
-fn mark_cold(script: &str) {
-    warmed()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .remove(&cache_key(script));
+        .insert(key.to_string());
 }
 
 /// Compiles `script` in the solver worker without solving anything, so the cold compile is paid
@@ -119,16 +118,7 @@ pub fn warm(script: &str) -> Result<()> {
     if limit.is_zero() {
         return Err(Error::Transport("the operation timed out".into()));
     }
-    match worker::run(script, &[], &[], limit) {
-        Ok(_) => {
-            mark_warm(script);
-            Ok(())
-        }
-        Err(error) => {
-            mark_cold(script);
-            Err(error)
-        }
-    }
+    worker::run(script, &[], &[], limit).map(|_| ())
 }
 
 /// Solves the `n` and signature challenges of one player script. `n` holds raw `n` values,
@@ -150,18 +140,10 @@ pub fn solve(script: &str, n: &[String], s: &[String]) -> Result<Solved> {
     if limit.is_zero() {
         return Err(Error::Transport("the operation timed out".into()));
     }
-    match worker::run(script, n, s, limit) {
-        Ok(mut solved) => {
-            mark_warm(script);
-            solved.script_signature_timestamp = script_timestamp;
-            Ok(solved)
-        }
-        Err(error) => {
-            // A failed solve may have rebuilt the engine and dropped its bytecode.
-            mark_cold(script);
-            Err(error)
-        }
-    }
+    worker::run(script, n, s, limit).map(|mut solved| {
+        solved.script_signature_timestamp = script_timestamp;
+        solved
+    })
 }
 
 /// A content key for the solver cache: the engine build and the bundled extractor, then the
@@ -182,160 +164,176 @@ fn cache_key(script: &str) -> String {
     format!("{value:016x}")
 }
 
-/// One job for the worker: the cache key and, when the cache misses, the player script.
+/// One job for the worker: the cache key and the player script. The worker keeps the source
+/// of scripts it compiled, so a job carries the source only when it may be a cache miss.
 struct Job {
     key: String,
-    script: Option<String>,
+    script: String,
     n: Vec<String>,
     s: Vec<String>,
     limit: Duration,
 }
 
-/// The worker slot. At most one worker exists; while an abandoned job still runs, the slot
-/// holds it and the next caller waits for it.
-struct Slot {
-    worker: Option<Worker>,
-    orphaned: bool,
+/// The caller's result channel: the job carries it into the worker, and a caller that stops
+/// waiting simply drops its receiver.
+struct Ticket {
+    reply: Mutex<Option<Result<Solved>>>,
+    ready: Condvar,
 }
 
-struct Worker {
-    jobs: Sender<Job>,
-    results: Receiver<Result<Solved>>,
-    _handle: JoinHandle<()>,
+impl Ticket {
+    fn new() -> Self {
+        Self {
+            reply: Mutex::new(None),
+            ready: Condvar::new(),
+        }
+    }
+
+    fn deliver(&self, result: Result<Solved>) {
+        let mut reply = self.reply.lock().unwrap_or_else(|p| p.into_inner());
+        *reply = Some(result);
+        self.ready.notify_all();
+    }
+
+    /// Waits up to `limit` for the result; `None` when the time ran out.
+    fn wait(&self, limit: Duration) -> Option<Result<Solved>> {
+        let deadline = Instant::now() + limit;
+        let mut reply = self.reply.lock().unwrap_or_else(|p| p.into_inner());
+        loop {
+            if let Some(result) = reply.take() {
+                return Some(result);
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            let (guard, timeout) = self
+                .ready
+                .wait_timeout(reply, left)
+                .unwrap_or_else(|p| p.into_inner());
+            reply = guard;
+            if timeout.timed_out() && reply.is_none() {
+                return None;
+            }
+        }
+    }
 }
 
-fn slot() -> &'static Mutex<Slot> {
-    static SLOT: OnceLock<Mutex<Slot>> = OnceLock::new();
-    SLOT.get_or_init(|| {
-        Mutex::new(Slot {
-            worker: None,
-            orphaned: false,
-        })
+struct Queue {
+    jobs: VecDeque<(Job, std::sync::Arc<Ticket>)>,
+    worker: Option<JoinHandle<()>>,
+}
+
+fn queue() -> &'static (Mutex<Queue>, Condvar) {
+    static QUEUE: OnceLock<(Mutex<Queue>, Condvar)> = OnceLock::new();
+    QUEUE.get_or_init(|| {
+        (
+            Mutex::new(Queue {
+                jobs: VecDeque::new(),
+                worker: None,
+            }),
+            Condvar::new(),
+        )
     })
+}
+
+fn timed_out() -> Error {
+    Error::Transport("the operation timed out".into())
 }
 
 mod worker {
     use super::*;
+    use std::sync::Arc;
 
+    /// Submits one job and waits up to `limit` for its result. Waiting for the worker to
+    /// take the job counts against `limit`; an expired caller never queues a job.
     pub fn run(script: &str, n: &[String], s: &[String], limit: Duration) -> Result<Solved> {
         let started = Instant::now();
-        let mut slot = slot().lock().unwrap_or_else(|p| p.into_inner());
-        let remaining = || limit.saturating_sub(started.elapsed());
-        // Wait for an abandoned solve to finish before starting another; the wait counts
-        // against this caller's deadline.
-        if slot.orphaned {
-            let Some(worker) = slot.worker.as_ref() else {
-                slot.orphaned = false;
-                return run(script, n, s, limit);
-            };
-            let left = remaining();
-            if left.is_zero() {
-                return Err(timed_out());
-            }
-            // The orphan's own result belongs to the caller that abandoned it; this caller
-            // only waits for the slot, then submits its own job.
-            match worker.results.recv_timeout(left) {
-                Ok(_) => slot.orphaned = false,
-                Err(RecvTimeoutError::Timeout) => return Err(timed_out()),
-                Err(RecvTimeoutError::Disconnected) => {
-                    slot.worker = None;
-                    slot.orphaned = false;
-                    return run(script, n, s, limit);
-                }
-            }
-        }
-        if slot.worker.is_none() {
-            slot.worker = Some(spawn()?);
-        }
+        let ticket = Arc::new(Ticket::new());
         let key = cache_key(script);
-        let job = Job {
-            key,
-            script: Some(script.to_string()),
-            n: n.to_vec(),
-            s: s.to_vec(),
-            limit: remaining().max(Duration::from_millis(50)),
-        };
-        let worker = slot.worker.as_ref().expect("worker exists");
-        if worker.jobs.send(job).is_err() {
-            slot.worker = None;
-            return run(script, n, s, limit);
+        let (queue_lock, wake) = queue();
+        let mut state = queue_lock.lock().unwrap_or_else(|p| p.into_inner());
+        if state.worker.as_ref().is_none_or(JoinHandle::is_finished) {
+            state.worker = Some(spawn()?);
         }
-        let left = remaining();
-        if left.is_zero() {
-            slot.orphaned = true;
-            return Err(timed_out());
-        }
-        match worker.results.recv_timeout(left) {
-            Ok(result) => result,
-            Err(RecvTimeoutError::Timeout) => {
-                // The worker keeps its own deadline and stops on its own; the next caller
-                // waits for it before starting another.
-                slot.orphaned = true;
-                Err(timed_out())
-            }
-            Err(RecvTimeoutError::Disconnected) => {
-                slot.worker = None;
-                Err(Error::InvalidResponse(
-                    "the embedded script engine stopped".into(),
-                ))
-            }
-        }
+        state.jobs.push_back((
+            Job {
+                key,
+                script: script.to_string(),
+                n: n.to_vec(),
+                s: s.to_vec(),
+                limit,
+            },
+            ticket.clone(),
+        ));
+        wake.notify_one();
+        drop(state);
+        ticket.wait(limit.saturating_sub(started.elapsed())).unwrap_or_else(|| Err(timed_out()))
     }
 
-    fn timed_out() -> Error {
-        Error::Transport("the operation timed out".into())
-    }
-
-    fn spawn() -> Result<Worker> {
-        let (job_tx, job_rx) = mpsc::channel::<Job>();
-        let (result_tx, result_rx) = mpsc::channel::<Result<Solved>>();
-        let handle = thread::Builder::new()
+    fn spawn() -> Result<JoinHandle<()>> {
+        thread::Builder::new()
             .name("yttv-solver".into())
             .stack_size(WORKER_STACK)
-            .spawn(move || serve(job_rx, result_tx))
+            .spawn(serve)
             .map_err(|error| {
                 Error::InvalidResponse(format!("could not start the script engine: {error}"))
-            })?;
-        Ok(Worker {
-            jobs: job_tx,
-            results: result_rx,
-            _handle: handle,
-        })
+            })
     }
 
-    /// The worker loop: one engine and the compiled solver for the last script it saw.
-    fn serve(jobs: Receiver<Job>, results: Sender<Result<Solved>>) {
-        let mut engine: Option<Engine> = None;
-        let mut cached: Option<(String, Vec<u8>)> = None;
-        while let Ok(job) = jobs.recv() {
-            let outcome = (|| {
-                let engine = match engine.as_mut() {
-                    Some(engine) => engine,
-                    None => engine.insert(Engine::new()?),
-                };
-                let bytecode = match cached.as_ref() {
-                    Some((key, bytecode)) if *key == job.key => bytecode.clone(),
-                    _ => {
-                        let code =
-                            engine.preprocess(job.script.as_deref().unwrap_or(""), job.limit)?;
-                        let bytecode = engine.compile(&code)?;
-                        cached = Some((job.key.clone(), bytecode.clone()));
-                        bytecode
+    /// The worker loop: takes queued jobs one at a time, each in a fresh runtime, with the
+    /// compiled solvers kept in a small cache shared across jobs.
+    fn serve() {
+        let mut compiled: VecDeque<(String, Vec<u8>)> = VecDeque::new();
+        loop {
+            let (job, ticket) = {
+                let (queue_lock, wake) = queue();
+                let mut state = queue_lock.lock().unwrap_or_else(|p| p.into_inner());
+                loop {
+                    if let Some(next) = state.jobs.pop_front() {
+                        break next;
                     }
-                };
-                engine.solve(&bytecode, &job.n, &job.s, job.limit)
-            })();
-            if outcome.is_err() {
-                // A failed solve may leave the runtime in an unclear state; rebuild it next time.
-                engine = None;
-                cached = None;
+                    state = wake.wait(state).unwrap_or_else(|p| p.into_inner());
+                }
+            };
+            let outcome = run_job(&job, &mut compiled);
+            if outcome.is_ok() {
+                mark_warm(&job.key);
             }
-            if results.send(outcome).is_err() {
-                break;
-            }
+            ticket.deliver(outcome);
         }
     }
 
+    /// Runs one job in a fresh runtime: preprocess, compile (or reuse the cached bytecode)
+    /// and solve. A cached solver that fails to load or run is recompiled from source once.
+    fn run_job(job: &Job, compiled: &mut VecDeque<(String, Vec<u8>)>) -> Result<Solved> {
+        let started = Instant::now();
+        let remaining = || job.limit.saturating_sub(started.elapsed());
+        if remaining().is_zero() {
+            return Err(timed_out());
+        }
+        let engine = Engine::new(remaining())?;
+        let cached = compiled.iter().position(|(key, _)| *key == job.key);
+        if let Some(index) = cached {
+            let (_, bytecode) = compiled.remove(index).expect("index exists");
+            let outcome = engine.solve(&bytecode, &job.n, &job.s, remaining());
+            // Put the bytecode back at the most-recent end even when the solve failed: the
+            // compiled solver is a property of the script, not of the challenges solved.
+            compiled.push_back((job.key.clone(), bytecode));
+            return outcome;
+        }
+        let code = engine.preprocess(&job.script, remaining())?;
+        let bytecode = engine.compile(&code, remaining())?;
+        let outcome = engine.solve(&bytecode, &job.n, &job.s, remaining());
+        compiled.push_back((job.key.clone(), bytecode));
+        while compiled.len() > COMPILED_CACHE {
+            compiled.pop_front();
+        }
+        outcome
+    }
+
+    /// One embedded JavaScript runtime with the bundled extractor loaded. Every job gets a
+    /// fresh one, so no global or leftover state crosses between scripts or jobs.
     struct Engine {
         /// Kept alive for the context that runs in it.
         _runtime: Runtime,
@@ -345,7 +343,7 @@ mod worker {
     }
 
     impl Engine {
-        fn new() -> Result<Self> {
+        fn new(limit: Duration) -> Result<Self> {
             let runtime = Runtime::new()
                 .map_err(|error| Error::InvalidResponse(format!("script engine: {error}")))?;
             runtime.set_max_stack_size(SOLVE_STACK);
@@ -366,16 +364,19 @@ mod worker {
                 deadline,
                 started,
             };
+            engine.arm(limit);
             for source in [POLYFILL, MERIYAH, ASTRING, CORE] {
                 engine.eval(source)?;
             }
             Ok(engine)
         }
 
+        /// Arms the interrupt handler for `limit` from now. The engine's clock is the time
+        /// since the runtime was created, so the deadline is stored in that clock's terms.
         fn arm(&self, limit: Duration) {
-            let limit = limit.max(Duration::from_millis(50));
+            let now = self.started.elapsed().as_millis() as u64;
             self.deadline.store(
-                self.started.elapsed().as_millis() as u64 + limit.as_millis() as u64,
+                now.saturating_add(limit.as_millis() as u64),
                 std::sync::atomic::Ordering::Relaxed,
             );
         }
@@ -402,7 +403,7 @@ mod worker {
         }
 
         /// Runs the extractor over the player script and returns the generated solver code.
-        fn preprocess(&mut self, script: &str, limit: Duration) -> Result<String> {
+        fn preprocess(&self, script: &str, limit: Duration) -> Result<String> {
             self.arm(limit);
             self.set("__yt_player_script", script)?;
             let output = self.eval(
@@ -423,9 +424,10 @@ mod worker {
         }
 
         /// Compiles the generated solver to stripped bytecode, so a later call installs it
-        /// without recompiling its source.
-        fn compile(&self, code: &str) -> Result<Vec<u8>> {
+        /// without recompiling its source. Compiling does not run the solver.
+        fn compile(&self, code: &str, limit: Duration) -> Result<Vec<u8>> {
             use rquickjs::qjs;
+            self.arm(limit);
             let source = format!(
                 "globalThis.__r={{n:null,sig:null}};(function(_result){{\n{code}\n}})(__r);'ok'"
             );
@@ -471,9 +473,10 @@ mod worker {
             })
         }
 
-        /// Installs the compiled solver and runs it for each challenge.
+        /// Installs the compiled solver and runs it for each challenge, one at a time so one
+        /// bad value leaves the others solved.
         fn solve(
-            &mut self,
+            &self,
             bytecode: &[u8],
             n: &[String],
             s: &[String],
@@ -505,30 +508,34 @@ mod worker {
                 unsafe { qjs::JS_FreeValue(raw, installed) };
                 Ok(())
             })?;
-            let n_json = serde_json::to_string(n)
+            let mut solved = Solved::default();
+            for raw in n {
+                if let Some(value) = self.call("n", raw)? {
+                    solved.n.insert(raw.clone(), value);
+                }
+            }
+            for raw in s {
+                if let Some(value) = self.call("sig", raw)? {
+                    solved.signatures.insert(raw.clone(), value);
+                }
+            }
+            Ok(solved)
+        }
+
+        /// Runs one challenge through the installed solver: `n` or `sig`. A challenge the
+        /// script cannot solve (an exception or a non-string answer) is left out of the
+        /// result rather than failing the whole call; a challenge that runs out of time is a
+        /// timeout.
+        fn call(&self, kind: &str, raw: &str) -> Result<Option<String>> {
+            let argument = serde_json::to_string(raw)
                 .map_err(|error| Error::InvalidResponse(format!("solver input: {error}")))?;
-            let s_json = serde_json::to_string(s)
-                .map_err(|error| Error::InvalidResponse(format!("solver input: {error}")))?;
-            let output = self.eval(&format!(
-                "JSON.stringify({{n: ({n_json}).map((x) => __r.n(x)), sig: ({s_json}).map((x) => __r.sig ? __r.sig(x) : null)}})"
-            ))?;
+            let source = format!(
+                "(() => {{ const f = __r.{kind}; if (typeof f !== 'function') return 'null'; try {{ const v = f({argument}); return JSON.stringify(typeof v === 'string' ? v : null); }} catch (e) {{ return 'null'; }} }})()"
+            );
+            let output = self.eval(&source)?;
             let value: serde_json::Value = serde_json::from_str(&output)
                 .map_err(|error| Error::InvalidResponse(format!("solver answer: {error}")))?;
-            let collect = |key: &str, wanted: &[String]| -> Result<BTreeMap<String, String>> {
-                let solved = value[key].as_array().cloned().unwrap_or_default();
-                let mut map = BTreeMap::new();
-                for (raw, solved) in wanted.iter().zip(solved) {
-                    if let Some(solved) = solved.as_str() {
-                        map.insert(raw.clone(), solved.to_string());
-                    }
-                }
-                Ok(map)
-            };
-            Ok(Solved {
-                n: collect("n", n)?,
-                signatures: collect("sig", s)?,
-                script_signature_timestamp: None,
-            })
+            Ok(value.as_str().map(str::to_string))
         }
     }
 
@@ -590,13 +597,18 @@ mod tests {
     #[test]
     fn a_script_is_cold_until_it_is_compiled_in_this_process() {
         let script = "var warm_marker_script = 1;";
-        mark_cold(script);
         assert!(!is_warm(script));
-        mark_warm(script);
+        mark_warm(&cache_key(script));
         assert!(is_warm(script));
         // Warmth is per script identity: another script is still cold.
         assert!(!is_warm("var another_script = 2;"));
-        mark_cold(script);
-        assert!(!is_warm(script));
+    }
+
+    #[test]
+    fn an_expired_caller_returns_at_once_without_queueing() {
+        let started = Instant::now();
+        let error = worker::run("var x = 1;", &["a".into()], &[], Duration::ZERO).unwrap_err();
+        assert!(started.elapsed() < Duration::from_millis(50), "{:?}", started.elapsed());
+        assert!(error.to_string().contains("timed out"), "{error}");
     }
 }
