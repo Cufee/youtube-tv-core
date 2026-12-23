@@ -3,6 +3,10 @@
 ## 0.10.6
 
 Round-2 review fixes:
+- Proxy routing matches the header: the signed-in `player` request (and the TV page and
+  player script it fetches) stays direct even when `proxy_url` is set; `uploads` goes
+  through the proxy like other browse calls. `ureq` is a path dependency of the crate, so
+  dependents get the vendored copy instead of registry ureq 2.12.1.
 - Typed playback resolution in the library (`youtube_tv_core::resolve::resolve`), with
   `Resolved { playback, unresolved, script_signature_timestamp? }` and `ResolveOptions`;
   `resolve` in the C interface now calls it, so script selection, challenge collection,

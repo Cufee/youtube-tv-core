@@ -322,12 +322,14 @@ for watch reports. Redirecting these covers the core's own requests only; media 
 supplied player answer are not rewritten.
 
 `config.proxy_url` is an optional HTTP proxy URL for non-player traffic: `browse`, `search`,
-`next`, `video`'s watch page, `channel`'s browse and page, and account actions go through it.
-`player`, and the player request inside `video`, stay direct. When `proxy_url` is set a failed
-proxy is an error, never a direct retry. OAuth token calls use the direct agent. An
-authenticated HTTPS CONNECT sends `Proxy-Authorization: Basic` with the canonical scheme
-(ureq 2.12.1 is vendored under `third_party/ureq` for that one-line fix), and a proxy that
-answers 407 returns `request_failed` with status 407 rather than a bare `network` error.
+`next`, `uploads`, `video`'s watch page, `channel`'s browse and page, and account actions go
+through it. `player` (anonymous or signed in), the player request inside `video`, and the TV
+page and player script fetches stay direct. When `proxy_url` is set a failed proxy is an error,
+never a direct retry. OAuth token calls use the direct agent. An authenticated HTTPS CONNECT
+sends `Proxy-Authorization: Basic` with the canonical scheme (ureq 2.12.1 is vendored under
+`third_party/ureq` and is a path dependency of this crate, so dependents get the same copy),
+and a proxy that answers 407 returns `request_failed` with status 407 rather than a bare
+`network` error.
 
 `parse_video` takes a raw player answer as `json`, optional watch-page `html` and the same
 `parts` as `video`; `parse_channel` takes an optional browse answer as `json` and optional

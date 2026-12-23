@@ -3736,3 +3736,69 @@ fn watch_page_recovers_date_and_kind_from_initial_data_when_microformat_is_absen
     assert!(page.published_date.is_none());
     assert_eq!(page.content_kind.kind, "unknown");
 }
+
+#[test]
+fn a_signed_in_player_stays_direct_while_uploads_uses_the_proxy() {
+    // A proxy that records the absolute URL it receives. The signed-in player request (and
+    // its visitor) must reach the player host directly; `uploads` goes through the proxy.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy_address = listener.local_addr().unwrap();
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = read_request(&mut stream);
+            sender.send(request).unwrap();
+            let lockup = json!({"richItemRenderer": {"content": {"lockupViewModel": {
+                "contentId": "abc12345678", "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                "metadata": {"lockupMetadataViewModel": {"title": {"content": "An upload"}}},
+                "rendererContext": {"commandContext": {"onTap": {"innertubeCommand": {"watchEndpoint": {"videoId": "abc12345678"}}}}}
+            }}}});
+            let body = json!({"contents": {"twoColumnBrowseResultsRenderer": {"tabs": [
+                {"tabRenderer": {"title": "Videos", "selected": true, "content": {"richGridRenderer": {"contents": [lockup]}}}}
+            ]}}}).to_string();
+            let response = format!(
+                "HTTP/1.1 200 Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len(),
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        }
+    });
+    let (player_url, player_receiver) = mock_server(vec![
+        (200, json!({"page": "/s/player/abc123def/"})),
+        (200, json!({"script": "var s={signatureTimestamp:20802};"})),
+        (
+            200,
+            json!({"playabilityStatus": {"status": "OK"}, "videoDetails": {"videoId": "dQw4w9WgXcQ", "lengthSeconds": "60"},
+                "streamingData": {"hlsManifestUrl": "https://media.example.invalid/master.m3u8"}}),
+        ),
+    ]);
+    let answer = call(json!({
+        "type": "player",
+        "video_id": "dQw4w9WgXcQ",
+        "credential": {"access_token": "stored-access", "expires_at": 1_900_000_000},
+        "signed_in": true,
+        "config": {"auth_base_url": player_url, "proxy_url": format!("http://{proxy_address}")}
+    }));
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(answer["result"]["authenticated"], true);
+    // The TV page, its player script and the signed-in player request went straight to the
+    // player host, not the proxy.
+    let direct = received(&player_receiver, 3);
+    assert!(direct[0].starts_with("GET /tv"), "{}", direct[0]);
+    assert!(direct[1].starts_with("GET /s/player/abc123def/"), "{}", direct[1]);
+    assert!(direct[2].starts_with("POST /youtubei/v1/player?"), "{}", direct[2]);
+    assert!(direct[2].contains("Authorization: Bearer stored-access"));
+
+    // uploads goes through the proxy as an absolute-form request.
+    let uploads = call(json!({
+        "type": "uploads",
+        "channel_id": "UCjq9ElqnV7Df6NLb4oDHKqQ",
+        "config": {"auth_base_url": player_url, "proxy_url": format!("http://{proxy_address}")}
+    }));
+    assert_eq!(uploads["ok"], true, "{uploads}");
+    assert_eq!(uploads["result"]["cards"][0]["id"], "abc12345678");
+    let proxied = receiver.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(proxied.starts_with("POST http://"), "{proxied}");
+    assert!(proxied.contains("/youtubei/v1/browse"));
+}

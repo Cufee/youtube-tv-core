@@ -325,7 +325,9 @@ pub fn which_from_url(url: &str) -> Which {
 
 fn fetch(config: &Config, path: &str, accept: &str) -> Result<String> {
     let url = format!("{}{path}", config.auth_base_url.trim_end_matches('/'));
-    let response = agent_for(config, true)?
+    // The TV page and player script are player traffic: they stay direct even when a proxy
+    // is configured for catalog calls.
+    let response = agent_for(config, false)?
         .get(&url)
         .timeout(deadline::limit(Duration::from_secs(20))?)
         .set("Accept", accept)

@@ -29,7 +29,8 @@ pub fn accounts_list(config: &Config, credential: &Credential) -> Result<Value> 
     )
 }
 
-/// Asks for a video as the authenticated TV client.
+/// Asks for a video as the authenticated TV client. The player request stays direct even
+/// when a proxy is configured.
 fn authenticated_player(
     config: &Config,
     credential: &Credential,
@@ -38,22 +39,30 @@ fn authenticated_player(
     signature_timestamp: i64,
     html5_preference: &str,
 ) -> Result<Value> {
-    call(
+    let body = json!({
+        "videoId": video_id,
+        "contentCheckOk": true,
+        "racyCheckOk": true,
+        "playbackContext": {"contentPlaybackContext": {
+            "html5Preference": html5_preference,
+            "signatureTimestamp": signature_timestamp,
+        }},
+    });
+    let body_with_context = request_body(&body, visitor_data, CLIENT_VERSION, USER_AGENT);
+    let profile = ClientProfile {
+        number: CLIENT_NUMBER,
+        version: CLIENT_VERSION,
+        user_agent: USER_AGENT,
+        referer: Some("https://www.youtube.com/tv"),
+    };
+    send(
         config,
         Some(credential),
         "player",
-        &json!({
-            "videoId": video_id,
-            "contentCheckOk": true,
-            "racyCheckOk": true,
-            "playbackContext": {"contentPlaybackContext": {
-                "html5Preference": html5_preference,
-                "signatureTimestamp": signature_timestamp,
-            }},
-        }),
+        &body_with_context,
         visitor_data,
-        CLIENT_VERSION,
-        USER_AGENT,
+        &profile,
+        false,
     )
 }
 
@@ -561,7 +570,8 @@ pub fn web_metadata(config: &Config, video_id: &str) -> Result<Value> {
 /// Asks the anonymous WEB client for a browse answer (a channel's uploads playlist, or its
 /// continuation). The TV channel browse mixes Home shelves into the channel's cards; the
 /// uploads playlist (`UU` + the channel's id suffix) lists the channel's uploads newest first.
-/// The request stays direct and never carries a credential.
+/// The request goes through the configured proxy like other browse calls and never carries a
+/// credential.
 pub fn web_browse(config: &Config, body: &Value) -> Result<Value> {
     let context = json!({"client": {
         "clientName": "WEB",
@@ -576,7 +586,7 @@ pub fn web_browse(config: &Config, body: &Value) -> Result<Value> {
         user_agent: WEB_USER_AGENT,
         referer: Some("https://www.youtube.com/"),
     };
-    send(config, None, "browse", &body, "", &profile, false)
+    send(config, None, "browse", &body, "", &profile, true)
 }
 
 /// Asks for a page of YouTube's TV catalog: home, subscriptions, a channel, a playlist, or a
