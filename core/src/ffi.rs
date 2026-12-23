@@ -77,6 +77,7 @@ impl Surface {
                 | "player_script"
                 | "probe"
                 | "hls_media"
+                | "delivery"
         );
         let control = matches!(
             operation,
@@ -442,6 +443,16 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
                 formats.as_deref(),
                 segment_uri,
             )?)?)
+        }
+        Some("delivery") => {
+            let playback: innertube::Playback =
+                decode_input(request["playback"].clone(), "playback")?;
+            let url = crate::delivery::start(&playback).ok_or_else(|| {
+                Error::InvalidInput(
+                    "The playback has no separate video and audio streams to deliver.".into(),
+                )
+            })?;
+            Ok(json!({"url": url}))
         }
         Some("probe") => {
             let playback: innertube::Playback =

@@ -134,6 +134,10 @@ pub struct Playback {
     pub watchtime_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hls_manifest_url: Option<String>,
+    /// YouTube's own HLS manifest address when `hls_manifest_url` names the core's delivery
+    /// origin instead; `None` when the two are the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_hls_manifest_url: Option<String>,
     /// Conservative Unix expiry of the returned media URLs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<u64>,
@@ -670,6 +674,7 @@ pub fn parse_player_with_id(value: &Value, fallback_id: Option<&str>) -> Result<
         hls_manifest_url: value["streamingData"]["hlsManifestUrl"]
             .as_str()
             .map(str::to_string),
+        source_hls_manifest_url: None,
         expires_at,
         received_at: value["received_at"].as_u64(),
         signature_timestamp: value["signature_timestamp"].as_i64().filter(|value| *value > 0),

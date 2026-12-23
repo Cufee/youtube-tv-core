@@ -272,6 +272,7 @@ mod tests {
             formats,
             watchtime_url: None,
             hls_manifest_url: manifest.map(str::to_string),
+            source_hls_manifest_url: None,
             expires_at: None,
             received_at: None,
             signature_timestamp: None,

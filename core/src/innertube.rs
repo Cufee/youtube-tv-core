@@ -259,6 +259,10 @@ fn finish_player(
         object.insert("playback".into(), serde_json::to_value(playback)?);
         object.insert("challenges".into(), serde_json::to_value(challenges)?);
     }
+    // One manifest address a player opens directly, for a playback the core can mux. The
+    // delivery is also named on `streamingData.hlsManifestUrl` and `playback.hls_manifest_url`
+    // so a host that plays the answer's manifest gets the fast path without choosing it.
+    crate::delivery::attach(&mut answer);
     Ok(answer)
 }
 
