@@ -363,6 +363,69 @@ fn player_uses_the_credential_when_the_anonymous_answer_is_gated() {
 }
 
 #[test]
+fn player_keeps_an_unplayable_anonymous_verdict_without_asking_the_account() {
+    // UNPLAYABLE is the verdict on the video, not a sign-in gate: the account is not asked.
+    let (base_url, receiver) = mock_server(vec![
+        (200, json!({"responseContext": {"visitorData": "anonymous-visitor"}})),
+        (
+            200,
+            json!({
+                "playabilityStatus": {"status": "UNPLAYABLE", "reason": "This video is unavailable"},
+                "videoDetails": {"videoId": "public-video", "lengthSeconds": "60"}
+            }),
+        ),
+    ]);
+    let answer = call(json!({
+        "type": "player",
+        "config": config(&base_url),
+        "credential": {"access_token": "stored-access", "expires_at": 1_900_000_000},
+        "video_id": "public-video"
+    }));
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(answer["result"]["authenticated"], false);
+    assert_eq!(answer["result"]["playabilityStatus"]["status"], "UNPLAYABLE");
+    let requests = received(&receiver, 2);
+    assert!(requests.iter().all(|request| !request.contains("Authorization:")));
+    assert!(requests.iter().all(|request| !request.contains("/tv")));
+}
+
+#[test]
+fn player_propagates_a_refused_credential_from_the_gated_fallback() {
+    // The anonymous answer is gated and the account's credential is expired: the core returns
+    // `auth_required` (with its status) so the host renews the credential and retries.
+    let gate = (
+        200,
+        json!({
+            "playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "Sign in to confirm"},
+            "videoDetails": {"videoId": "public-video", "lengthSeconds": "60"}
+        }),
+    );
+    let visitor = (200, json!({"responseContext": {"visitorData": "anonymous-visitor"}}));
+    let (base_url, receiver) = mock_server(vec![
+        visitor.clone(),
+        gate.clone(),
+        visitor.clone(),
+        gate.clone(),
+        visitor,
+        gate,
+        (200, json!({"page": "/s/player/abc123def/"})),
+        (200, json!({"script": "var s={signatureTimestamp:20802};"})),
+        (401, json!({"error": {"message": "expired"}})),
+    ]);
+    let answer = call(json!({
+        "type": "player",
+        "config": config(&base_url),
+        "credential": {"access_token": "expired-access", "expires_at": 1_700_000_000},
+        "video_id": "public-video"
+    }));
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert_eq!(answer["error"]["code"], "auth_required", "{answer}");
+    assert_eq!(answer["error"]["status"], 401, "{answer}");
+    let requests = received(&receiver, 9);
+    assert!(requests[8].contains("Authorization: Bearer expired-access"));
+}
+
+#[test]
 fn authenticated_cipher_only_answer_uses_direct_anonymous_media() {
     let (base_url, receiver) = mock_server(vec![
         (200, json!({"page": "/s/player/abc123def/"})),

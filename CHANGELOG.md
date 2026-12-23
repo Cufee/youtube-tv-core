@@ -4,9 +4,12 @@
 
 - `player` defaults to the anonymous fast path: an anonymous answer first (no credential,
   script timestamp or player script), with the authenticated TV client used only when the
-  anonymous answer is gated and a credential is present. `signed_in: true` keeps the
-  account-first behavior; `signed_in: false` never uses a credential. The library owns the
-  choice; no caller has to pick.
+  anonymous answer is gated (`LOGIN_REQUIRED`, or `OK` with no direct streams) and a
+  credential is present; `UNPLAYABLE`/`ERROR` and other verdicts stand without asking the
+  account. A refused credential on that fallback is returned as `auth_required` with its
+  status, so the host renews and retries. `signed_in: true` keeps the account-first
+  behavior; `signed_in: false` never uses a credential. The library owns the choice; no
+  caller has to pick.
 - `resolve` bounds a core-fetched player script (and its solve) to one second, so the
   script-format edge case stays inside the playback budget; a host-supplied `player_script`
   keeps the operation's own deadline.

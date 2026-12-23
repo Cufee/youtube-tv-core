@@ -111,7 +111,11 @@ pub fn player(
         // Fast path: anonymous first. No credential, no script, no timestamp.
         (true, account) => {
             let anonymous = anonymous_player(config, video_id, visitor_data, html5_preference)?;
-            if has_direct_media(&anonymous) || account.is_none() {
+            // The account is asked only when the anonymous answer is gated: a sign-in gate
+            // (`LOGIN_REQUIRED`), or `OK` with no direct streams. Any other verdict
+            // (`UNPLAYABLE`, `ERROR`, `LIVE_STREAM_OFFLINE`, ...) is the answer on the video
+            // and stands.
+            if !is_gated(&anonymous) || account.is_none() {
                 (anonymous, ANONYMOUS_USER_AGENT, false)
             } else {
                 let credential = account.expect("account is present");
@@ -120,17 +124,12 @@ pub fn player(
                     Ok(account_answer) if has_direct_media(&account_answer) => {
                         (account_answer, USER_AGENT, true)
                     }
-                    // The account answer did not serve it either; keep the anonymous answer
-                    // (its refusal is the verdict on the video) unless the account named a
-                    // playable account-only state.
-                    Ok(account_answer) => {
-                        if anonymous["playabilityStatus"]["status"].as_str() == Some("OK") {
-                            (anonymous, ANONYMOUS_USER_AGENT, false)
-                        } else {
-                            (account_answer, USER_AGENT, true)
-                        }
-                    }
-                    Err(_) => (anonymous, ANONYMOUS_USER_AGENT, false),
+                    // The account answer did not serve it either; the anonymous answer stays
+                    // the verdict on the video.
+                    Ok(_) => (anonymous, ANONYMOUS_USER_AGENT, false),
+                    // A refused or expired credential is the account's error, not hidden by
+                    // the gated anonymous answer: the host renews it and retries.
+                    Err(error) => return Err(error),
                 }
             }
         }
@@ -379,6 +378,17 @@ fn remember_visitor(config: &Config, visitor: &str, challenged: bool) {
 }
 
 /// Whether an anonymous answer is worth asking YouTube again for another visitor.
+/// Whether an anonymous answer was gated by sign-in rather than refused on the video: a
+/// `LOGIN_REQUIRED` gate, or `OK` with no direct streams. A refusal such as `UNPLAYABLE` or
+/// `ERROR` is the verdict on the video itself.
+fn is_gated(answer: &Value) -> bool {
+    match answer["playabilityStatus"]["status"].as_str() {
+        Some("LOGIN_REQUIRED") => true,
+        Some("OK") => !has_direct_media(answer),
+        _ => false,
+    }
+}
+
 fn is_retryable(answer: &Value) -> bool {
     match answer["playabilityStatus"]["status"].as_str() {
         Some("LOGIN_REQUIRED") => true,

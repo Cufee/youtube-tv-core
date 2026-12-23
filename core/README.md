@@ -115,11 +115,14 @@ and skips any format whose byte ranges are missing or inconsistent. A
 missing or non-positive duration is an error. Unknown optional attributes are omitted.
 
 `player` defaults to the anonymous fast path: an anonymous answer first (no credential, no
-script timestamp, no player script, so a click reaches media in one player request). When the
-anonymous answer is gated (`LOGIN_REQUIRED`, or `OK` with no direct streams) and a credential
-is present, the core then asks the authenticated TV client, fetching the TV script timestamp
-itself. `signed_in: true` asks the account first (the old behavior); `signed_in: false` never
-uses a credential. `authenticated` says which answer was returned.
+script timestamp, no player script, so a click reaches media in one player request). Only when
+the anonymous answer is gated (`LOGIN_REQUIRED`, or `OK` with no direct streams) and a
+credential is present does the core ask the authenticated TV client, fetching the TV script
+timestamp itself; a non-gated verdict such as `UNPLAYABLE` or `ERROR` stands without asking
+the account. A refused or expired credential on that fallback is returned as `auth_required`
+(with its status) so the host can renew and retry; the gated anonymous answer never hides it.
+`signed_in: true` asks the account first (the old behavior); `signed_in: false` never uses a
+credential. `authenticated` says which answer was returned.
 
 `html5_preference` defaults to `HTML5_PREF_WANTS`. A returned HLS manifest is available at
 `streamingData.hlsManifestUrl`. Use the response's `request_headers` when opening its media URLs.
