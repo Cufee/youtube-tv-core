@@ -247,7 +247,7 @@ fn description_chapters(description: &str, duration_seconds: Option<f64>) -> Vec
             }),
             None => {
                 if !candidates.is_empty() {
-                    let chapters = normalize(candidates.clone(), duration_seconds);
+                    let chapters = normalize_description(candidates.clone(), duration_seconds);
                     if valid_description_block(&chapters, duration_seconds.is_some()) {
                         return chapters;
                     }
@@ -256,12 +256,26 @@ fn description_chapters(description: &str, duration_seconds: Option<f64>) -> Vec
             }
         }
     }
-    let chapters = normalize(candidates, duration_seconds);
+    let chapters = normalize_description(candidates, duration_seconds);
     if valid_description_block(&chapters, duration_seconds.is_some()) {
         chapters
     } else {
         Vec::new()
     }
+}
+
+/// Description timestamps must rise strictly in the order the description lists them. Sorting
+/// a block whose markers are out of order would invent a chapter list the author did not
+/// write, so a non-increasing block is rejected instead. Explicit renderer chapters are
+/// normalized and sorted as before.
+fn normalize_description(candidates: Vec<Chapter>, duration_seconds: Option<f64>) -> Vec<Chapter> {
+    let ascending = candidates
+        .windows(2)
+        .all(|pair| pair[0].start_seconds < pair[1].start_seconds);
+    if !ascending {
+        return Vec::new();
+    }
+    normalize(candidates, duration_seconds)
 }
 
 fn valid_description_block(chapters: &[Chapter], has_duration: bool) -> bool {

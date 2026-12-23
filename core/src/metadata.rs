@@ -37,12 +37,21 @@ pub struct Parts {
     pub details: bool,
     pub chapters: bool,
     pub storyboard: bool,
+    /// Whether the watch page may be fetched for a missing requested field.
     pub watch_page: bool,
+    /// `parts` was `["player"]`: the player answer alone, never the watch page.
+    pub player_only: bool,
+    /// Every part was requested (no `parts`, or `watch_page`): the watch page may also fill
+    /// the fields the player answer lacks.
+    pub all: bool,
 }
 
 impl Parts {
-    /// `parts` is a list such as `["details", "chapters", "storyboard"]`, or `"player"` for
-    /// the player answer alone. Empty means everything.
+    /// `parts` is a list such as `["details", "chapters", "storyboard"]`. Empty means
+    /// everything. `["player"]` returns the player answer alone and never fetches the watch
+    /// page. Any other list fetches the watch page only for a requested field the player
+    /// answer lacks: the publish date is part of `details`, and chapters and the storyboard
+    /// are fetched only when asked for. `["watch_page"]` asks for the watch-page fields.
     pub fn from_request(request: &Value) -> Self {
         let list = request["parts"].as_array().map(|parts| {
             parts
@@ -56,6 +65,8 @@ impl Parts {
                 chapters: true,
                 storyboard: true,
                 watch_page: true,
+                player_only: false,
+                all: true,
             };
         };
         let player_only = list.iter().any(|part| part == "player");
@@ -67,7 +78,9 @@ impl Parts {
             details,
             chapters,
             storyboard,
-            watch_page: watch_page && !player_only,
+            watch_page: !player_only,
+            player_only,
+            all: watch_page,
         }
     }
 }
@@ -92,22 +105,45 @@ pub fn video(
     )?;
     let mut record = parse_video_answer(&answer, None, video_id, parts)?;
     let mut sources = vec!["player".to_string()];
-    let missing = record.published_date.is_none()
-        || record.chapters.is_empty()
-        || record.storyboard.is_none();
-    // The player answer carries no publish date, so the watch page is read for it whichever
-    // parts the caller asked for; the other watch-page fields follow the parts.
-    let date_only = !parts.watch_page && record.published_date.is_none();
-    if (parts.watch_page && missing || date_only)
+    // The watch page is fetched only for a requested field the player answer lacks, and
+    // never for `["player"]`. The publish date lives only on the watch page, so a
+    // `details` request fetches it; chapters and the storyboard are fetched only when
+    // asked for.
+    let want_date = parts.details && record.published_date.is_none();
+    let want_chapters = parts.chapters && record.chapters.is_empty();
+    let want_storyboard = parts.storyboard && record.storyboard.is_none();
+    if parts.watch_page
+        && (want_date || want_chapters || want_storyboard)
         && record.availability.status == "OK"
-        && let Ok(html) = fetch_page(config, &format!("/watch?v={video_id}&hl=en"))
-        && let Some(watch) = watch_page(&html, video_id)
     {
-        merge_watch_page_with_parts(&mut record, watch, parts.watch_page);
-        sources.push("watch_page".into());
+        // A failed watch-page request (a refused proxy, a network error, an HTTP error) is the
+        // caller's error, not a silently partial answer. A page that answers but names another
+        // video leaves the answer as the player gave it, with `sources: ["player"]`.
+        let html = fetch_page(config, &format!("/watch?v={video_id}&hl=en"))?;
+        if let Some(watch) = watch_page(&html, video_id) {
+            merge_watch_page_with_parts(
+                &mut record,
+                watch,
+                WatchPageParts {
+                    date: want_date,
+                    chapters: want_chapters,
+                    storyboard: want_storyboard,
+                    other: parts.all,
+                },
+            );
+            sources.push("watch_page".into());
+        }
     }
     record.sources = sources;
     Ok(record)
+}
+
+/// Which watch-page fields to merge into the player answer.
+struct WatchPageParts {
+    date: bool,
+    chapters: bool,
+    storyboard: bool,
+    other: bool,
 }
 
 /// Reads one video from a supplied player answer and optional watch-page HTML, with no
@@ -126,10 +162,20 @@ pub fn parse_video(
     let id = fallback.as_deref().unwrap_or_default();
     let mut record = parse_video_answer(answer, None, id, parts)?;
     let mut sources = vec!["player".to_string()];
-    if let Some(html) = html
+    if parts.watch_page
+        && let Some(html) = html
         && let Some(watch) = watch_page(html, &record.id)
     {
-        merge_watch_page_with_parts(&mut record, watch, parts.watch_page);
+        merge_watch_page_with_parts(
+            &mut record,
+            watch,
+            WatchPageParts {
+                date: parts.details,
+                chapters: parts.chapters,
+                storyboard: parts.storyboard,
+                other: parts.all,
+            },
+        );
         sources.push("watch_page".into());
     }
     record.sources = sources;
@@ -144,10 +190,20 @@ fn parse_video_answer(
     parts: &Parts,
 ) -> Result<Video> {
     let mut record = playback::parse_player_with_id(answer, Some(video_id))?.video();
-    if let Some(html) = html
+    if parts.watch_page
+        && let Some(html) = html
         && let Some(watch) = watch_page(html, &record.id)
     {
-        merge_watch_page_with_parts(&mut record, watch, parts.watch_page);
+        merge_watch_page_with_parts(
+            &mut record,
+            watch,
+            WatchPageParts {
+                date: parts.details,
+                chapters: parts.chapters,
+                storyboard: parts.storyboard,
+                other: parts.all,
+            },
+        );
     }
     if !parts.details {
         record.title = None;
@@ -162,10 +218,18 @@ fn parse_video_answer(
     Ok(record)
 }
 
-fn merge_watch_page_with_parts(record: &mut Video, mut watch: WatchPage, all: bool) {
-    if !all {
+fn merge_watch_page_with_parts(record: &mut Video, mut watch: WatchPage, parts: WatchPageParts) {
+    if !parts.date {
+        watch.published_date = None;
+        watch.published_at = None;
+    }
+    if !parts.chapters {
         watch.chapters.clear();
+    }
+    if !parts.storyboard {
         watch.storyboard = None;
+    }
+    if !parts.other {
         watch.content_kind = record.content_kind.clone();
         watch.is_live = false;
         watch.is_upcoming = false;

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.9.4
+
+- Description chapter markers must rise strictly in the order the description lists them.
+  A block whose timestamps are out of order or repeated yields no fallback chapters instead of
+  being sorted; explicit renderer chapters are still normalized and sorted.
+- `video` returns the error when a needed watch-page request fails (a refused `proxy_url`, a
+  network or HTTP error) instead of a partial answer with `sources: ["player"]`.
+- `parts: ["player"]` never fetches the watch page; `["details"]` fetches it only for the
+  publish date; chapters and storyboard are fetched only when asked for. The header and README
+  state the `parts` contract, that a named browse channel wins as a whole in `parse_channel`,
+  and that `auth_base_url` is the API root (not the Swift adapter's sign-in `authBaseURL`).
+
 ## 0.9.3
 
 - Cards: `videoCardRenderer` is read; a `videoRenderer` whose URL is `/shorts/{id}` is `short`

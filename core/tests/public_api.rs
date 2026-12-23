@@ -1256,6 +1256,62 @@ fn video_merges_watch_page_publish_date_chapters_and_kind() {
 
 #[test]
 fn video_can_skip_the_watch_page_and_keep_the_player_answer_only() {
+    let watch_html = format!(
+        "{}{}",
+        page(
+            "ytInitialPlayerResponse",
+            &json!({
+                "playabilityStatus": {"status": "OK"},
+                "videoDetails": {"videoId": "dQw4w9WgXcQ", "lengthSeconds": "213"},
+                "microformat": {"playerMicroformatRenderer": {"category": "Music", "publishDate": "2009-10-24T23:57:33-07:00"}}
+            })
+        ),
+        page(
+            "ytInitialData",
+            &json!({"playerOverlays": {"playerOverlayRenderer": {"decoratedPlayerBarRenderer": {"decoratedPlayerBarRenderer": {"playerBar": {"multiMarkersPlayerBarRenderer": {"markersMap": [{"key": "DESCRIPTION_CHAPTERS", "value": {"chapters": [
+                {"chapterRenderer": {"title": {"simpleText": "Intro"}, "timeRangeStartMillis": 0}},
+                {"chapterRenderer": {"title": {"simpleText": "Middle"}, "timeRangeStartMillis": 60000}},
+                {"chapterRenderer": {"title": {"simpleText": "End"}, "timeRangeStartMillis": 120000}}
+            ]}}]}}}}}}})
+        )
+    );
+    let visitor = (
+        200,
+        "application/json",
+        json!({"responseContext": {"visitorData": "anonymous-visitor"}}).to_string(),
+    );
+    let player = (
+        200,
+        "application/json",
+        json!({
+            "playabilityStatus": {"status": "OK"},
+            "videoDetails": {"videoId": "dQw4w9WgXcQ", "lengthSeconds": "213", "title": "A Video"},
+            "streamingData": {"hlsManifestUrl": "https://media.example.invalid/master.m3u8"}
+        })
+        .to_string(),
+    );
+    let (base_url, _receiver) = mixed_server(vec![
+        visitor.clone(),
+        player.clone(),
+        (200, "text/html", watch_html.clone()),
+        visitor,
+        player,
+        (200, "text/html", watch_html),
+    ]);
+    let answer = call(
+        json!({"type": "video", "config": config(&base_url), "video_id": "dQw4w9WgXcQ", "parts": ["details"]}),
+    );
+    assert_eq!(answer["ok"], true);
+    assert_eq!(answer["result"]["title"], "A Video");
+    // The publish date is still read from the watch page; chapters follow the parts.
+    assert_eq!(
+        answer["result"]["published_date"],
+        "2009-10-24T23:57:33-07:00"
+    );
+    assert_eq!(answer["result"]["chapters"], json!([]));
+    assert_eq!(answer["result"]["sources"], json!(["player", "watch_page"]));
+
+    // `["player"]` never fetches the watch page, even for the publish date.
     let (base_url, receiver) = mock_server(vec![
         (
             200,
@@ -1271,12 +1327,12 @@ fn video_can_skip_the_watch_page_and_keep_the_player_answer_only() {
         ),
     ]);
     let answer = call(
-        json!({"type": "video", "config": config(&base_url), "video_id": "dQw4w9WgXcQ", "parts": ["details"]}),
+        json!({"type": "video", "config": config(&base_url), "video_id": "dQw4w9WgXcQ", "parts": ["player"]}),
     );
     assert_eq!(answer["ok"], true);
     assert_eq!(answer["result"]["title"], "A Video");
-    assert_eq!(answer["result"]["sources"], json!(["player"]));
     assert!(answer["result"]["published_date"].is_null());
+    assert_eq!(answer["result"]["sources"], json!(["player"]));
     received(&receiver, 2);
 }
 
@@ -1682,13 +1738,16 @@ fn archived_stream_is_not_upcoming_and_keeps_its_date_in_every_part() {
     assert_eq!(video["content_kind"]["kind"], "stream");
     assert_eq!(video["duration_seconds"], 13221.0);
 
-    // The player-only parts still keep the published date and the same flags.
+    // The player-only parts never fetch the watch page: the player answer alone, with the
+    // archived stream still not upcoming and no publish date (it lives only on the page).
     let answer = call(
         json!({"type": "video", "config": config(&base_url), "video_id": "GODPh96F0M0", "parts": ["player"]}),
     );
     let video = &answer["result"];
     assert_eq!(video["is_upcoming"], false);
-    assert_eq!(video["published_at"], 1769232329_u64);
+    assert_eq!(video["is_live_content"], true);
+    assert!(video["published_at"].is_null());
+    assert_eq!(video["sources"], json!(["player"]));
     assert_eq!(video["content_kind"]["kind"], "stream");
 }
 
@@ -1896,4 +1955,126 @@ fn parse_video_and_parse_channel_are_network_free() {
     assert_eq!(channel["error"]["code"], "invalid_response");
     let channel = call(json!({"type": "parse_channel", "json": browse, "channel_id": "nope"}));
     assert_eq!(channel["error"]["code"], "invalid_input");
+}
+
+#[test]
+fn description_chapters_must_be_ascending_in_supplied_order() {
+    // "0:00 Intro\n0:40 Middle\n0:20 End": sorting would invent a chapter list, so no
+    // fallback chapters are produced.
+    let player = json!({
+        "videoDetails": {"videoId": "abcdefghijk", "lengthSeconds": "60", "shortDescription": "0:00 Intro\n0:40 Middle\n0:20 End"}
+    });
+    let parsed = call(json!({"type": "parse_player", "json": player}));
+    assert_eq!(parsed["result"]["chapters"], json!([]));
+    let parsed = call(json!({"type": "parse_video", "json": player, "video_id": "abcdefghijk"}));
+    assert_eq!(parsed["result"]["chapters"], json!([]));
+
+    // A duplicate marker is also not increasing.
+    let duplicate = json!({
+        "videoDetails": {"videoId": "abcdefghijk", "lengthSeconds": "60", "shortDescription": "0:00 Intro\n0:20 Middle\n0:20 Again"}
+    });
+    let parsed = call(json!({"type": "parse_player", "json": duplicate}));
+    assert_eq!(parsed["result"]["chapters"], json!([]));
+
+    // Ascending description chapters still work, in supplied order.
+    let ascending = json!({
+        "videoDetails": {"videoId": "abcdefghijk", "lengthSeconds": "60", "shortDescription": "0:00 Intro\n0:20 Middle\n0:40 End"}
+    });
+    let parsed = call(json!({"type": "parse_player", "json": ascending}));
+    let chapters = parsed["result"]["chapters"].as_array().unwrap();
+    assert_eq!(chapters.len(), 3);
+    assert_eq!(chapters[0]["title"], "Intro");
+    assert_eq!(chapters[1]["start_seconds"], 20.0);
+    assert_eq!(chapters[2]["start_seconds"], 40.0);
+
+    // Explicit renderer chapters keep their normalization, which sorts them.
+    let marker = |title: &str, millis: i64| json!({"chapterRenderer": {"title": {"simpleText": title}, "timeRangeStartMillis": millis}});
+    let renderer = json!({
+        "playabilityStatus": {"status": "OK"},
+        "videoDetails": {"videoId": "abcdefghijk", "lengthSeconds": "60"},
+        "playerOverlays": {"playerOverlayRenderer": {"decoratedPlayerBarRenderer": {"decoratedPlayerBarRenderer": {"playerBar": {"multiMarkersPlayerBarRenderer": {"markersMap": [{"key": "DESCRIPTION_CHAPTERS", "value": {"chapters": [
+            marker("Intro", 0), marker("End", 40000), marker("Middle", 20000)
+        ]}}]}}}}}}
+    });
+    let parsed = call(json!({"type": "parse_player", "json": renderer}));
+    let chapters = parsed["result"]["chapters"].as_array().unwrap();
+    let titles = chapters
+        .iter()
+        .map(|chapter| chapter["title"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(titles, vec!["Intro", "Middle", "End"]);
+}
+
+#[test]
+fn video_surfaces_a_failed_watch_page_through_a_refused_proxy() {
+    // The proxy refuses every request. The player request stays direct and succeeds; the
+    // watch page, needed for the publish date, fails through the proxy and the call errors
+    // rather than returning a partial answer.
+    for video_id in ["KeLmi62DmjU", "H4iECWYllc4"] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_address = listener.local_addr().unwrap();
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = read_request(&mut stream);
+            sender.send(request).unwrap();
+            let body = json!({"error": {"message": "Bad Gateway"}}).to_string();
+            let response = format!(
+                "HTTP/1.1 502 Bad Gateway\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len(),
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        });
+        let (player_url, player_receiver) = mock_server(vec![
+            (
+                200,
+                json!({"responseContext": {"visitorData": "anonymous-visitor"}}),
+            ),
+            (
+                200,
+                json!({"playabilityStatus": {"status": "OK"},
+                "videoDetails": {"videoId": video_id, "lengthSeconds": "17"},
+                "streamingData": {"hlsManifestUrl": "https://media.example.invalid/master.m3u8"}}),
+            ),
+        ]);
+        let answer = call(json!({"type": "video", "video_id": video_id,
+            "config": {"auth_base_url": player_url, "proxy_url": format!("http://{proxy_address}")}}));
+        assert_eq!(answer["ok"], false, "{video_id}: {answer}");
+        assert_eq!(
+            answer["error"]["code"], "request_failed",
+            "{video_id}: {answer}"
+        );
+        assert_eq!(answer["error"]["status"], 502, "{video_id}: {answer}");
+        let player_requests = received(&player_receiver, 2);
+        assert!(player_requests[1].starts_with("POST /youtubei/v1/player"));
+        let proxied = receiver.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(proxied.starts_with("GET http://"), "{proxied}");
+        assert!(proxied.contains(&format!("/watch?v={video_id}&hl=en")));
+    }
+}
+
+#[test]
+fn video_errors_when_the_watch_page_answers_with_an_http_error() {
+    // A failed watch-page request is the caller's error whether or not a proxy is set.
+    let (base_url, _receiver) = mixed_server(vec![
+        (
+            200,
+            "application/json",
+            json!({"responseContext": {"visitorData": "anonymous-visitor"}}).to_string(),
+        ),
+        (
+            200,
+            "application/json",
+            json!({"playabilityStatus": {"status": "OK"},
+            "videoDetails": {"videoId": "KeLmi62DmjU", "lengthSeconds": "17"},
+            "streamingData": {"hlsManifestUrl": "https://media.example.invalid/master.m3u8"}})
+            .to_string(),
+        ),
+        (500, "text/html", "error".into()),
+    ]);
+    let answer =
+        call(json!({"type": "video", "config": config(&base_url), "video_id": "KeLmi62DmjU"}));
+    assert_eq!(answer["ok"], false);
+    assert_eq!(answer["error"]["code"], "request_failed");
+    assert_eq!(answer["error"]["status"], 500);
 }

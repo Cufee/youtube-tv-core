@@ -98,10 +98,14 @@ Call `yttv_control_call` with:
 
 `video` and `channel` answer without a credential and never return `auth_required`; a credential
 only adds what the account can see. `video` reads the player answer first and then the watch
-page when the answer lacks a publish date, chapter markers or a storyboard; the publish date is
-always read, whichever `parts` are asked for (`["details"]`, `["chapters", "storyboard"]`,
-`["player"]`), while chapters, storyboard and the rest of the watch page follow `parts`.
-`sources` names what contributed.
+page only for a requested field the player answer lacks. `parts: ["player"]` returns the
+player answer alone and never fetches the watch page. `parts: ["details"]` fetches the watch
+page for the publish date (it lives only on the page) and merges nothing else. `chapters` and
+`storyboard` are fetched only when asked for. With no `parts`, or `["watch_page"]`, the watch
+page fills every field the player answer lacks. `sources` names what contributed. When the
+watch page is fetched and its request fails (a refused `proxy_url`, a network or HTTP error)
+the call returns the error instead of a partial answer; `sources: ["player"]` means the page
+was not needed or answered with another video.
 A video YouTube refuses is a successful answer carrying its `availability`. `video_id` is 11
 characters and `channel_id` is `UC` plus 22; anything else returns `invalid_input`.
 
@@ -149,7 +153,10 @@ visitor_monitoring, origin, duration_seconds, is_final, at_seconds?, from_second
 The core builds the query YouTube's stats server reads and sends it with the account credential.
 
 `config` defaults to the TV app's OAuth client, `https://www.youtube.com`, and the TV client's
-version and user agent.
+version and user agent. `config.auth_base_url` is the YouTube API root: InnerTube calls, OAuth
+token calls and the watch and channel pages are built from it. `config.site_base_url` is used
+for watch reports. Redirecting these covers the core's own requests only; media URLs inside a
+supplied player answer are not rewritten.
 
 `config.proxy_url` is an optional HTTP proxy URL for non-player traffic: `browse`, `search`,
 `next`, `video`'s watch page, `channel`'s browse and page, and account actions go through it.
@@ -158,8 +165,11 @@ proxy is an error, never a direct retry. OAuth token calls use the direct agent.
 
 `parse_video` takes a raw player answer as `json`, optional watch-page `html` and the same
 `parts` as `video`; `parse_channel` takes an optional browse answer as `json` and optional
-channel-page `html`. Neither makes a request. The browse or player answer wins; the HTML fills
-the same gaps it fills for `video` and `channel`. A `video` or `channel` call always fetches the
+channel-page `html`. Neither makes a request. For `parse_video` the supplied player answer is
+read first and the watch-page HTML fills the same fields `parts` asks for, with `["player"]`
+never reading it. For `parse_channel` a browse answer that names the channel wins as a whole;
+the channel-page HTML is read only when the browse answer names no matching channel, and does
+not fill individual missing fields. A `video` or `channel` call always fetches the
 publish date (and, with the default parts, the rest of the watch page) when the player answer
 lacks it, so `parts: ["player"]` keeps the published date and the watch-page fallback still
 runs for `details`-only callers.
