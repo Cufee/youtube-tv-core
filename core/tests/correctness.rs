@@ -883,3 +883,59 @@ fn video_does_not_retry_the_player_for_media_when_the_answer_has_details() {
     // One visitor request and one player request, no challenge retries for media.
     assert_eq!(*seen.lock().unwrap(), 2, "requests made");
 }
+
+#[test]
+fn video_reports_a_failed_optional_enrichment_as_a_warning() {
+    // The player answer has no microformat date or kind; the watch page has the date but no
+    // chapters; the WEB microformat fallback is refused (429). The video still answers, with
+    // the date from the page and a warning naming the failed source and its code.
+    let watch_html = r#"<html><script>var ytInitialPlayerResponse = {"videoDetails": {"videoId": "abcdefghijk", "lengthSeconds": "60"}};</script><script>var ytInitialData = {"playerOverlays": {"playerOverlayRenderer": {"videoPrimaryInfoRenderer": {"dateText": {"simpleText": "Jan 27, 2026"}}}}};</script></html>"#.to_string();
+    let base_url = router(vec![
+        (
+            200,
+            "application/json",
+            json!({"responseContext": {"visitorData": "anon-visitor"}}).to_string(),
+        ),
+        (
+            200,
+            "application/json",
+            json!({"playabilityStatus": {"status": "OK"},
+            "videoDetails": {"videoId": "abcdefghijk", "lengthSeconds": "60", "title": "A video"}})
+            .to_string(),
+        ),
+        (200, "text/html", watch_html.clone()),
+        // The chapter retry fetches the page again; the page has no chapters.
+        (200, "text/html", watch_html),
+        (
+            429,
+            "application/json",
+            json!({"error": {"message": "Rate limited"}}).to_string(),
+        ),
+    ]);
+    let answer = call(json!({
+        "type": "video",
+        "config": {"auth_base_url": base_url, "site_base_url": base_url},
+        "video_id": "abcdefghijk"
+    }));
+    assert_eq!(answer["ok"], true, "{answer}");
+    let video = &answer["result"];
+    assert_eq!(video["title"], "A video", "{video}");
+    let warnings = video["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert_eq!(
+        warnings[0], "web_microformat: request_failed",
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn a_complete_video_answer_has_no_warnings() {
+    let answer = call(json!({"type": "parse_player", "json": {
+        "playabilityStatus": {"status": "OK"},
+        "videoDetails": {"videoId": "v1", "lengthSeconds": "60", "title": "A video"},
+        "microformat": {"playerMicroformatRenderer": {"category": "Science & Technology",
+            "publishDate": "2025-01-01T00:00:00Z"}}
+    }}));
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert!(answer["result"].get("warnings").is_none(), "{answer}");
+}

@@ -31,6 +31,9 @@ pub struct Channel {
     /// Which sources contributed.
     #[serde(default)]
     pub sources: Vec<String>,
+    /// Optional enrichment that failed or was skipped, as `<source>: <code>`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// Which parts of a video the caller wants. All parts are fetched by default.
@@ -111,6 +114,7 @@ pub fn video(
     let answer = innertube::player_for_metadata(config, credential, video_id, visitor_data)?;
     let mut record = parse_video_answer(&answer, None, video_id, parts)?;
     let mut sources = vec!["player".to_string()];
+    let mut warnings = Vec::new();
     // The watch page is fetched only for a requested field the player answer lacks, and
     // never for `["player"]`. The publish date lives only on the watch page, so a
     // `details` request fetches it; chapters and the storyboard are fetched only when
@@ -143,23 +147,26 @@ pub fn video(
         // A proxied watch page sometimes arrives without the chapter markers. When chapters
         // were asked for and the page carried none, one more page request gives it a chance
         // to answer with them; a page that still has none leaves the player's chapters.
-        if want_chapters
-            && record.chapters.is_empty()
-            && !deadline::expired()
-            && let Ok(html) = fetch_page(config, &format!("/watch?v={video_id}&hl=en"))
-            && let Some(watch) = watch_page(&html, video_id)
-            && !watch.chapters.is_empty()
-        {
-            merge_watch_page_with_parts(
-                &mut record,
-                watch,
-                WatchPageParts {
-                    date: false,
-                    chapters: true,
-                    storyboard: false,
-                    other: false,
-                },
-            );
+        if want_chapters && record.chapters.is_empty() && !deadline::expired() {
+            match fetch_page(config, &format!("/watch?v={video_id}&hl=en")) {
+                Ok(html) => {
+                    if let Some(watch) = watch_page(&html, video_id)
+                        && !watch.chapters.is_empty()
+                    {
+                        merge_watch_page_with_parts(
+                            &mut record,
+                            watch,
+                            WatchPageParts {
+                                date: false,
+                                chapters: true,
+                                storyboard: false,
+                                other: false,
+                            },
+                        );
+                    }
+                }
+                Err(error) => warnings.push(format!("watch_page: {}", error_code(&error))),
+            }
         }
     }
     // A TV player answer can omit the microformat, and a page reached through some proxies
@@ -167,16 +174,29 @@ pub fn video(
     // (a timestamped publish date, category, Shorts eligibility, live broadcast details) even
     // when its own playback is refused, so it fills what the TV answer and the page lack.
     // It is a player request, so `parts: ["player"]` skips it along with the watch page.
-    if parts.watch_page
-        && parts.details
-        && needs_web_microformat(&record)
-        && !deadline::expired()
-        && fill_from_web_microformat(config, video_id, &mut record)
-    {
-        sources.push("web_microformat".into());
+    if parts.watch_page && parts.details && needs_web_microformat(&record) && !deadline::expired() {
+        match fill_from_web_microformat(config, video_id, &mut record) {
+            Ok(true) => sources.push("web_microformat".into()),
+            Ok(false) => {}
+            Err(error) => warnings.push(format!("web_microformat: {}", error_code(&error))),
+        }
     }
     record.sources = sources;
+    record.warnings = warnings;
     Ok(record)
+}
+
+/// The stable code for an error, as the C envelope reports it.
+fn error_code(error: &Error) -> &'static str {
+    match error {
+        Error::Transport(_) => "network",
+        Error::InvalidResponse(_) => "invalid_response",
+        Error::Api { .. } => "request_failed",
+        Error::InvalidInput(_) => "invalid_input",
+        Error::AuthenticationRequired { .. } => "auth_required",
+        Error::Internal(_) => "internal",
+        Error::SignIn { .. } => "sign_in",
+    }
 }
 
 /// Whether the record still lacks a timestamped date or a kind the page alone cannot give.
@@ -190,11 +210,9 @@ fn needs_web_microformat(record: &Video) -> bool {
 /// the watch page left open: a timestamped publish date, and the kind from the WEB
 /// microformat against the formats the TV answer carries. A failed request leaves the record
 /// as it was. Returns whether anything was filled.
-fn fill_from_web_microformat(config: &Config, video_id: &str, record: &mut Video) -> bool {
-    let Ok(answer) = innertube::web_metadata(config, video_id) else {
-        return false;
-    };
-    fill_from_web_microformat_answer(&answer, video_id, record)
+fn fill_from_web_microformat(config: &Config, video_id: &str, record: &mut Video) -> Result<bool> {
+    let answer = innertube::web_metadata(config, video_id)?;
+    Ok(fill_from_web_microformat_answer(&answer, video_id, record))
 }
 
 fn fill_from_web_microformat_answer(answer: &Value, video_id: &str, record: &mut Video) -> bool {
@@ -1144,7 +1162,8 @@ pub fn watch_page_diagnostics(
         data_microformat_has_url_canonical: data_microformat["urlCanonical"].is_string(),
         data_display_date: data_display_date(&data),
         data_date_format: data_date_format(&data, video_id),
-        data_has_chapters: watch_page(&html, video_id).is_some_and(|watch| !watch.chapters.is_empty()),
+        data_has_chapters: watch_page(&html, video_id)
+            .is_some_and(|watch| !watch.chapters.is_empty()),
         page_canonical_names_video: canonical.as_deref().is_some_and(|url| {
             url.contains(&format!("/watch?v={video_id}"))
                 || url.contains(&format!("/shorts/{video_id}"))
@@ -1299,6 +1318,7 @@ pub fn channel_browse(answer: &Value, channel_id: &str) -> Option<Channel> {
         thumbnails: Vec::new(),
         url: format!("https://www.youtube.com/channel/{channel_id}"),
         sources: Vec::new(),
+        warnings: Vec::new(),
     };
     if let Some(header) = first_descendant(answer, "channelHeaderRenderer") {
         channel.title = text_or_str(&header["title"]);
@@ -1458,6 +1478,7 @@ pub fn channel_data(data: &Value, channel_id: &str) -> Option<Channel> {
         thumbnails: avatar,
         url: format!("https://www.youtube.com/channel/{channel_id}"),
         sources: Vec::new(),
+        warnings: Vec::new(),
     })
 }
 

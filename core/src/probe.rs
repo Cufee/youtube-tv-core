@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 /// How long a 403 or 429 on a freshly issued address is retried before it counts as unserved.
 /// YouTube accepts a fresh answer's media addresses a few seconds after issuing them; a retry
 /// of the same address, not a new answer, is what makes it play.
-pub const RETRY_WINDOW: Duration = Duration::from_secs(12);
+pub const RETRY_WINDOW: Duration = Duration::from_secs(20);
 /// The pause between attempts on the same address.
 const RETRY_INTERVAL: Duration = Duration::from_millis(700);
 
@@ -243,6 +243,7 @@ mod tests {
             opening_thumbnail: None,
             captions: Vec::new(),
             sources: Vec::new(),
+            warnings: Vec::new(),
         }
     }
 

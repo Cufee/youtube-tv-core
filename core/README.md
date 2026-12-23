@@ -209,7 +209,8 @@ characters and `channel_id` is `UC` plus 22; anything else returns `invalid_inpu
 `duration_seconds`, `published_date`, `published_at`, `content_kind`, `is_private`, `is_live`,
 `is_live_content`, `is_upcoming`, `scheduled_start`, `availability: {status, reason, messages}`,
 `thumbnails`, `formats` (dimensions and codecs without URLs), `chapters`, `storyboard`,
-`authenticated`, and `sources`. `published_at` is set only when the publish date carries a
+`authenticated`, `sources`, and `warnings` (`[<source>: <code>]` for optional enrichment
+that failed, omitted when empty). `published_at` is set only when the publish date carries a
 time. `is_private` is true when YouTube's video details say so, or when a refusal says
 explicitly that the video is private (for example `LOGIN_REQUIRED` with "This video is
 private"); a generic sign-in, age or bot refusal leaves it false. A catalog answer that is an HTTP 2xx carrying an `error` object is a refusal

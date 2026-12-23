@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.10.2
+
+- `probe` default `retry_ms` raised from 12 s to 20 s: a fresh answer's address has been seen
+  to become live at 11.6-12.0 s, at the old edge.
+- `video` (and `Video`, `Playback`) gains `warnings`: `[<source>: <code>]` naming optional
+  enrichment that failed (the watch-page chapter retry, the WEB microformat fallback),
+  omitted when empty, so a partial answer is not mistaken for a complete one.
+
 ## 0.10.1
 
 - `video` asks for one metadata player answer with no retry for playable media: when the

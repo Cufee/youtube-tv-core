@@ -87,6 +87,10 @@ pub struct Video {
     /// Which sources contributed, for example `["player", "watch_page"]`.
     #[serde(default)]
     pub sources: Vec<String>,
+    /// Optional enrichment that failed or was skipped, as `<source>: <code>`. An empty list
+    /// means every source the answer used was complete.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 impl Video {
@@ -113,6 +117,7 @@ impl Video {
             storyboard: None,
             authenticated: false,
             sources: Vec::new(),
+            warnings: Vec::new(),
         }
     }
 }
@@ -181,6 +186,9 @@ pub struct Playback {
     pub captions: Vec<CaptionTrack>,
     #[serde(default)]
     pub sources: Vec<String>,
+    /// Optional enrichment that failed or was skipped; empty when complete.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 impl Playback {
@@ -208,6 +216,7 @@ impl Playback {
             storyboard: self.storyboard.clone(),
             authenticated: self.authenticated,
             sources: self.sources.clone(),
+            warnings: self.warnings.clone(),
         }
     }
 }
@@ -686,6 +695,7 @@ pub fn parse_player_with_id(value: &Value, fallback_id: Option<&str>) -> Result<
         opening_thumbnail: timeline.opening_thumbnail,
         captions: captions(value),
         sources: vec!["player".into()],
+        warnings: Vec::new(),
     })
 }
 
