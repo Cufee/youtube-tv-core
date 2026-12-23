@@ -422,15 +422,15 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
             let playback: innertube::Playback =
                 decode_input(request["playback"].clone(), "playback")?;
             let options = hls_options(&request)?;
-            let retry_wait = request["retry_wait_ms"]
+            let retry = request["retry_ms"]
                 .as_u64()
                 .map(std::time::Duration::from_millis)
-                .unwrap_or(crate::probe::DEFAULT_RETRY_WAIT);
-            Ok(serde_json::to_value(crate::probe::probe_with(
+                .unwrap_or(crate::probe::RETRY_WINDOW);
+            Ok(serde_json::to_value(crate::probe::probe(
                 &config,
                 &playback,
                 &options,
-                retry_wait,
+                retry,
             )?)?)
         }
         Some("player_script") => {

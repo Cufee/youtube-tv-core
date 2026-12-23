@@ -353,7 +353,7 @@ fn probe_checks_only_the_chosen_asset() {
 
     // A refused video is not papered over by an audio or progressive stream that would answer:
     // the probe checks one address and reports its refusal.
-    let refused = call(json!({"type": "probe", "playback": playback, "retry_wait_ms": 0}));
+    let refused = call(json!({"type": "probe", "playback": playback, "retry_ms": 0}));
     assert_eq!(refused["ok"], true, "{refused}");
     assert_eq!(refused["result"]["served"], false);
     assert_eq!(refused["result"]["kind"], "generated_hls_video");
@@ -425,7 +425,7 @@ fn probe_reports_a_refused_address_without_failing() {
             {"itag": "18", "content": "progressive", "mime_type": "video/mp4", "url": format!("http://{address}/v18")}
         ]
     });
-    let probed = call(json!({"type": "probe", "playback": playback, "retry_wait_ms": 0}));
+    let probed = call(json!({"type": "probe", "playback": playback, "retry_ms": 0}));
     assert_eq!(probed["ok"], true, "{probed}");
     assert_eq!(probed["result"]["served"], false);
     assert_eq!(probed["result"]["status"], 403);
@@ -462,19 +462,19 @@ fn probe_retries_a_403_on_the_same_address_until_it_is_served() {
             {"itag": "18", "content": "progressive", "mime_type": "video/mp4", "url": format!("http://{address}/v18")}
         ]
     });
-    let probed = call(json!({"type": "probe", "playback": playback, "retry_wait_ms": 3000}));
+    let probed = call(json!({"type": "probe", "playback": playback, "retry_ms": 3000}));
     assert_eq!(probed["ok"], true, "{probed}");
     assert_eq!(probed["result"]["served"], true, "{probed}");
     assert_eq!(probed["result"]["status"], 206);
-    assert_eq!(probed["result"]["checked"][0]["attempts"], 3);
+    assert_eq!(probed["result"]["attempts"], 3);
     // Every attempt asked for the same address.
     for _ in 0..3 {
         let request = receiver.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
         assert!(request.starts_with("GET /v18"), "{request}");
     }
 
-    // A 404 or 429 is final at once (one attempt); a 403 that never clears stops at the wait.
-    for status in [404u16, 429u16] {
+    // A 404 is final at once (one attempt).
+    for status in [404u16] {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let (sender, receiver) = std::sync::mpsc::channel();
@@ -493,11 +493,11 @@ fn probe_retries_a_403_on_the_same_address_until_it_is_served() {
         });
         let playback = json!({"video_id": "v1", "duration_seconds": 60.0, "watchtime_url": null,
             "formats": [{"itag": "18", "content": "progressive", "mime_type": "video/mp4", "url": format!("http://{address}/v18")}]});
-        let probed = call(json!({"type": "probe", "playback": playback, "retry_wait_ms": 3000}));
+        let probed = call(json!({"type": "probe", "playback": playback, "retry_ms": 3000}));
         assert_eq!(probed["ok"], true, "{probed}");
         assert_eq!(probed["result"]["served"], false);
         assert_eq!(probed["result"]["status"], status);
-        assert_eq!(probed["result"]["checked"][0]["attempts"], 1);
+        assert_eq!(probed["result"]["attempts"], 1);
         let _ = receiver.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
     }
 
@@ -517,11 +517,11 @@ fn probe_retries_a_403_on_the_same_address_until_it_is_served() {
     let playback = json!({"video_id": "v1", "duration_seconds": 60.0, "watchtime_url": null,
         "formats": [{"itag": "18", "content": "progressive", "mime_type": "video/mp4", "url": format!("http://{address}/v18")}]});
     let started = std::time::Instant::now();
-    let probed = call(json!({"type": "probe", "playback": playback, "retry_wait_ms": 600}));
+    let probed = call(json!({"type": "probe", "playback": playback, "retry_ms": 600}));
     assert_eq!(probed["ok"], true, "{probed}");
     assert_eq!(probed["result"]["served"], false);
     assert_eq!(probed["result"]["status"], 403);
-    assert!(probed["result"]["checked"][0]["attempts"].as_u64().unwrap() >= 2, "{probed}");
+    assert!(probed["result"]["attempts"].as_u64().unwrap() >= 2, "{probed}");
     assert!(started.elapsed() >= std::time::Duration::from_millis(500), "{probed}");
 }
 

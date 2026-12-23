@@ -22,9 +22,9 @@
   must be a `206` whose `Content-Range` and body length match the requested range exactly.
   `formats` loads only the named streams' indexes on demand; `segment_uri` writes a
   caller-provided URI template into the playlist.
-- `probe` retries a `403` on the same address for up to 12 s (`retry_wait_ms`) before
-  reporting it unserved, covering the few seconds YouTube takes to accept a fresh answer's
-  addresses; a `404`, `410`, `429` or other refusal is final at once.
+- `probe` retries a `403` or `429` on the same address every 700 ms for up to 12 s
+  (`retry_ms`) before reporting it unserved, covering the few seconds YouTube takes to accept
+  a fresh answer's addresses; any other refusal is final at once. `Probe` gains `attempts`.
 - `video` requests the watch page once more when chapters were asked for and the page carried
   none; `watch_page_diag` reports `data_has_chapters`.
 

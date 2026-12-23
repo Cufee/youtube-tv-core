@@ -13,12 +13,12 @@ use crate::innertube::Playback;
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
-/// How long a 403 on a freshly issued address is retried before it counts as unserved. YouTube
-/// accepts a fresh answer's media addresses a few seconds after issuing them; a retry of the
-/// same address, not a new answer, is what makes it play.
-pub const DEFAULT_RETRY_WAIT: Duration = Duration::from_secs(12);
+/// How long a 403 or 429 on a freshly issued address is retried before it counts as unserved.
+/// YouTube accepts a fresh answer's media addresses a few seconds after issuing them; a retry
+/// of the same address, not a new answer, is what makes it play.
+pub const RETRY_WINDOW: Duration = Duration::from_secs(12);
 /// The pause between attempts on the same address.
-const RETRY_INTERVAL: Duration = Duration::from_millis(500);
+const RETRY_INTERVAL: Duration = Duration::from_millis(700);
 
 /// The outcome of checking the served address of one playback.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -38,6 +38,9 @@ pub struct Probe {
     /// The one address checked. Only public facts: the kind, itag and status, never the
     /// address itself.
     pub checked: Vec<ProbeCheck>,
+    /// How many times the chosen address was requested (more than one only after a retry).
+    #[serde(default)]
+    pub attempts: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -47,9 +50,6 @@ pub struct ProbeCheck {
     pub itag: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<u16>,
-    /// How many times the address was requested (more than one only after a 403 retry).
-    #[serde(default)]
-    pub attempts: u32,
 }
 
 /// The single address a player would open for this playback.
@@ -100,22 +100,17 @@ fn choose(playback: &Playback, options: &hls::HlsOptions) -> Option<Chosen> {
 }
 
 /// Checks the one address a player would open, with a small range request and the playback's
-/// `request_headers`. A 403 on a freshly issued address is retried on the same address for up
-/// to `retry_wait` (default 12 s, or the operation's remaining time if shorter) before it
-/// counts as unserved, because YouTube accepts a fresh answer's addresses a few seconds after
-/// issuing them. Any other refusal is final at once: a 401, 404, 410 or 429 is the answer.
-/// A refusal is a successful answer with `served: false` and its last HTTP status; a
-/// transport failure is that error. A playback with no eligible address is `served: false`
-/// with nothing checked.
-pub fn probe(config: &Config, playback: &Playback, options: &hls::HlsOptions) -> Result<Probe> {
-    probe_with(config, playback, options, DEFAULT_RETRY_WAIT)
-}
-
-pub fn probe_with(
+/// `request_headers`. A 403 or 429 on a freshly issued address is retried on the same
+/// address every 700 ms for up to `retry` (default 12 s, bounded by the operation's
+/// deadline) before it counts as unserved, because YouTube accepts a fresh answer's addresses
+/// a few seconds after issuing them. Any other refusal is final at once. A refusal is a
+/// successful answer with `served: false` and its last HTTP status; a transport failure is
+/// that error. A playback with no eligible address is `served: false` with nothing checked.
+pub fn probe(
     config: &Config,
     playback: &Playback,
     options: &hls::HlsOptions,
-    retry_wait: Duration,
+    retry: Duration,
 ) -> Result<Probe> {
     let Some(chosen) = choose(playback, options) else {
         return Ok(Probe {
@@ -124,6 +119,7 @@ pub fn probe_with(
             itag: None,
             status: None,
             checked: Vec::new(),
+            attempts: 0,
         });
     };
     let agent = agent_for(config, false)?;
@@ -143,18 +139,17 @@ pub fn probe_with(
             Err(ureq::Error::Status(status, _)) => status,
             Err(error) => return Err(Error::from(error)),
         };
-        if status != 403 {
+        let served = (200..300).contains(&status);
+        let retryable = status == 403 || status == 429;
+        if served || !retryable || started.elapsed() >= retry || deadline::expired() {
             break status;
         }
-        let elapsed = started.elapsed();
-        if elapsed >= retry_wait || deadline::expired() {
-            break status;
-        }
-        let pause = RETRY_INTERVAL.min(retry_wait - elapsed);
-        // Stop once the operation's remaining budget is spent.
-        if let Some(remaining) = deadline::remaining()
-            && remaining <= pause
-        {
+        let left = retry.saturating_sub(started.elapsed()).min(RETRY_INTERVAL);
+        let pause = match deadline::remaining() {
+            Some(remaining) => left.min(remaining),
+            None => left,
+        };
+        if pause.is_zero() {
             break status;
         }
         std::thread::sleep(pause);
@@ -169,8 +164,8 @@ pub fn probe_with(
             kind: chosen.kind.to_string(),
             itag: chosen.itag.clone(),
             status: Some(status),
-            attempts,
         }],
+        attempts,
     })
 }
 

@@ -56,19 +56,19 @@ Call `yttv_player_call` with:
   which streams (`format_index`) are fetched, so a host can load one playlist on demand;
   `segment_uri` is a template with `{name}` for the playlist name, written as the segment
   URI in place of the origin address (for a host that redirects through its own origin).
-- `probe`: `{type, playback, config?, options?, retry_wait_ms?}`; checks the one address a
+- `probe`: `{type, playback, config?, options?, retry_ms?}`; checks the one address a
   player will open with a `Range: bytes=0-1023` request and the playback's
-  `request_headers`, and returns `{served, kind, itag?, status?, checked}`. The chosen asset
+  `request_headers`, and returns `{served, kind, itag?, status?, checked, attempts}`. The chosen asset
   is the playback's own HLS manifest when it has one, else the first video rendition of the
   generated master (an actual member, so a stream the master excluded is never checked; never
   generated for a live playback), else the last progressive stream. When none of those
-  exists there is no asset and nothing is requested (`served: false`, `checked: []`). A `403`
-  on a freshly issued address is retried on the same address for up to `retry_wait_ms`
-  (default 12000, bounded by the operation deadline) because YouTube accepts a fresh answer's
-  addresses a few seconds after issuing them; any other refusal is final at once. A refusal
-  is a successful answer with `served: false` and its HTTP `status` (`checked[0].attempts`
-  says how many requests were made); a transport failure is that error; the address itself
-  is never returned
+  exists there is no asset and nothing is requested (`served: false`, `checked: []`,
+  `attempts: 0`). A `403` or `429` on a freshly issued address is retried on the same
+  address every 700 ms for up to `retry_ms` (default 12000, bounded by the operation
+  deadline) because YouTube accepts a fresh answer's addresses a few seconds after issuing
+  them; any other refusal is final at once. A refusal is a successful answer with
+  `served: false` and its last HTTP `status` (`attempts` says how many requests were made);
+  a transport failure is that error; the address itself is never returned
 - `resolve`: `{type, playback, n?, signatures?, player_script?}`; network-free. `n` maps a
   raw `n` value to its solved value, `signatures` maps a raw `s` value to its solved
   signature. Returns `{playback, unresolved}`: the playback with final `url`s (and the
