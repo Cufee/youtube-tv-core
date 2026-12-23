@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.24
+
+- HLS: every audio track with byte ranges is its own `EXT-X-MEDIA` rendition with a unique
+  `audio-<itag>.m3u8` name, its label, language and `DEFAULT` flag; the best track is the
+  default. The master's `AUDIO` group names the same tracks.
+- XCFramework packaging: the simulator slices (`ios-arm64-simulator`, `tvos-arm64-simulator`)
+  are now universal (`arm64` + `x86_64`), so a generic Simulator Release build links on an
+  Intel Mac too. The tvOS slice is retagged from the x86_64-apple-ios build like the arm64
+  one; the iOS-simulator slice keeps its native platform tag.
+
 ## 0.9.23
 
 - When the TV player answer and the watch page still lack a timestamped publish date or a

@@ -77,17 +77,20 @@ pub fn master(playback: &Playback) -> Result<HlsPlaylist> {
         .duration_seconds
         .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
         .ok_or_else(|| Error::InvalidInput("The playback has no duration.".into()))?;
-    let audio = playback
+    // Every audio track with byte ranges is offered as its own rendition; the best one is
+    // the default. Tracks are ordered best first by `audio_rank`.
+    let mut audios = playback
         .formats
         .iter()
         .filter(|format| format.content == "audio_only" && Ranges::of(format).is_some())
-        .max_by(|left, right| audio_rank(left).cmp(&audio_rank(right)))
-        .ok_or_else(|| {
-            Error::InvalidInput("The playback has no audio stream with byte ranges.".into())
-        })?;
-    let audio_ranges = Ranges::of(audio).ok_or_else(|| {
-        Error::InvalidInput("The playback has no audio stream with byte ranges.".into())
-    })?;
+        .collect::<Vec<_>>();
+    if audios.is_empty() {
+        return Err(Error::InvalidInput(
+            "The playback has no audio stream with byte ranges.".into(),
+        ));
+    }
+    audios.sort_by(|left, right| audio_rank(right).cmp(&audio_rank(left)));
+    let audio = audios[0];
     let videos = playback
         .formats
         .iter()
@@ -103,15 +106,53 @@ pub fn master(playback: &Playback) -> Result<HlsPlaylist> {
         ));
     }
 
-    let mut media = vec![HlsMedia {
-        name: "audio.m3u8".to_string(),
-        content: media_playlist(audio, audio_ranges, duration),
-    }];
-    let mut master = String::from(
-        "#EXTM3U\n#EXT-X-VERSION:7\n\
-         #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"Audio\",DEFAULT=YES,AUTOSELECT=YES,URI=\"audio.m3u8\"\n",
-    );
-    let mut used_names = std::collections::BTreeSet::from(["audio.m3u8".to_string()]);
+    let mut media = Vec::new();
+    let mut master = String::from("#EXTM3U\n#EXT-X-VERSION:7\n");
+    let mut used_names = std::collections::BTreeSet::new();
+    for (index, track) in audios.iter().enumerate() {
+        let ranges = Ranges::of(track).expect("audio candidates have ranges");
+        let base = if track.itag.is_empty() {
+            format!("audio-{}", index + 1)
+        } else {
+            format!("audio-{}", track.itag)
+        };
+        let mut name = format!("{base}.m3u8");
+        if !used_names.insert(name.clone()) {
+            name = format!("{base}-{}.m3u8", index + 1);
+            used_names.insert(name.clone());
+        }
+        media.push(HlsMedia {
+            name: name.clone(),
+            content: media_playlist(track, ranges, duration),
+        });
+        let label = track
+            .audio_track
+            .as_ref()
+            .map(|audio| audio.label.trim().to_string())
+            .filter(|label| !label.is_empty())
+            .unwrap_or_else(|| format!("Audio {}", index + 1));
+        let language = track
+            .audio_track
+            .as_ref()
+            .map(|audio| audio.language_code.as_str())
+            .filter(|code| !code.is_empty());
+        let mut attributes = vec![
+            "TYPE=AUDIO".to_string(),
+            "GROUP-ID=\"audio\"".to_string(),
+            format!("NAME=\"{}\"", label.replace('"', "")),
+            if index == 0 {
+                "DEFAULT=YES".to_string()
+            } else {
+                "DEFAULT=NO".to_string()
+            },
+            "AUTOSELECT=YES".to_string(),
+            format!("URI=\"{name}\""),
+        ];
+        if let Some(language) = language {
+            attributes.push(format!("LANGUAGE=\"{language}\""));
+        }
+        master.push_str(&format!("#EXT-X-MEDIA:{}\n", attributes.join(",")));
+    }
     for (index, (video, ranges)) in videos.into_iter().enumerate() {
         let base = if video.itag.is_empty() {
             format!("video-{}", index + 1)

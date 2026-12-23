@@ -2934,17 +2934,32 @@ fn watch_page_matches_a_json_ld_object_on_any_video_identity_it_carries() {
     };
     let other_first = r#"{"@type":"VideoObject","embedUrl":"https://www.youtube.com/embed/other_clip1","uploadDate":"2020-05-07T09:00:00Z"},{"@type":"VideoObject","embedUrl":"https://www.youtube.com/embed/short_clip1","uploadDate":"2026-11-23T09:00:00Z"}"#;
     let this_first = r#"{"@type":"VideoObject","embedUrl":"https://www.youtube.com/embed/short_clip1","uploadDate":"2026-11-23T09:00:00Z"},{"@type":"VideoObject","embedUrl":"https://www.youtube.com/embed/other_clip1","uploadDate":"2020-05-07T09:00:00Z"}"#;
-    assert_eq!(page_for(other_first).published_date.as_deref(), Some("2026-11-23T09:00:00Z"));
-    assert_eq!(page_for(this_first).published_date.as_deref(), Some("2026-11-23T09:00:00Z"));
+    assert_eq!(
+        page_for(other_first).published_date.as_deref(),
+        Some("2026-11-23T09:00:00Z")
+    );
+    assert_eq!(
+        page_for(this_first).published_date.as_deref(),
+        Some("2026-11-23T09:00:00Z")
+    );
     assert_eq!(page_for(this_first).published_at, Some(1795424400));
 
     // The same for a contentUrl watch address and for a bare identifier.
     let content_url = r#"{"@type":"VideoObject","contentUrl":"https://www.youtube.com/watch?v=other_clip1","uploadDate":"2020-05-07T09:00:00Z"},{"@type":"VideoObject","contentUrl":"https://www.youtube.com/watch?v=short_clip1","uploadDate":"2026-11-23T09:00:00Z"}"#;
-    assert_eq!(page_for(content_url).published_date.as_deref(), Some("2026-11-23T09:00:00Z"));
+    assert_eq!(
+        page_for(content_url).published_date.as_deref(),
+        Some("2026-11-23T09:00:00Z")
+    );
     let bare_id = r#"{"@type":"VideoObject","@id":"other_clip1","uploadDate":"2020-05-07T09:00:00Z"},{"@type":"VideoObject","@id":"short_clip1","uploadDate":"2026-11-23T09:00:00Z"}"#;
-    assert_eq!(page_for(bare_id).published_date.as_deref(), Some("2026-11-23T09:00:00Z"));
+    assert_eq!(
+        page_for(bare_id).published_date.as_deref(),
+        Some("2026-11-23T09:00:00Z")
+    );
     let bare_identifier = r#"{"@type":"VideoObject","identifier":"other_clip1","uploadDate":"2020-05-07T09:00:00Z"},{"@type":"VideoObject","identifier":"short_clip1","uploadDate":"2026-11-23T09:00:00Z"}"#;
-    assert_eq!(page_for(bare_identifier).published_date.as_deref(), Some("2026-11-23T09:00:00Z"));
+    assert_eq!(
+        page_for(bare_identifier).published_date.as_deref(),
+        Some("2026-11-23T09:00:00Z")
+    );
 
     // Only another video's object: no date. Two objects for this video that disagree: no date.
     let other_only = r#"{"@type":"VideoObject","embedUrl":"https://www.youtube.com/embed/other_clip1","uploadDate":"2020-05-07T09:00:00Z"}"#;

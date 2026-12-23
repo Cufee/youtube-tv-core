@@ -80,11 +80,51 @@ fn hls_chooses_the_default_audio_and_skips_broken_ranges() {
     assert_eq!(master["ok"], true, "{master}");
     let master_text = master["result"]["master"].as_str().unwrap();
     let media = master["result"]["media"].as_array().unwrap();
+    let english_rendition = master_text
+        .lines()
+        .find(|line| line.starts_with("#EXT-X-MEDIA") && line.contains("NAME=\"English\""))
+        .expect("English is an audio rendition");
     assert!(
-        media[0]["content"].as_str().unwrap().contains("140.mp4"),
-        "default English audio chosen: {}",
-        media[0]["content"]
+        english_rendition.contains("DEFAULT=YES"),
+        "{english_rendition}"
     );
+    let german_rendition = master_text
+        .lines()
+        .find(|line| line.starts_with("#EXT-X-MEDIA") && line.contains("NAME=\"German\""))
+        .expect("German is an audio rendition");
+    assert!(
+        german_rendition.contains("DEFAULT=NO"),
+        "{german_rendition}"
+    );
+    assert!(
+        german_rendition.contains("LANGUAGE=\"de\""),
+        "{german_rendition}"
+    );
+    let english_name = english_rendition
+        .split("URI=\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap();
+    let english_media = media
+        .iter()
+        .find(|item| item["name"] == english_name)
+        .unwrap();
+    assert!(
+        english_media["content"]
+            .as_str()
+            .unwrap()
+            .contains("140.mp4"),
+        "default English audio chosen: {}",
+        english_media["content"]
+    );
+    // Both audio tracks are offered.
+    let audio_renditions = master_text
+        .lines()
+        .filter(|line| line.starts_with("#EXT-X-MEDIA"))
+        .count();
+    assert_eq!(audio_renditions, 2, "{master_text}");
     let names = media
         .iter()
         .map(|item| item["name"].as_str().unwrap().to_string())
