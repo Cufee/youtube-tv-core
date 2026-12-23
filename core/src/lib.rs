@@ -17,6 +17,7 @@ pub mod metadata;
 pub mod playback;
 pub mod probe;
 pub mod resolve;
+mod sabr;
 pub mod script;
 pub mod sidx;
 pub mod solver;
@@ -24,8 +25,7 @@ pub mod urls;
 
 pub use error::{Error, Result};
 
-/// The TV client this crate presents itself as. The older client is the one YouTube still
-/// answers with account streams.
+/// The TV client used for browsing, metadata, and the direct-file playback fallback.
 pub const CLIENT_NAME: &str = "TVHTML5";
 pub const CLIENT_VERSION: &str = "5.20260901";
 pub const CLIENT_NUMBER: &str = "7";

@@ -547,77 +547,25 @@ pub fn parse_player_with_id(value: &Value, fallback_id: Option<&str>) -> Result<
     };
     let duration = duration(details, microformat, value);
     let mut formats = Vec::new();
-    for (content, list) in [
-        ("progressive", &value["streamingData"]["formats"]),
-        ("", &value["streamingData"]["adaptiveFormats"]),
-    ] {
-        for format in list.as_array().cloned().unwrap_or_default() {
-            let direct = format["url"].as_str();
-            let cipher = cipher(&format["signatureCipher"]);
-            if direct.is_none() && cipher.is_none() {
-                continue;
+    // The progressive file in a SABR answer is independently gated. Its signature
+    // and n values have no bearing on the loopback delivery's media.
+    let delivered = value["delivery_transport"] == "sabr"
+        && value["delivery_manifest_url"].is_string()
+        && value["delivery_manifest_url"] == value["streamingData"]["hlsManifestUrl"];
+    let lists = if delivered {
+        [("", &value["delivery_formats"]), ("", &Value::Null)]
+    } else {
+        [
+            ("progressive", &value["streamingData"]["formats"]),
+            ("", &value["streamingData"]["adaptiveFormats"]),
+        ]
+    };
+    for (content, list) in lists {
+        for raw in list.as_array().into_iter().flatten() {
+            let format = stream_format(raw, content);
+            if format.url.is_some() || format.cipher.is_some() {
+                formats.push(format);
             }
-            let mime_type = format["mimeType"].as_str().unwrap_or("").to_string();
-            let content = if content.is_empty() {
-                if mime_type.starts_with("audio") {
-                    "audio_only"
-                } else {
-                    "video_only"
-                }
-            } else {
-                content
-            };
-            let expires_at = cipher
-                .as_ref()
-                .and_then(|cipher| crate::urls::expire(&cipher.url))
-                .or_else(|| direct.and_then(crate::urls::expire));
-            formats.push(StreamFormat {
-                itag: format["itag"]
-                    .as_i64()
-                    .map(|itag| itag.to_string())
-                    .unwrap_or_default(),
-                url: direct.map(str::to_string),
-                cipher,
-                mime_type: mime_type.clone(),
-                width: format["width"].as_i64(),
-                height: format["height"].as_i64(),
-                fps: format["fps"].as_f64(),
-                bitrate: format["bitrate"].as_i64(),
-                average_bitrate: format["averageBitrate"].as_i64(),
-                approx_duration_ms: number(&format["approxDurationMs"]),
-                audio_sample_rate: number(&format["audioSampleRate"]).map(|value| value as u32),
-                audio_channels: format["audioChannels"].as_i64().map(|value| value as u32),
-                init_range: byte_range(&format["initRange"]),
-                index_range: byte_range(&format["indexRange"]),
-                content_length: number(&format["contentLength"])
-                    .map(|value| value as i64)
-                    .or_else(|| {
-                        direct
-                            .and_then(|url| Url::parse(url).ok())
-                            .and_then(|url| {
-                                url.query_pairs()
-                                    .find(|(key, _)| key == "clen")?
-                                    .1
-                                    .parse::<u64>()
-                                    .ok()
-                            })
-                            .map(|value| value as i64)
-                    }),
-                codecs: codecs(&mime_type),
-                content: content.to_string(),
-                is_drc: format["isDrc"].as_bool().unwrap_or(false),
-                color_transfer: format["colorInfo"]["transferCharacteristics"]
-                    .as_str()
-                    .map(str::to_string),
-                drm_families: format["drmFamilies"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|family| family.as_str().map(str::to_string))
-                    .collect(),
-                audio_track: audio_track(&format),
-                expires_at,
-            });
         }
     }
 
@@ -663,7 +611,10 @@ pub fn parse_player_with_id(value: &Value, fallback_id: Option<&str>) -> Result<
     let content_kind = content_kind(is_live_content, is_live, is_upcoming, microformat, &formats);
     let is_private =
         details["isPrivate"].as_bool().unwrap_or(false) || private_refusal(&playability);
-    let expires_at = expiry(value, &formats);
+    let mut expires_at = expiry(value, &formats);
+    if delivered && let Some(expiry) = value["delivery_expires_at"].as_u64() {
+        expires_at = Some(expires_at.map_or(expiry, |old| old.min(expiry)));
+    }
     Ok(Playback {
         video_id,
         duration_seconds: duration,
@@ -711,6 +662,73 @@ pub fn parse_player_with_id(value: &Value, fallback_id: Option<&str>) -> Result<
         sources: vec!["player".into()],
         warnings: Vec::new(),
     })
+}
+
+/// SABR adaptive tracks carry the same metadata as file formats, without per-track URLs.
+pub(crate) fn stream_format(format: &Value, content: &str) -> StreamFormat {
+    let direct = format["url"].as_str();
+    let cipher = cipher(&format["signatureCipher"]);
+    let mime_type = format["mimeType"].as_str().unwrap_or("").to_string();
+    let content = if content.is_empty() {
+        if mime_type.starts_with("audio") {
+            "audio_only"
+        } else {
+            "video_only"
+        }
+    } else {
+        content
+    };
+    let expires_at = cipher
+        .as_ref()
+        .and_then(|cipher| crate::urls::expire(&cipher.url))
+        .or_else(|| direct.and_then(crate::urls::expire));
+    StreamFormat {
+        itag: format["itag"]
+            .as_i64()
+            .map(|itag| itag.to_string())
+            .unwrap_or_default(),
+        url: direct.map(str::to_string),
+        cipher,
+        mime_type: mime_type.clone(),
+        width: format["width"].as_i64(),
+        height: format["height"].as_i64(),
+        fps: format["fps"].as_f64(),
+        bitrate: format["bitrate"].as_i64(),
+        average_bitrate: format["averageBitrate"].as_i64(),
+        approx_duration_ms: number(&format["approxDurationMs"]),
+        audio_sample_rate: number(&format["audioSampleRate"]).map(|value| value as u32),
+        audio_channels: format["audioChannels"].as_i64().map(|value| value as u32),
+        init_range: byte_range(&format["initRange"]),
+        index_range: byte_range(&format["indexRange"]),
+        content_length: number(&format["contentLength"])
+            .map(|value| value as i64)
+            .or_else(|| {
+                direct
+                    .and_then(|url| Url::parse(url).ok())
+                    .and_then(|url| {
+                        url.query_pairs()
+                            .find(|(key, _)| key == "clen")?
+                            .1
+                            .parse::<u64>()
+                            .ok()
+                    })
+                    .map(|value| value as i64)
+            }),
+        codecs: codecs(&mime_type),
+        content: content.to_string(),
+        is_drc: format["isDrc"].as_bool().unwrap_or(false),
+        color_transfer: format["colorInfo"]["transferCharacteristics"]
+            .as_str()
+            .map(str::to_string),
+        drm_families: format["drmFamilies"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|family| family.as_str().map(str::to_string))
+            .collect(),
+        audio_track: audio_track(format),
+        expires_at,
+    }
 }
 
 /// The kind from a player answer or watch page: stream, short, movie, video or unknown.

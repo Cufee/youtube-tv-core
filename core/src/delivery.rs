@@ -5,16 +5,15 @@
 //! makes a player pick a low rendition first. The core instead serves its own HLS master from a
 //! loopback origin, built from the streams' metadata alone: an audio group with every audio
 //! track as its own rendition, and every video rendition ordered best first (height, then
-//! codec, frame rate and bitrate). Each media playlist is a single byte-range segment of the
-//! stream's own address, so the player fetches the media straight from YouTube with the ranges
-//! and headers the answer carries, and the origin only answers two small playlist requests.
+//! codec, frame rate and bitrate). Direct streams use HTTP byte ranges at the original
+//! address. For SABR the origin serves the individual fragments returned by the media server.
 //! No stream is muxed or re-encoded, so the picture and sound are exactly YouTube's.
 
 use crate::auth::{Config, agent_for};
 use crate::error::{Error, Result};
 use crate::innertube::Playback;
-use crate::sidx;
-use std::collections::{BTreeSet, HashMap};
+use crate::{sabr, sidx};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -36,12 +35,14 @@ const RANGE_PAUSE: Duration = Duration::from_millis(150);
 struct Stream {
     itag: String,
     url: String,
+    sabr: Option<Arc<sabr::Track>>,
     init_start: u64,
     init_end: u64,
     index_start: u64,
     index_end: u64,
     content_length: u64,
     codecs: String,
+    video_range: Option<&'static str>,
     width: Option<i64>,
     height: Option<i64>,
     fps: Option<f64>,
@@ -93,6 +94,7 @@ struct Streams {
 /// One delivery: the streams it serves and when its origin forgets them.
 struct Delivery {
     playback: Playback,
+    sabr: Option<sabr::Session>,
     /// Whether the playback's `n`/signature challenges still need solving before its addresses
     /// serve. An answer from `player` carries them raw; an already-resolved playback does not.
     resolve: bool,
@@ -318,6 +320,9 @@ fn master_playlist(streams: &Streams, base: &str) -> String {
         {
             attributes.push(format!("FRAME-RATE={fps:.3}"));
         }
+        if let Some(range) = stream.video_range {
+            attributes.push(format!("VIDEO-RANGE={range}"));
+        }
         attributes.push(format!(
             "CODECS=\"{},{}\"",
             stream.codecs, default_audio.codecs
@@ -421,6 +426,13 @@ fn choose_streams(playback: &Playback, av1: bool) -> Option<(Vec<Stream>, Vec<St
             audio.push(stream);
         }
     }
+    rank_streams(video, audio)
+}
+
+fn rank_streams(
+    mut video: Vec<Stream>,
+    mut audio: Vec<Stream>,
+) -> Option<(Vec<Stream>, Vec<Stream>)> {
     // Best first: height, then the codec every Apple player decodes, then frame rate and
     // bitrate. One entry per height and codec family, so the master is a ladder.
     video.sort_by(|left, right| {
@@ -443,6 +455,7 @@ fn choose_streams(playback: &Playback, av1: bool) -> Option<(Vec<Stream>, Vec<St
         seen.insert((
             stream.height.unwrap_or(0),
             stream.codecs.split('.').next().unwrap_or("").to_string(),
+            stream.video_range.unwrap_or("SDR"),
         ))
     });
     // The declared default track first, then the original, non-dubbed, non-DRC, then
@@ -487,13 +500,19 @@ fn is_http_url(url: &str) -> bool {
 }
 
 fn stream_of(format: &crate::innertube::StreamFormat, url: &str) -> Option<Stream> {
+    if !is_http_url(url) {
+        return None;
+    }
+    let mut stream = stream_metadata(format)?;
+    stream.url = url.to_string();
+    Some(stream)
+}
+
+fn stream_metadata(format: &crate::innertube::StreamFormat) -> Option<Stream> {
     // Only fragmented MP4 can be served as byte ranges: WebM (VP9) is not. The address must
     // be one a player can actually open, and the index must follow the init with at least one
     // byte of media after it.
     if !format.mime_type.starts_with("video/mp4") && !format.mime_type.starts_with("audio/mp4") {
-        return None;
-    }
-    if !is_http_url(url) {
         return None;
     }
     let (init_start, init_end) = range(&format.init_range)?;
@@ -526,13 +545,20 @@ fn stream_of(format: &crate::innertube::StreamFormat, url: &str) -> Option<Strea
     let track = format.audio_track.as_ref();
     Some(Stream {
         itag: format.itag.clone(),
-        url: url.to_string(),
+        url: String::new(),
+        sabr: None,
         init_start,
         init_end,
         index_start,
         index_end,
         content_length,
         codecs,
+        video_range: match format.color_transfer.as_deref() {
+            Some("COLOR_TRANSFER_CHARACTERISTICS_SMPTEST2084") => Some("PQ"),
+            Some("COLOR_TRANSFER_CHARACTERISTICS_ARIB_STD_B67") => Some("HLG"),
+            Some("COLOR_TRANSFER_CHARACTERISTICS_BT709") => Some("SDR"),
+            _ => None,
+        },
         width: format.width,
         height: format.height,
         fps: format.fps,
@@ -560,7 +586,7 @@ fn has_candidates(playback: &Playback, av1: bool) -> bool {
         if !format.mime_type.starts_with("video/mp4") && !format.mime_type.starts_with("audio/mp4") {
             continue;
         }
-        let Some(stream) = stream_of(format, "https://candidate.example/stream") else {
+        let Some(stream) = stream_metadata(format) else {
             continue;
         };
         if format.content == "video_only" {
@@ -677,6 +703,24 @@ pub fn start(
     if challenged && !resolve {
         return None;
     }
+    register(
+        playback,
+        resolve,
+        av1,
+        challenged,
+        choose_streams(playback, av1),
+        None,
+    )
+}
+
+fn register(
+    playback: &Playback,
+    resolve: bool,
+    av1: bool,
+    challenged: bool,
+    ladder: Option<(Vec<Stream>, Vec<Stream>)>,
+    sabr: Option<sabr::Session>,
+) -> Option<(String, Option<i64>, Option<f64>, u64)> {
     let server = server()?;
     let token = format!(
         "{:x}{:x}",
@@ -690,11 +734,11 @@ pub fn start(
     // The ladder is cached only when its addresses are already final: a challenged answer's
     // raw addresses still carry `n`/signature and must not be served before `resolve` solves
     // them. The hints come from the same selection either way.
-    let ladder = choose_streams(playback, av1);
     let cached = if challenged { None } else { ladder.clone() };
     let now = now_secs();
     let delivery = Arc::new(Delivery {
         playback: playback.clone(),
+        sabr,
         resolve,
         streams: Mutex::new(cached.map(|(video, audio)| Arc::new(Streams { video, audio }))),
         fragments: Mutex::new(HashMap::new()),
@@ -744,6 +788,247 @@ pub fn start(
     ))
 }
 
+/// Register the adaptive formats which have no individual file addresses. A native
+/// caller gets a verified delivery. A host with its own script engine supplies the
+/// solved values to probe, which primes both tracks before returning success.
+pub(crate) fn attach_sabr(
+    answer: &mut serde_json::Value,
+    config: &Config,
+    video_id: &str,
+    timestamp: i64,
+    av1: bool,
+    mode: sabr::Mode,
+) -> Result<()> {
+    let unavailable = || Error::InvalidResponse("No playable SABR video and audio pair.".into());
+    let mut session = sabr::Session::new(answer, video_id)?;
+    let mut playback = crate::playback::parse_player_with_id(answer, Some(video_id))?;
+    if playback.is_live
+        || playback
+            .duration_seconds
+            .is_none_or(|seconds| seconds <= 0.0)
+    {
+        return Err(unavailable());
+    }
+    let streaming = &answer["streamingData"];
+    let source = streaming["serverAbrStreamingUrl"]
+        .as_str()
+        .ok_or_else(unavailable)?;
+    let mut video = Vec::new();
+    let mut audio = Vec::new();
+    let mut vp9 = Vec::new();
+    let mut audio_files = Vec::new();
+    for raw in streaming["adaptiveFormats"]
+        .as_array()
+        .ok_or_else(unavailable)?
+    {
+        let format = crate::playback::stream_format(raw, "");
+        if !format.drm_families.is_empty() || raw["drmTrackType"].is_string() {
+            continue;
+        }
+        // VP9 stays outside the fragmented MP4 playlist. MPV can open it
+        // alongside a separately seekable AAC track on TVs without AV1.
+        if format.mime_type.starts_with("video/webm")
+            && format
+                .codecs
+                .as_deref()
+                .is_some_and(|c| c.starts_with("vp9") || c.starts_with("vp09"))
+            && let Some((0, init_end)) = range(&format.init_range)
+            && let Some((start, end)) = range(&format.index_range)
+            && init_end.checked_add(1) == Some(start)
+            && let Some(length) = format.content_length.filter(|&n| n > 0)
+            && let Some(track) = sabr::Track::new(raw, start, end, length as u64)
+        {
+            vp9.push((Arc::new(track), raw));
+            continue;
+        }
+        let Some(mut stream) = stream_metadata(&format) else {
+            continue;
+        };
+        if stream.init_start != 0
+            || stream.init_end + 1 != stream.index_start
+            || (!av1 && stream.codecs.starts_with("av01"))
+        {
+            continue;
+        }
+        let Some(track) = sabr::Track::new(
+            raw,
+            stream.index_start,
+            stream.index_end,
+            stream.content_length,
+        ) else {
+            continue;
+        };
+        stream.sabr = Some(Arc::new(track));
+        if format.content == "video_only" {
+            video.push(stream);
+        } else {
+            audio_files.push((stream.sabr.clone().ok_or_else(unavailable)?, raw));
+            audio.push(stream);
+        }
+    }
+    let (video, audio) = rank_streams(video, audio).ok_or_else(unavailable)?;
+    let mut files = Vec::new();
+    let needs_vp9 = vp9.iter().any(|(_, raw)| {
+        raw["height"].as_i64() > video[0].height
+            || raw["colorInfo"]["transferCharacteristics"]
+                .as_str()
+                .is_some_and(|c| c.ends_with("SMPTEST2084") || c.ends_with("ARIB_STD_B67"))
+    }) || video
+        .iter()
+        .any(|s| matches!(s.video_range, Some("PQ" | "HLG")));
+    if needs_vp9 && !vp9.is_empty() {
+        for (track, raw) in vp9.into_iter().chain(audio_files) {
+            session.files.push(track);
+            let mut file = raw.clone();
+            if let Some(fields) = file.as_object_mut() {
+                fields.remove("signatureCipher");
+                fields.remove("cipher");
+            }
+            files.push(file);
+        }
+    }
+    let challenges = if mode == sabr::Mode::Host {
+        crate::urls::n_values(source)
+    } else {
+        session.solve(config, timestamp)?;
+        session.prime(
+            video[0].sabr.as_deref().ok_or_else(unavailable)?,
+            audio[0].sabr.as_deref().ok_or_else(unavailable)?,
+            &BTreeMap::new(),
+        )?;
+        Vec::new()
+    };
+    if let Some(expiry) = crate::urls::expire(source) {
+        playback.expires_at = Some(playback.expires_at.map_or(expiry, |old| old.min(expiry)));
+    }
+    playback.formats.clear();
+    let (url, height, fps, expires) = register(
+        &playback,
+        false,
+        av1,
+        false,
+        Some((video, audio)),
+        Some(session),
+    )
+    .ok_or_else(unavailable)?;
+    let base = url.strip_suffix("/master.m3u8").ok_or_else(unavailable)?;
+    for (id, file) in files.iter_mut().enumerate() {
+        file["url"] = serde_json::json!(format!("{base}/files/{id}"));
+    }
+    publish(answer, av1, url, height, fps, expires);
+    answer["delivery_formats"] = serde_json::Value::Array(files);
+    answer["delivery_transport"] = serde_json::json!("sabr");
+    answer["delivery_n"] = serde_json::json!(challenges);
+    Ok(())
+}
+
+/// A SABR probe checks complete audio and video media, never just the local master.
+pub(crate) fn prime_sabr(
+    manifest: &str,
+    video_id: &str,
+    n: &BTreeMap<String, String>,
+) -> Option<Result<String>> {
+    let token = token_of(manifest)?;
+    let server = server()?;
+    if manifest != format!("{}/master.m3u8", server.base(token)) {
+        return None;
+    }
+    let delivery = server.deliveries.lock().ok()?.get(token)?.clone();
+    let session = delivery.sabr.as_ref()?;
+    let now = now_secs();
+    if !delivery.is_alive(now) || video_id != delivery.playback.video_id {
+        return Some(Err(Error::InvalidInput(
+            "Expired or mismatched SABR delivery.".into(),
+        )));
+    }
+    delivery.touch(now);
+    let streams = delivery.streams()?;
+    let video = streams.video.first()?;
+    let audio = streams.audio.first()?;
+    Some(
+        session
+            .prime(video.sabr.as_deref()?, audio.sabr.as_deref()?, n)
+            .map(|_| video.itag.clone()),
+    )
+}
+
+fn sabr_reply(session: &sabr::Session, streams: &Streams, base: &str, resource: &str) -> Reply {
+    let missing = || Reply::text(404, "Not Found", "text/plain", b"");
+    let unavailable = || Reply::text(503, "Service Unavailable", "text/plain", b"");
+    let (name, part) = if let Some(name) = resource.strip_suffix(".m3u8") {
+        (name, None)
+    } else if let Some((name, part)) = resource.split_once('/') {
+        (name, Some(part))
+    } else {
+        return missing();
+    };
+    let (video, audio) = if let Some(itag) = name.strip_prefix('v') {
+        let Some(video) = streams
+            .video
+            .iter()
+            .find(|s| s.itag == itag)
+            .and_then(|s| s.sabr.as_deref())
+        else {
+            return missing();
+        };
+        (Some(video), streams.audio[0].sabr.as_deref())
+    } else if let Some(i) = name.strip_prefix('a').and_then(|s| s.parse::<usize>().ok()) {
+        (None, streams.audio.get(i).and_then(|s| s.sabr.as_deref()))
+    } else {
+        return missing();
+    };
+    let Some(audio) = audio else { return missing() };
+    let Ok(index) = session.index(video, audio) else {
+        return unavailable();
+    };
+    let body = match part {
+        None => {
+            let prefix = format!("{base}/{name}");
+            let target = index
+                .fragments
+                .iter()
+                .map(|f| f.duration)
+                .fold(1.0f64, f64::max)
+                .ceil() as u64;
+            let mut text = format!(
+                "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:{target}\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-MAP:URI=\"{prefix}/init.mp4\"\n"
+            );
+            for (i, fragment) in index.fragments.iter().enumerate() {
+                text.push_str(&format!(
+                    "#EXTINF:{:.6},\n{prefix}/{i}.m4s\n",
+                    fragment.duration
+                ));
+            }
+            text.push_str("#EXT-X-ENDLIST\n");
+            return Reply::text(200, "OK", "application/vnd.apple.mpegurl", text.as_bytes());
+        }
+        Some("init.mp4") => index.init.clone(),
+        Some(part) => {
+            let Some(i) = part
+                .strip_suffix(".m4s")
+                .and_then(|s| s.parse::<usize>().ok())
+                .filter(|i| *i < index.fragments.len())
+            else {
+                return missing();
+            };
+            let Ok(data) = session.segment(video, audio, i) else {
+                return unavailable();
+            };
+            data
+        }
+    };
+    Reply {
+        status: 200,
+        reason: "OK",
+        content_type: if video.is_some() {
+            "video/mp4"
+        } else {
+            "audio/mp4"
+        },
+        body,
+    }
+}
+
 /// The state of one delivery address: whether the origin still serves it and when it forgets
 /// it.
 pub fn status(url: &str) -> (bool, Option<u64>) {
@@ -784,7 +1069,12 @@ pub fn source_asset(manifest_url: &str) -> Option<(Option<String>, String)> {
         .and_then(|deliveries| deliveries.get(token).cloned())?;
     let streams = delivery.streams()?;
     let stream = streams.video.first()?;
-    Some(((!stream.itag.is_empty()).then(|| stream.itag.clone()), stream.url.clone()))
+    let url = if delivery.sabr.is_some() {
+        format!("{}/v{}/0.m4s", server.base(token), stream.itag)
+    } else {
+        stream.url.clone()
+    };
+    Some(((!stream.itag.is_empty()).then(|| stream.itag.clone()), url))
 }
 
 /// The delivery token in an origin address, when the address names one.
@@ -811,6 +1101,17 @@ pub fn attach(answer: &mut serde_json::Value, av1: bool) {
     let Some((url, max_height, max_fps, expires_at)) = start(&playback, true, av1) else {
         return;
     };
+    publish(answer, av1, url, max_height, max_fps, expires_at);
+}
+
+fn publish(
+    answer: &mut serde_json::Value,
+    av1: bool,
+    url: String,
+    max_height: Option<i64>,
+    max_fps: Option<f64>,
+    expires_at: u64,
+) {
     let Some(object) = answer.as_object_mut() else {
         return;
     };
@@ -869,11 +1170,61 @@ fn handle(mut stream: TcpStream, server: &Arc<Server>) -> std::io::Result<()> {
     let method = parts.next().unwrap_or("");
     let target = parts.next().unwrap_or("/");
     let path = target.split('?').next().unwrap_or("/");
-    let reply = if method != "GET" {
-        Reply::text(405, "Method Not Allowed", "text/plain", b"")
-    } else {
-        route(server, path)
+    if !matches!(method, "GET" | "HEAD") {
+        return write_reply(
+            &mut stream,
+            Reply::text(405, "Method Not Allowed", "text/plain", b""),
+        );
+    }
+    let Some((token, resource)) = path.strip_prefix("/d/").and_then(|p| p.split_once('/')) else {
+        return write_reply(
+            &mut stream,
+            Reply::text(404, "Not Found", "text/plain", b""),
+        );
     };
+    let delivery = server
+        .deliveries
+        .lock()
+        .ok()
+        .and_then(|items| items.get(token).cloned());
+    let Some(delivery) = delivery else {
+        return write_reply(
+            &mut stream,
+            Reply::text(404, "Not Found", "text/plain", b""),
+        );
+    };
+    let now = now_secs();
+    if !delivery.is_alive(now) {
+        return write_reply(&mut stream, Reply::text(410, "Gone", "text/plain", b""));
+    }
+    delivery.touch(now);
+    let Some(streams) = delivery.streams() else {
+        return write_reply(
+            &mut stream,
+            Reply::text(503, "Service Unavailable", "text/plain", b""),
+        );
+    };
+    if let Some(id) = resource
+        .strip_prefix("files/")
+        .and_then(|s| s.parse::<usize>().ok())
+        && let Some(session) = &delivery.sabr
+        && let Some(track) = session.files.get(id)
+        && let Some(audio) = streams.audio.first().and_then(|s| s.sabr.as_deref())
+    {
+        let range = lines
+            .filter_map(|line| line.split_once(':'))
+            .find(|(name, _)| name.eq_ignore_ascii_case("Range"))
+            .map(|(_, value)| value.trim());
+        stream.set_write_timeout(Some(Duration::from_secs(30)))?;
+        return session.write_file(&mut stream, track, audio, range, method == "HEAD");
+    }
+    if method == "HEAD" {
+        return write_reply(
+            &mut stream,
+            Reply::text(405, "Method Not Allowed", "text/plain", b""),
+        );
+    }
+    let reply = route(server, &delivery, &streams, token, resource);
     write_reply(&mut stream, reply)
 }
 
@@ -881,7 +1232,7 @@ struct Reply {
     status: u16,
     reason: &'static str,
     content_type: &'static str,
-    body: Vec<u8>,
+    body: Arc<Vec<u8>>,
 }
 
 impl Reply {
@@ -890,7 +1241,7 @@ impl Reply {
             status,
             reason,
             content_type,
-            body: body.to_vec(),
+            body: Arc::new(body.to_vec()),
         }
     }
 }
@@ -908,35 +1259,22 @@ fn write_reply(stream: &mut TcpStream, reply: Reply) -> std::io::Result<()> {
     stream.flush()
 }
 
-fn route(server: &Arc<Server>, path: &str) -> Reply {
-    let Some(rest) = path.strip_prefix("/d/") else {
-        return Reply::text(404, "Not Found", "text/plain", b"");
-    };
-    let Some((token, resource)) = rest.split_once('/') else {
-        return Reply::text(404, "Not Found", "text/plain", b"");
-    };
-    let delivery = server
-        .deliveries
-        .lock()
-        .ok()
-        .and_then(|deliveries| deliveries.get(token).cloned());
-    let Some(delivery) = delivery else {
-        return Reply::text(404, "Not Found", "text/plain", b"");
-    };
-    let now = now_secs();
-    if !delivery.is_alive(now) {
-        return Reply::text(410, "Gone", "text/plain", b"");
-    }
-    delivery.touch(now);
-    let Some(streams) = delivery.streams() else {
-        return Reply::text(503, "Service Unavailable", "text/plain", b"");
-    };
+fn route(
+    server: &Server,
+    delivery: &Delivery,
+    streams: &Streams,
+    token: &str,
+    resource: &str,
+) -> Reply {
     let base = server.base(token);
     let duration = delivery.playback.duration_seconds.unwrap_or(1.0).max(1.0);
     let playlist = "application/vnd.apple.mpegurl";
     if resource == "master.m3u8" {
-        let text = master_playlist(&streams, &base);
+        let text = master_playlist(streams, &base);
         return Reply::text(200, "OK", playlist, text.as_bytes());
+    }
+    if let Some(session) = &delivery.sabr {
+        return sabr_reply(session, streams, &base, resource);
     }
     if let Some(index) = resource
         .strip_prefix('a')
@@ -1067,12 +1405,14 @@ mod tests {
         let stream = Stream {
             itag: "137".into(),
             url: "https://v.example/137".into(),
+            sabr: None,
             init_start: 0,
             init_end: 699,
             index_start: 700,
             index_end: 1699,
             content_length: 10_000_000,
             codecs: "avc1.640028".into(),
+            video_range: None,
             width: Some(1920),
             height: Some(1080),
             fps: Some(30.0),
@@ -1137,6 +1477,7 @@ mod tests {
         let now = 1_000_000u64;
         let make = |expires_at: u64, source_expires_at: Option<u64>, last_used: u64| Delivery {
             playback: playback.clone(),
+            sabr: None,
             resolve: false,
             streams: Mutex::new(None),
             fragments: Mutex::new(HashMap::new()),

@@ -1,6 +1,6 @@
 [package]
 name = "youtube_tv_core"
-version = "0.10.9"
+version = "0.11.0"
 edition = "2024"
 license = "MIT"
 description = "Portable YouTube TV authentication and InnerTube protocol core"
@@ -17,6 +17,7 @@ rquickjs = { version = "0.15", features = ["bindgen"] }
 # dependency (not only a [patch]) so dependents of this crate get the vendored copy too.
 ureq = { version = "2", path = "../third_party/ureq", default-features = false, features = ["tls", "json", "gzip"] }
 url = "2"
+prost = "0.14"
 
 [patch.crates-io]
 ureq = { path = "../third_party/ureq" }

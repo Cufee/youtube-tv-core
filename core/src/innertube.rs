@@ -1,6 +1,7 @@
 use crate::auth::{Config, agent_for};
 use crate::deadline;
 use crate::error::{Error, Result};
+use crate::sabr;
 use crate::{CLIENT_NAME, CLIENT_NUMBER, CLIENT_SCREEN, CLIENT_VERSION, Credential, USER_AGENT};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -29,15 +30,16 @@ pub fn accounts_list(config: &Config, credential: &Credential) -> Result<Value> 
     )
 }
 
-/// Asks for a video as the authenticated TV client. The player request stays direct even
-/// when a proxy is configured.
-fn authenticated_player(
+/// Asks for a video as the TV client. The player request stays direct even when
+/// a proxy is configured. Public media retries never carry an account.
+fn tv_player(
     config: &Config,
-    credential: &Credential,
+    credential: Option<&Credential>,
     video_id: &str,
     visitor_data: &str,
     signature_timestamp: i64,
     html5_preference: &str,
+    version: &str,
 ) -> Result<Value> {
     let body = json!({
         "videoId": video_id,
@@ -48,16 +50,16 @@ fn authenticated_player(
             "signatureTimestamp": signature_timestamp,
         }},
     });
-    let body_with_context = request_body(&body, visitor_data, CLIENT_VERSION, USER_AGENT);
+    let body_with_context = request_body(&body, visitor_data, version, USER_AGENT);
     let profile = ClientProfile {
         number: CLIENT_NUMBER,
-        version: CLIENT_VERSION,
+        version,
         user_agent: USER_AGENT,
         referer: Some("https://www.youtube.com/tv"),
     };
     send(
         config,
-        Some(credential),
+        credential,
         "player",
         &body_with_context,
         visitor_data,
@@ -66,15 +68,48 @@ fn authenticated_player(
     )
 }
 
+/// A host whose anonymous VOD did not serve can retry once over TV SABR.
+/// Keep this separate from the direct path so working public streams pay
+/// neither a script fetch nor an additional media probe.
+pub(crate) fn anonymous_sabr(
+    config: &Config,
+    video_id: &str,
+    visitor_data: &str,
+    timestamp: i64,
+    html5_preference: &str,
+    av1: bool,
+    mode: sabr::Mode,
+) -> Result<Value> {
+    let (timestamp, script) = tv_timestamp(config, timestamp);
+    let mut answer = tv_player(
+        config,
+        None,
+        video_id,
+        visitor_data,
+        timestamp,
+        html5_preference,
+        sabr::CLIENT_VERSION,
+    )?;
+    if answer["playabilityStatus"]["status"] == "OK" {
+        crate::delivery::attach_sabr(&mut answer, config, video_id, timestamp, av1, mode)?;
+    }
+    finish_player(answer, USER_AGENT, false, timestamp, script, video_id, None)
+}
+
+fn tv_timestamp(config: &Config, supplied: i64) -> (i64, Option<crate::script::PlayerScript>) {
+    if supplied == 0
+        && let Ok(script) = crate::script::fetch_script(config, crate::script::Which::Downgraded)
+        && let Some(timestamp) = script.signature_timestamp
+    {
+        return (timestamp, Some(script));
+    }
+    (supplied, None)
+}
+
 /// Asks for a video with one optional stored credential.
 ///
-/// The default is the fast path: an anonymous answer first, which YouTube serves without a
-/// credential, a script timestamp or a player script, so a click reaches media at once. When
-/// the anonymous answer is gated (`LOGIN_REQUIRED`, or `OK` with no direct streams) and a
-/// credential is present, the core then asks the authenticated TV client, fetching the TV
-/// script timestamp when the host did not supply one. `signed_in: true` skips the anonymous
-/// attempt and asks the account first (the old behavior); a credential with `signed_in: false`
-/// is never used.
+/// A supplied credential selects the signed-in TV client, unless
+/// `signed_in` is `Some(false)`. Without a credential playback is anonymous.
 pub fn player(
     config: &Config,
     credential: Option<&Credential>,
@@ -85,11 +120,30 @@ pub fn player(
     signed_in: Option<bool>,
     delivery_av1: bool,
 ) -> Result<Value> {
-    let account = match credential {
-        Some(credential) if signed_in != Some(false) => Some(credential),
-        _ => None,
-    };
-    let fast_path = signed_in != Some(true);
+    player_with_sabr(
+        config,
+        credential.filter(|_| signed_in != Some(false)),
+        video_id,
+        visitor_data,
+        signature_timestamp,
+        html5_preference,
+        false,
+        Some(delivery_av1),
+        sabr::Mode::Native,
+    )
+}
+
+pub(crate) fn player_with_sabr(
+    config: &Config,
+    account: Option<&Credential>,
+    video_id: &str,
+    visitor_data: &str,
+    signature_timestamp: i64,
+    html5_preference: &str,
+    anonymous_first: bool,
+    delivery_av1: Option<bool>,
+    mode: sabr::Mode,
+) -> Result<Value> {
     let mut fetched_script = None;
     let mut signature_timestamp = signature_timestamp;
 
@@ -100,25 +154,57 @@ pub fn player(
         // A signed-in TV client must echo the timestamp inside the TV player script it will
         // be solved with. When the host did not supply one, the core fetches the downgraded
         // TV script and uses its timestamp; `resolve` then picks the script with that timestamp.
-        if *signature_timestamp == 0
-            && let Ok(script) = crate::script::fetch_script(config, crate::script::Which::Downgraded)
-            && let Some(timestamp) = script.signature_timestamp
+        (*signature_timestamp, *fetched_script) = tv_timestamp(config, *signature_timestamp);
+        let request = |version: &str| {
+            tv_player(
+                config,
+                Some(credential),
+                video_id,
+                visitor_data,
+                *signature_timestamp,
+                html5_preference,
+                version,
+            )
+        };
+        let Some(av1) = delivery_av1.filter(|_| mode != sabr::Mode::Disabled) else {
+            return request(CLIENT_VERSION);
+        };
+        let mut answer = match request(sabr::CLIENT_VERSION) {
+            Ok(answer) => answer,
+            Err(Error::Api {
+                status: Some(400), ..
+            }) => return request(CLIENT_VERSION),
+            Err(error) => return Err(error),
+        };
+        let streaming = &answer["streamingData"];
+        if answer["playabilityStatus"]["status"] != "OK"
+            || streaming["hlsManifestUrl"].is_string()
+            || !streaming["serverAbrStreamingUrl"].is_string()
         {
-            *signature_timestamp = timestamp;
-            *fetched_script = Some(script);
+            return Ok(answer);
         }
-        authenticated_player(
+        match crate::delivery::attach_sabr(
+            &mut answer,
             config,
-            credential,
             video_id,
-            visitor_data,
             *signature_timestamp,
-            html5_preference,
-        )
+            av1,
+            mode,
+        ) {
+            Ok(()) => Ok(answer),
+            Err(
+                error @ Error::Api {
+                    status: Some(401 | 403 | 429),
+                    ..
+                },
+            ) => Err(error),
+            Err(error) if deadline::expired() => Err(error),
+            Err(_) => request(CLIENT_VERSION),
+        }
     };
 
-    let (mut answer, user_agent, authenticated) = match (fast_path, account) {
-        // Fast path: anonymous first. No credential, no script, no timestamp.
+    let (answer, user_agent, authenticated) = match (anonymous_first, account) {
+        // The caller opted into asking anonymously before trying the account.
         (true, account) => {
             // An anonymous HTTP refusal (rate limit, server error, forbidden) can be about
             // the anonymous request rather than the video; the account is asked then too.
@@ -186,22 +272,13 @@ pub fn player(
                 }
             }
         }
-        // Explicit signed-in path: the account first, anonymous as the fallback when the
-        // account answer offers only streams that still need player-script work.
-        (false, Some(credential)) => {
-            let account_answer =
-                authenticated_answer(credential, &mut signature_timestamp, &mut fetched_script)?;
-            if has_direct_media(&account_answer) {
-                (account_answer, USER_AGENT, true)
-            } else {
-                match anonymous_player(config, video_id, visitor_data, html5_preference) {
-                    Ok(anonymous) if has_direct_media(&anonymous) => {
-                        (anonymous, ANONYMOUS_USER_AGENT, false)
-                    }
-                    _ => (account_answer, USER_AGENT, true),
-                }
-            }
-        }
+        // A transport fallback must not change the viewer. Preserve the signed-in
+        // verdict and let the host resolve any legacy account files.
+        (false, Some(credential)) => (
+            authenticated_answer(credential, &mut signature_timestamp, &mut fetched_script)?,
+            USER_AGENT,
+            true,
+        ),
         (false, None) => (
             anonymous_player(config, video_id, visitor_data, html5_preference)?,
             ANONYMOUS_USER_AGENT,
@@ -228,7 +305,7 @@ fn finish_player(
     signature_timestamp: i64,
     fetched_script: Option<crate::script::PlayerScript>,
     video_id: &str,
-    delivery_av1: bool,
+    delivery_av1: Option<bool>,
 ) -> Result<Value> {
     let received_at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -266,7 +343,11 @@ fn finish_player(
     // One manifest address a player opens directly, for a playback the core can mux. The
     // delivery is also named on `streamingData.hlsManifestUrl` and `playback.hls_manifest_url`
     // so a host that plays the answer's manifest gets the fast path without choosing it.
-    crate::delivery::attach(&mut answer, delivery_av1);
+    if let Some(av1) = delivery_av1
+        && answer["delivery_transport"] != "sabr"
+    {
+        crate::delivery::attach(&mut answer, av1);
+    }
     Ok(answer)
 }
 
@@ -322,13 +403,14 @@ pub fn player_for_metadata(
                 .ok()
                 .and_then(|script| script.signature_timestamp)
                 .unwrap_or(0);
-        match authenticated_player(
+        match tv_player(
             config,
-            credential,
+            Some(credential),
             video_id,
             visitor_data,
             signature_timestamp,
             "HTML5_PREF_WANTS",
+            CLIENT_VERSION,
         ) {
             Ok(answer) if !answer["videoDetails"].is_null() => {
                 let received_at = std::time::SystemTime::now()

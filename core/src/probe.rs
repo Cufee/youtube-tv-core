@@ -11,6 +11,7 @@ use crate::error::{Error, Result};
 use crate::hls;
 use crate::innertube::Playback;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 /// How long a 403 or 429 on a freshly issued address is retried before it counts as unserved.
@@ -134,6 +135,26 @@ pub fn probe(
     options: &hls::HlsOptions,
     retry: Duration,
 ) -> Result<Probe> {
+    probe_with_n(config, playback, options, retry, &BTreeMap::new())
+}
+
+pub(crate) fn probe_with_n(
+    config: &Config,
+    playback: &Playback,
+    options: &hls::HlsOptions,
+    retry: Duration,
+    n: &BTreeMap<String, String>,
+) -> Result<Probe> {
+    if let Some(url) = playback.hls_manifest_url.as_deref()
+        && let Some(result) = crate::delivery::prime_sabr(url, &playback.video_id, n)
+    {
+        let chosen = Chosen {
+            kind: "sabr",
+            itag: Some(result?),
+            url: url.to_owned(),
+        };
+        return Ok(finish(chosen, 200, 1, true));
+    }
     let Some(chosen) = choose(playback, options) else {
         return Ok(Probe {
             served: false,

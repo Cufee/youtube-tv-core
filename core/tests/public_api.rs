@@ -247,9 +247,145 @@ fn exchanged_credential_is_storable_and_usable_for_authenticated_player() {
 }
 
 #[test]
-fn player_defaults_to_the_anonymous_fast_path_with_a_credential() {
-    // A credential is present, but the default is anonymous first: one direct player
-    // request, no TV page or script fetch, and the answer is the anonymous one.
+fn sabr_preserves_quality_options_and_never_sends_an_account_for_guest_playback() {
+    let format = |itag: u32, mime: &str, height: u32| {
+        json!({
+            "itag": itag, "mimeType": mime, "height": height, "lastModified": "12345",
+            "width": 1920, "fps": 60, "bitrate": 123456, "approxDurationMs": "60000",
+            "initRange": {"start": "0", "end": "29"},
+            "indexRange": {"start": "30", "end": "139"}, "contentLength": "20000"
+        })
+    };
+    let mut hdr = format(701, "video/mp4; codecs=\"av01.0.13M.10\"", 2160);
+    hdr["colorInfo"] =
+        json!({"transferCharacteristics": "COLOR_TRANSFER_CHARACTERISTICS_SMPTEST2084"});
+    let answer = json!({
+        "playabilityStatus": {"status": "OK"},
+        "videoDetails": {"videoId": "demo", "lengthSeconds": "60"},
+        "playerConfig": {"mediaCommonConfig": {"mediaUstreamerRequestConfig": {
+            "videoPlaybackUstreamerConfig": "YWJj"
+        }}},
+        "streamingData": {
+            "serverAbrStreamingUrl": "https://r1.googlevideo.com/videoplayback?n=media",
+            "formats": [{"itag": 18, "url": "https://media.example.invalid/file?n=file"}],
+            "adaptiveFormats": [
+                hdr,
+                format(137, "video/mp4; codecs=\"avc1.640028\"", 1080),
+                format(315, "video/webm; codecs=\"vp9\"", 2160),
+                format(140, "audio/mp4; codecs=\"mp4a.40.2\"", 0)
+            ]
+        }
+    });
+    for anonymous in [true, false] {
+        let (base, receiver) = mock_server(vec![(200, answer.clone())]);
+        let result = call(json!({
+            "config": config(&base), "type": "player", "video_id": "demo",
+            "signature_timestamp": 20802, "anonymous_sabr": anonymous, "sabr": "host",
+            "credential": {"access_token": "stored-access", "expires_at": 1_900_000_000},
+            "delivery_av1": !anonymous
+        }));
+        let player = &result["result"];
+        assert_eq!(result["ok"], true, "{result}");
+        assert_eq!(player["authenticated"], !anonymous);
+        assert_eq!(player["delivery_transport"], "sabr");
+        assert_eq!(player["delivery_n"], json!(["media"]));
+        assert_eq!(
+            player["delivery_max_height"],
+            if anonymous { 1080 } else { 2160 }
+        );
+        assert_eq!(player["challenges"], json!([]));
+        let request = &received(&receiver, 1)[0];
+        assert_eq!(
+            request.contains("Authorization: Bearer stored-access"),
+            !anonymous
+        );
+        assert_eq!(
+            request_body(request)["context"]["client"]["clientName"],
+            "TVHTML5"
+        );
+        let master = player["delivery_manifest_url"].as_str().unwrap();
+        let base = master.strip_suffix("/master.m3u8").unwrap();
+        assert!(base.starts_with("http://127.0.0.1:"));
+        let formats = player["playback"]["formats"].as_array().unwrap();
+        assert_eq!(formats.len(), 2);
+        for (i, f) in formats.iter().enumerate() {
+            assert_eq!(f["url"], format!("{base}/files/{i}"));
+        }
+        let manifest = ureq::get(master).call().unwrap().into_string().unwrap();
+        assert_eq!(manifest.contains("VIDEO-RANGE=PQ"), !anonymous);
+        assert!(!manifest.contains("vp9"));
+        assert!(!manifest.contains("googlevideo.com"));
+        assert!(manifest.contains("avc1.640028"));
+    }
+}
+
+#[test]
+fn a_remote_proxy_can_keep_the_upstream_hls_manifest_and_skip_local_delivery() {
+    let upstream = "https://media.example.invalid/source.m3u8";
+    let (base, receiver) = mock_server(vec![(
+        200,
+        json!({
+            "playabilityStatus": {"status": "OK"},
+            "videoDetails": {"videoId": "demo", "lengthSeconds": "60"},
+            "streamingData": {"hlsManifestUrl": upstream, "adaptiveFormats": [
+                {"itag": 137, "url": "https://media.example.invalid/v", "mimeType": "video/mp4; codecs=\"avc1.640028\"",
+                 "initRange": {"start":"0","end":"99"}, "indexRange":{"start":"100","end":"199"}, "contentLength":"1000"},
+                {"itag": 140, "url": "https://media.example.invalid/a", "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+                 "initRange": {"start":"0","end":"99"}, "indexRange":{"start":"100","end":"199"}, "contentLength":"1000"}
+            ]}
+        }),
+    )]);
+    let result = call(json!({
+        "type": "player", "config": config(&base), "video_id": "demo",
+        "visitor_data": "test-visitor", "signed_in": false, "delivery": false
+    }));
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(
+        result["result"]["streamingData"]["hlsManifestUrl"],
+        upstream
+    );
+    assert_eq!(result["result"]["playback"]["hls_manifest_url"], upstream);
+    assert!(result["result"].get("delivery_manifest_url").is_none());
+    assert!(!received(&receiver, 1)[0].contains("Authorization:"));
+}
+
+#[test]
+fn player_defaults_to_the_account_and_explicit_sign_in_overrides_anonymous_first() {
+    for explicit in [false, true] {
+        let (base_url, receiver) = mock_server(vec![(
+            200,
+            json!({
+                "playabilityStatus": {"status": "OK"},
+                "videoDetails": {"videoId": "public-video", "lengthSeconds": "60"},
+                "streamingData": {"hlsManifestUrl": "https://media.example.invalid/master.m3u8"}
+            }),
+        )]);
+        let mut request = json!({
+            "type": "player",
+            "config": config(&base_url),
+            "credential": {"access_token": "stored-access", "expires_at": 1_900_000_000},
+            "signature_timestamp": 20802,
+            "video_id": "public-video"
+        });
+        if explicit {
+            request["signed_in"] = json!(true);
+            request["anonymous_first"] = json!(true);
+        }
+        let answer = call(request);
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert_eq!(answer["result"]["authenticated"], true);
+        let requests = received(&receiver, 1);
+        assert!(requests[0].starts_with("POST /youtubei/v1/player?"));
+        assert!(requests[0].contains("Authorization: Bearer stored-access"));
+        assert_eq!(
+            request_body(&requests[0])["context"]["client"]["clientName"],
+            "TVHTML5"
+        );
+    }
+}
+
+#[test]
+fn player_can_try_anonymous_first_with_a_credential() {
     let (base_url, receiver) = mock_server(vec![
         (200, json!({"responseContext": {"visitorData": "anonymous-visitor"}})),
         (
@@ -265,6 +401,7 @@ fn player_defaults_to_the_anonymous_fast_path_with_a_credential() {
         "type": "player",
         "config": config(&base_url),
         "credential": {"access_token": "stored-access", "expires_at": 1_900_000_000},
+        "anonymous_first": true,
         "video_id": "public-video"
     }));
     assert_eq!(answer["ok"], true, "{answer}");
@@ -282,8 +419,10 @@ fn player_defaults_to_the_anonymous_fast_path_with_a_credential() {
         request_body(&requests[1])["context"]["client"]["clientName"],
         "VISIONOS"
     );
+}
 
-    // `signed_in: false` never uses the credential even when the anonymous answer is gated.
+#[test]
+fn explicit_anonymous_playback_never_uses_the_account_even_at_a_gate() {
     let (base_url, receiver) = mock_server(vec![
         (200, json!({"responseContext": {"visitorData": "anonymous-visitor"}})),
         (
@@ -299,6 +438,7 @@ fn player_defaults_to_the_anonymous_fast_path_with_a_credential() {
         "config": config(&base_url),
         "credential": {"access_token": "stored-access", "expires_at": 1_900_000_000},
         "signed_in": false,
+        "anonymous_first": true,
         "video_id": "public-video"
     }));
     assert_eq!(answer["ok"], true, "{answer}");
@@ -310,8 +450,7 @@ fn player_defaults_to_the_anonymous_fast_path_with_a_credential() {
 
 #[test]
 fn player_uses_the_credential_when_the_anonymous_answer_is_gated() {
-    // The anonymous answer is gated; the default then asks the authenticated TV client,
-    // fetching the TV script timestamp itself, and returns the account's answer.
+    // After the gate, Core fetches the TV script timestamp and requests signed-in playback.
     let gate = (
         200,
         json!({
@@ -343,6 +482,7 @@ fn player_uses_the_credential_when_the_anonymous_answer_is_gated() {
         "type": "player",
         "config": config(&base_url),
         "credential": {"access_token": "stored-access", "expires_at": 1_900_000_000},
+        "anonymous_first": true,
         "video_id": "public-video"
     }));
     assert_eq!(answer["ok"], true, "{answer}");
@@ -379,6 +519,7 @@ fn player_keeps_an_unplayable_anonymous_verdict_without_asking_the_account() {
         "type": "player",
         "config": config(&base_url),
         "credential": {"access_token": "stored-access", "expires_at": 1_900_000_000},
+        "anonymous_first": true,
         "video_id": "public-video"
     }));
     assert_eq!(answer["ok"], true, "{answer}");
@@ -416,6 +557,7 @@ fn player_propagates_a_refused_credential_from_the_gated_fallback() {
         "type": "player",
         "config": config(&base_url),
         "credential": {"access_token": "expired-access", "expires_at": 1_700_000_000},
+        "anonymous_first": true,
         "video_id": "public-video"
     }));
     assert_eq!(answer["ok"], false, "{answer}");
@@ -462,6 +604,7 @@ fn player_uses_the_account_when_the_gated_fallback_is_cipher_only() {
         "type": "player",
         "config": config(&base_url),
         "credential": {"access_token": "stored-access", "expires_at": 1_900_000_000},
+        "anonymous_first": true,
         "video_id": "public-video"
     }));
     assert_eq!(answer["ok"], true, "{answer}");
@@ -476,16 +619,15 @@ fn player_uses_the_account_when_the_gated_fallback_is_cipher_only() {
 }
 
 #[test]
-fn authenticated_cipher_only_answer_uses_direct_anonymous_media() {
+fn a_signed_in_verdict_never_falls_through_to_public_playback() {
     let (base_url, receiver) = mock_server(vec![
         (200, json!({"page": "/s/player/abc123def/"})),
         (200, json!({"script": "var s={signatureTimestamp:20802};"})),
         (
             200,
             json!({
-                "playabilityStatus": {"status": "OK"},
+                "playabilityStatus": {"status": "UNPLAYABLE"},
                 "videoDetails": {"videoId": "public-video", "lengthSeconds": "60"},
-                "streamingData": {"adaptiveFormats": [{"itag": 137, "signatureCipher": "cipher"}]}
             }),
         ),
         (
@@ -512,21 +654,17 @@ fn authenticated_cipher_only_answer_uses_direct_anonymous_media() {
 
     assert_eq!(answer["ok"], true);
     assert_eq!(
-        answer["result"]["streamingData"]["hlsManifestUrl"],
-        "https://media.example.invalid/master.m3u8"
+        answer["result"]["playabilityStatus"]["status"],
+        "UNPLAYABLE"
     );
-    assert_eq!(answer["result"]["authenticated"], false);
-    let requests = received(&receiver, 5);
+    assert_eq!(answer["result"]["authenticated"], true);
+    let requests = received(&receiver, 3);
     assert!(requests[2].contains("Authorization: Bearer stored-access"));
-    assert!(
-        requests[3..]
-            .iter()
-            .all(|request| !request.contains("Authorization:"))
-    );
+    assert!(receiver.try_recv().is_err());
 }
 
 #[test]
-fn failed_anonymous_fallback_preserves_the_account_answer() {
+fn cipher_only_playback_is_resolved_in_the_same_account() {
     let (base_url, receiver) = mock_server(vec![
         (200, json!({"page": "/s/player/abc123def/"})),
         (200, json!({"script": "var s={signatureTimestamp:20802};"})),
@@ -555,7 +693,9 @@ fn failed_anonymous_fallback_preserves_the_account_answer() {
         answer["result"]["streamingData"]["adaptiveFormats"][0]["signatureCipher"],
         "cipher"
     );
-    received(&receiver, 4);
+    let requests = received(&receiver, 3);
+    assert!(requests[2].contains("Authorization: Bearer stored-access"));
+    assert!(receiver.try_recv().is_err());
 }
 
 #[test]
@@ -3859,6 +3999,7 @@ fn an_anonymous_http_refusal_asks_the_account_before_giving_up() {
         "type": "player",
         "config": config(&base_url),
         "credential": {"access_token": "stored-access", "expires_at": 1_900_000_000},
+        "anonymous_first": true,
         "video_id": "public-video"
     }));
     assert_eq!(answer["ok"], true, "{answer}");
@@ -3868,7 +4009,7 @@ fn an_anonymous_http_refusal_asks_the_account_before_giving_up() {
     assert!(requests[4].starts_with("POST /youtubei/v1/player?"));
     assert!(requests[4].contains("Authorization: Bearer stored-access"));
 
-    // Without a credential the refusal is the error, and a 404 is not asked about.
+    // A 404 is returned without asking the account.
     let (base_url, receiver) = mock_server(vec![
         (200, json!({"responseContext": {"visitorData": "anonymous-visitor"}})),
         (404, json!({"error": {"message": "not found"}})),
@@ -3877,6 +4018,7 @@ fn an_anonymous_http_refusal_asks_the_account_before_giving_up() {
         "type": "player",
         "config": config(&base_url),
         "credential": {"access_token": "stored-access", "expires_at": 1_900_000_000},
+        "anonymous_first": true,
         "video_id": "public-video"
     }));
     assert_eq!(answer["ok"], false, "{answer}");

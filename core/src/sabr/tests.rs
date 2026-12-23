@@ -1,0 +1,240 @@
+use super::*;
+use serde_json::json;
+
+const VIDEO_ID: &str = "sampleVideo";
+const URL: &str = "https://r1.googlevideo.com/videoplayback";
+// Only box boundaries and the sidx are consumed here. The sample payloads
+// distinguish adjacent fragments and tracks without requiring a codec.
+const INIT: &[u8] = b"\0\0\0\x14ftypiso6\0\0\0\0iso6\0\0\0\x08moov";
+const FIRST: u64 = INIT.len() as u64 + 56;
+const SIZE: u64 = 17;
+
+fn answer() -> Value {
+    json!({
+        "videoDetails": {"videoId": VIDEO_ID},
+        "streamingData": {"serverAbrStreamingUrl": URL},
+        "playerConfig": {"mediaCommonConfig": {"mediaUstreamerRequestConfig": {
+            "videoPlaybackUstreamerConfig": "YWJj"
+        }}}
+    })
+}
+
+fn track(itag: i32, xtags: &str) -> Track {
+    let format = json!({"itag": itag, "lastModified": "12345", "xtags": xtags});
+    Track::new(&format, INIT.len() as u64, FIRST - 1, FIRST + SIZE * 2).unwrap()
+}
+
+fn init(track: &Track) -> wire::Segment {
+    let mut data = INIT.to_vec();
+    // Version 0, timescale 1000, two consecutive references of 2 and 3 seconds.
+    for word in [
+        56,
+        u32::from_be_bytes(*b"sidx"),
+        0,
+        1,
+        1000,
+        0,
+        0,
+        2,
+        SIZE as u32,
+        2000,
+        0,
+        SIZE as u32,
+        3000,
+        0,
+    ] {
+        data.extend(word.to_be_bytes());
+    }
+    wire::Segment {
+        video_id: VIDEO_ID.into(),
+        itag: track.id.itag,
+        format: Some(track.id.clone()),
+        start: 0,
+        init: true,
+        data,
+    }
+}
+
+fn media(track: &Track, start: u64, sample: u8) -> wire::Segment {
+    let mut data = b"\0\0\0\x08moof\0\0\0\x09mdat".to_vec();
+    data.push(sample);
+    wire::Segment {
+        video_id: VIDEO_ID.into(),
+        itag: track.id.itag,
+        format: Some(track.id.clone()),
+        start,
+        init: false,
+        data,
+    }
+}
+
+#[test]
+fn primed_tracks_serve_cached_fragments_and_seek_by_midpoint_without_a_request() {
+    // Even if a cache check regresses, the deadline prevents any HTTP send.
+    let _deadline = deadline::scope(Some(0));
+    let session = Session::new(&answer(), VIDEO_ID).unwrap();
+    let video = track(136, "video");
+    let audio = track(140, "lang=en");
+    session
+        .accept(
+            vec![
+                init(&audio),
+                init(&video),
+                media(&video, FIRST + SIZE, 3),
+                media(&audio, FIRST, 1),
+                media(&video, FIRST, 2),
+            ],
+            Some(&video),
+            &audio,
+        )
+        .unwrap();
+
+    session.prime(&video, &audio, &BTreeMap::new()).unwrap();
+    let index = session.index(Some(&video), &audio).unwrap();
+    assert_eq!(index.init.as_slice(), INIT);
+    assert_eq!(index.times_ms, [1000, 3500]);
+    assert_eq!(index.fragments[1].start, FIRST + SIZE);
+    assert_eq!(session.segment(None, &audio, 0).unwrap().last(), Some(&1));
+    assert_eq!(
+        session.segment(Some(&video), &audio, 0).unwrap().last(),
+        Some(&2)
+    );
+    assert_eq!(
+        session.segment(Some(&video), &audio, 1).unwrap().last(),
+        Some(&3)
+    );
+    assert!(session.segment(Some(&video), &audio, 2).is_err());
+    assert_eq!(session.state.lock().unwrap().number, 0);
+}
+
+#[test]
+fn separate_audio_ranges_span_the_index_and_adjacent_cached_fragments() {
+    let _deadline = deadline::scope(Some(0));
+    let session = Session::new(&answer(), VIDEO_ID).unwrap();
+    let audio = track(140, "lang=en");
+    let batch = vec![
+        init(&audio),
+        media(&audio, FIRST, 23),
+        media(&audio, FIRST + SIZE, 42),
+    ];
+    let expected = batch
+        .iter()
+        .flat_map(|s| s.data.iter().copied())
+        .collect::<Vec<_>>();
+    session.accept(batch, None, &audio).unwrap();
+    let mut body = Vec::new();
+    let range = format!("bytes={}-{}", FIRST - 2, FIRST + SIZE + 3);
+    session
+        .write_file(&mut body, &audio, &audio, Some(&range), false)
+        .unwrap();
+    let start = body.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    assert!(body.starts_with(b"HTTP/1.1 206 "));
+    assert_eq!(
+        &body[start..],
+        &expected[FIRST as usize - 2..(FIRST + SIZE + 4) as usize]
+    );
+    let mut head = Vec::new();
+    session
+        .write_file(&mut head, &audio, &audio, None, true)
+        .unwrap();
+    assert!(head.ends_with(b"\r\n\r\n"));
+    assert_eq!(session.state.lock().unwrap().number, 0);
+}
+
+#[test]
+fn rejects_wrong_video_and_never_caches_a_different_format_with_the_same_itag() {
+    let session = Session::new(&answer(), VIDEO_ID).unwrap();
+    let audio = track(140, "lang=en");
+    let other = track(140, "lang=fr");
+    let mut wrong_video = media(&audio, FIRST, 1);
+    wrong_video.video_id = "other".into();
+    assert!(
+        session
+            .accept(vec![init(&audio), wrong_video], None, &audio)
+            .is_err()
+    );
+    let mut stale = media(&audio, FIRST, 2);
+    stale.format.as_mut().unwrap().last_modified += 1;
+    assert!(
+        session
+            .accept(vec![stale, media(&other, FIRST, 3)], None, &audio)
+            .is_err()
+    );
+    assert!(audio.cached(0).is_none());
+
+    session
+        .accept(
+            vec![
+                init(&audio),
+                media(&other, FIRST, 3),
+                media(&audio, FIRST, 4),
+            ],
+            None,
+            &audio,
+        )
+        .unwrap();
+    assert_eq!(audio.cached(0).unwrap().last(), Some(&4));
+}
+
+#[test]
+fn rejects_bad_init_length_and_checks_every_media_range_before_caching() {
+    let session = Session::new(&answer(), VIDEO_ID).unwrap();
+    let audio = track(140, "lang=en");
+    let mut short = init(&audio);
+    short.data.pop();
+    assert!(
+        session
+            .accept(vec![short, media(&audio, FIRST, 1)], None, &audio)
+            .is_err()
+    );
+    assert!(audio.index.get().is_none());
+
+    let mut truncated = media(&audio, FIRST + SIZE, 2);
+    truncated.data.pop();
+    for bad in [truncated, media(&audio, FIRST + SIZE - 1, 3)] {
+        let batch = vec![init(&audio), media(&audio, FIRST, 1), bad];
+        assert!(session.accept(batch, None, &audio).is_err());
+        assert!(audio.index.get().is_none());
+        assert!(audio.cached(0).is_none());
+        assert!(audio.cached(1).is_none());
+    }
+}
+
+#[test]
+fn session_requires_matching_video_configuration_and_an_https_media_host() {
+    assert!(Session::new(&answer(), "other").is_err());
+    let mut invalid = answer();
+    invalid["playerConfig"]["mediaCommonConfig"]["mediaUstreamerRequestConfig"]["videoPlaybackUstreamerConfig"] =
+        json!("!");
+    assert!(Session::new(&invalid, VIDEO_ID).is_err());
+    for raw in [
+        "http://r1.googlevideo.com/",
+        "https://googlevideo.com.example.org/",
+        "https://notgooglevideo.com/",
+        "https://r1.googlevideo.com:8443/",
+        "https://user:pass@r1.googlevideo.com/",
+        "https://r1.googlevideo.com/#fragment",
+        "/relative",
+    ] {
+        let mut invalid = answer();
+        invalid["streamingData"]["serverAbrStreamingUrl"] = json!(raw);
+        assert!(Session::new(&invalid, VIDEO_ID).is_err(), "{raw}");
+    }
+}
+
+#[test]
+fn small_cache_entries_evict_the_oldest_without_double_counting_duplicates() {
+    let mut cache = Cache::default();
+    cache.add(1, FIRST, vec![1, 2]);
+    cache.add(1, FIRST, vec![3]);
+    assert_eq!(cache.bytes, 2);
+    assert_eq!(cache.get(1, FIRST).unwrap().as_slice(), &[1, 2]);
+    for key in 2..=129 {
+        cache.add(key, FIRST, vec![4]);
+    }
+    assert_eq!(cache.bytes, 128);
+    assert!(cache.get(1, FIRST).is_none());
+    assert!(cache.get(2, FIRST).is_some());
+    assert!(cache.get(129, FIRST).is_some());
+    assert!(cache.get(129, FIRST + SIZE).is_none());
+}

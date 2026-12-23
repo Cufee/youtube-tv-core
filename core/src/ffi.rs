@@ -213,7 +213,6 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
             innertube::accounts_list(&config, &credential)
         }
         Some("player") => {
-            let credential = optional_credential(&request)?;
             let video_id = request["video_id"]
                 .as_str()
                 .ok_or_else(|| missing("video_id"))?;
@@ -222,22 +221,54 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
             let preference = request["html5_preference"]
                 .as_str()
                 .unwrap_or("HTML5_PREF_WANTS");
-            // The default is the fast path (anonymous first, signed in only when that is
-            // gated); `signed_in: true` asks the account first, `signed_in: false` never
-            // uses a credential.
             let signed_in = request["signed_in"].as_bool();
             // Whether the caller's player decodes AV1 (VTIsHardwareDecodeSupported on Apple).
             // When false, AV1 renditions are left out of the delivery ladder and its hints.
-            let delivery_av1 = request["delivery_av1"].as_bool().unwrap_or(true);
-            innertube::player(
+            // Servers proxying upstream HLS cannot share this process's loopback origin.
+            let delivery_av1 = (request["delivery"] != false)
+                .then(|| request["delivery_av1"].as_bool().unwrap_or(true));
+            let mode = match &request["sabr"] {
+                Value::Bool(false) => crate::sabr::Mode::Disabled,
+                Value::String(value) if value == "host" => crate::sabr::Mode::Host,
+                _ => crate::sabr::Mode::Native,
+            };
+            if request["anonymous_sabr"] == true {
+                let Some(av1) = delivery_av1.filter(|_| mode != crate::sabr::Mode::Disabled) else {
+                    return Err(Error::InvalidInput(
+                        "Anonymous SABR requires local delivery.".into(),
+                    ));
+                };
+                if signed_in == Some(true) {
+                    return Err(Error::InvalidInput(
+                        "Anonymous SABR cannot be signed in.".into(),
+                    ));
+                }
+                return innertube::anonymous_sabr(
+                    &config,
+                    video_id,
+                    visitor_data,
+                    timestamp,
+                    preference,
+                    av1,
+                    mode,
+                );
+            }
+            // An explicit signed_in choice takes precedence over anonymous_first.
+            let credential = if signed_in == Some(false) {
+                None
+            } else {
+                optional_credential(&request)?
+            };
+            innertube::player_with_sabr(
                 &config,
                 credential.as_ref(),
                 video_id,
                 visitor_data,
                 timestamp,
                 preference,
-                signed_in,
+                signed_in.is_none() && request["anonymous_first"] == true,
                 delivery_av1,
+                mode,
             )
         }
         Some("browse") => catalog(&config, &request, innertube::browse),
@@ -483,11 +514,12 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
                 .as_u64()
                 .map(std::time::Duration::from_millis)
                 .unwrap_or(crate::probe::RETRY_WINDOW);
-            Ok(serde_json::to_value(crate::probe::probe(
-                &config,
-                &playback,
-                &options,
-                retry,
+            let n = match request.get("n") {
+                Some(value) if !value.is_null() => decode_input(value.clone(), "n")?,
+                _ => BTreeMap::new(),
+            };
+            Ok(serde_json::to_value(crate::probe::probe_with_n(
+                &config, &playback, &options, retry, &n,
             )?)?)
         }
         Some("player_script") => {
@@ -503,7 +535,10 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
             };
             // The library pays a script version's first compile here, when it first sees the
             // script, rather than on a click's resolve. A failed warm leaves the script cold.
-            let _ = crate::solver::warm(&script.source);
+            // A host which runs the script itself only needs the shared source cache.
+            if request["warm"] != false {
+                let _ = crate::solver::warm(&script.source);
+            }
             Ok(serde_json::to_value(script)?)
         }
         Some("resolve") => {

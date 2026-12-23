@@ -40,6 +40,19 @@ extern "C" {
 ///   if (answer) { use(answer); yttv_string_free(answer); }
 
 /// Calls media-resolution operations. Playback credentials are optional.
+/// Playback stays signed in when a credential is supplied. "signed_in":false
+/// ignores it. "anonymous_first":true tries anonymously before using the
+/// account for gates or HTTP refusals. Explicit "signed_in" takes precedence.
+/// Authenticated VOD can return delivery_transport "sabr". The default player
+/// resolves and verifies both tracks. Hosts with their own script engine may
+/// pass "sabr":"host" to player and then supply delivery_n solutions as the
+/// "n" map on probe before opening delivery_manifest_url. "sabr":false asks
+/// for the legacy TV file transport. To prepare a host solver, "player_script"
+/// with "warm":false shares the script cache without running a second engine.
+/// Servers proxying upstream manifests can pass "delivery":false to player
+/// to disable process-local HLS and SABR and retain YouTube's original URLs.
+/// For guest VOD, "anonymous_sabr":true requests SABR via the TV
+/// transport without credentials. Use "sabr":"host" with probe as above.
 char *yttv_player_call(const char *request_json);
 
 /// Calls credential, account, catalog, and account-action operations.
