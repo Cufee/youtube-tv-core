@@ -1049,3 +1049,21 @@ fn an_embedded_player_with_another_external_video_id_is_rejected() {
     let page = youtube_tv_core::metadata::watch_page(&html, "abcdefghijk");
     assert!(page.is_none());
 }
+
+#[test]
+fn a_header_only_channel_that_names_another_channel_is_rejected() {
+    // A header with no channel metadata, naming another channel's id, is not this channel.
+    let answer = json!({"contents": {"channelHeaderRenderer": {
+        "title": {"simpleText": "Another Channel"},
+        "navigationEndpoint": {"browseEndpoint": {"browseId": "UCabcdefghijklmnopqrstuv"}}
+    }}});
+    let channel = youtube_tv_core::metadata::channel_browse(&answer, "UCjq9ElqnV7Df6NLb4oDHKqQ");
+    assert!(channel.is_none());
+    // A header naming this channel (or none) is accepted.
+    let own = json!({"contents": {"channelHeaderRenderer": {
+        "title": {"simpleText": "This Channel"},
+        "navigationEndpoint": {"browseEndpoint": {"browseId": "UCjq9ElqnV7Df6NLb4oDHKqQ"}}
+    }}});
+    let channel = youtube_tv_core::metadata::channel_browse(&own, "UCjq9ElqnV7Df6NLb4oDHKqQ").unwrap();
+    assert_eq!(channel.title.as_deref(), Some("This Channel"));
+}

@@ -1432,11 +1432,57 @@ pub fn parse_channel(
 }
 
 /// A channel from a TV `browse` answer with channel params.
+/// Channel ids a header subtree names (a `channelId`, `externalId`, or a channel
+/// `browseEndpoint`), so a header that names another channel is not accepted as this one.
+fn header_channel_ids(header: &Value) -> Vec<String> {
+    fn walk(node: &Value, ids: &mut Vec<String>) {
+        match node {
+            Value::Object(map) => {
+                for key in ["channelId", "externalId"] {
+                    if let Some(id) = map.get(key).and_then(Value::as_str)
+                        && cards::is_channel_id(id)
+                    {
+                        ids.push(id.to_string());
+                    }
+                }
+                if let Some(id) = map
+                    .get("browseEndpoint")
+                    .and_then(|endpoint| endpoint["browseId"].as_str())
+                    .filter(|id| cards::is_channel_id(id))
+                {
+                    ids.push(id.to_string());
+                }
+                for value in map.values() {
+                    walk(value, ids);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    walk(item, ids);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut ids = Vec::new();
+    walk(header, &mut ids);
+    ids
+}
+
 pub fn channel_browse(answer: &Value, channel_id: &str) -> Option<Channel> {
     // A browse answer whose channel metadata names another channel is about that channel.
     let external = first_descendant(answer, "channelMetadataRenderer")
         .and_then(|metadata| metadata["externalId"].as_str());
     if external.is_some_and(|external| external != channel_id) {
+        return None;
+    }
+    // A header-only answer can name its channel in the header itself; a header naming
+    // another channel is not this one's title.
+    if let Some(header) = first_descendant(answer, "channelHeaderRenderer")
+        && header_channel_ids(header)
+            .iter()
+            .any(|id| id != channel_id)
+    {
         return None;
     }
     let mut channel = Channel {
@@ -1531,6 +1577,13 @@ pub fn channel_data(data: &Value, channel_id: &str) -> Option<Channel> {
         return None;
     }
     let header = first_descendant(data, "pageHeaderViewModel");
+    if let Some(header) = header
+        && header_channel_ids(header)
+            .iter()
+            .any(|id| id != channel_id)
+    {
+        return None;
+    }
     let title = header
         .and_then(|header| {
             text_or_str(&header["title"]["dynamicTextViewModel"]["text"])

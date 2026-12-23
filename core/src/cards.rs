@@ -126,7 +126,7 @@ const AD_RENDERERS: [&str; 10] = [
 /// not excluded, so an unknown-kind video is kept.
 /// A YouTube channel id: `UC` plus 22 URL-safe characters. An 11-character video id can
 /// start with `UC`, so the length and alphabet matter.
-fn is_channel_id(id: &str) -> bool {
+pub(crate) fn is_channel_id(id: &str) -> bool {
     id.len() == 24
         && id.starts_with("UC")
         && id[2..]
