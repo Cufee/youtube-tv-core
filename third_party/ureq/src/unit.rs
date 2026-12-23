@@ -238,6 +238,23 @@ pub(crate) fn connect(
     Ok(resp)
 }
 
+/// Sets the socket's write timeout to the request's remaining deadline (or the configured
+/// write timeout without a deadline). ureq's whole-request deadline otherwise covers only
+/// reads: a pooled connection has its write timeout cleared when it is returned, and the
+/// prelude and body are written before any DeadlineStream wraps the socket.
+fn set_write_timeout(unit: &Unit, stream: &Stream) -> Result<(), Error> {
+    let timeout = match unit.deadline {
+        Some(deadline) => Some(
+            deadline
+                .checked_duration_since(time::Instant::now())
+                .ok_or_else(|| ErrorKind::Io.msg("timed out writing request"))?,
+        ),
+        None => unit.agent.config.timeout_write,
+    };
+    stream.set_write_timeout(timeout)?;
+    Ok(())
+}
+
 /// Perform a connection. Does not follow redirects.
 fn connect_inner(
     unit: &Unit,
@@ -261,6 +278,9 @@ fn connect_inner(
         debug!("sending request {} {}", method, url);
     }
 
+    // A pooled connection was reset to no timeouts when it was returned; put this request's
+    // deadline (or the configured write timeout) back before anything is written.
+    set_write_timeout(unit, &stream)?;
     let send_result = send_prelude(unit, &mut stream);
 
     if let Err(err) = send_result {
@@ -277,7 +297,9 @@ fn connect_inner(
     }
     let retryable = unit.is_retryable(&body);
 
-    // send the body (which can be empty now depending on redirects)
+    // send the body (which can be empty now depending on redirects). The write timeout is
+    // refreshed before the body so a slow reader cannot hold the send past the deadline.
+    set_write_timeout(unit, &stream)?;
     body::send_body(body, unit.is_chunked, &mut stream)?;
 
     // start reading the response to process cookies and redirects.

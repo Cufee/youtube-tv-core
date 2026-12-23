@@ -15,11 +15,14 @@ rquickjs = { version = "0.15", features = ["bindgen"] }
 # Vendored ureq 2.12.1: Proxy::connect sends `Proxy-Authorization: Basic` with the canonical
 # scheme; upstream hardcodes lowercase `basic`, which strict proxies reject with 407. A path
 # dependency (not only a [patch]) so dependents of this crate get the vendored copy too.
-ureq = { version = "2", path = "../third_party/ureq", default-features = false, features = ["tls", "json"] }
+ureq = { version = "2", path = "../third_party/ureq", default-features = false, features = ["tls", "json", "gzip"] }
 url = "2"
 
 [patch.crates-io]
 ureq = { path = "../third_party/ureq" }
+
+[dev-dependencies]
+flate2 = "1"
 
 [lib]
 name = "youtube_tv_core"

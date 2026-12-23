@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -289,21 +288,60 @@ pub fn agent_for(config: &Config, proxied: bool) -> Result<ureq::Agent> {
     else {
         return Ok(agent().clone());
     };
-    static PROXIED: OnceLock<Mutex<HashMap<String, ureq::Agent>>> = OnceLock::new();
-    let mut agents = PROXIED
-        .get_or_init(|| Mutex::new(HashMap::new()))
+    // Proxied agents are cached per proxy URL, least recently used first. A host that
+    // rotates proxy sessions must not keep a socket open for every URL it ever used, so the
+    // cache is bounded and an evicted agent is dropped (closing its pooled sockets).
+    let mut agents = proxied_agents()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(agent) = agents.get(url) {
-        return Ok(agent.clone());
+    if let Some(index) = agents.iter().position(|(known, _)| known == url) {
+        let (known, agent) = agents.remove(index);
+        agents.push((known, agent.clone()));
+        return Ok(agent);
     }
     let proxy = ureq::Proxy::new(url)
         .map_err(|error| Error::InvalidInput(format!("The proxy_url is invalid: {error}")))?;
     let agent = build_agent(Some(proxy));
-    agents.insert(url.to_string(), agent.clone());
+    agents.push((url.to_string(), agent.clone()));
+    while agents.len() > PROXY_AGENT_CACHE {
+        agents.remove(0);
+    }
     Ok(agent)
+}
+
+/// How many proxied agents are kept, one per proxy URL in least-recently-used order.
+const PROXY_AGENT_CACHE: usize = 8;
+
+fn proxied_agents() -> &'static Mutex<Vec<(String, ureq::Agent)>> {
+    static PROXIED: OnceLock<Mutex<Vec<(String, ureq::Agent)>>> = OnceLock::new();
+    PROXIED.get_or_init(|| Mutex::new(Vec::new()))
 }
 
 fn missing(field: &str) -> Error {
     Error::InvalidResponse(format!("YouTube's answer has no {field}."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rotating_proxy_urls_keep_a_bounded_agent_cache() {
+        let config = |port: u16| Config {
+            proxy_url: Some(format!("http://127.0.0.1:{port}")),
+            ..Config::default()
+        };
+        // Twenty distinct proxy URLs: the cache keeps only the most recent few.
+        for port in 20_000..20_020 {
+            agent_for(&config(port), true).unwrap();
+        }
+        let agents = proxied_agents().lock().unwrap();
+        assert!(
+            agents.len() <= PROXY_AGENT_CACHE,
+            "the proxy agent cache grew to {} entries",
+            agents.len()
+        );
+        // The most recently used URL is still cached.
+        assert!(agents.iter().any(|(url, _)| url == "http://127.0.0.1:20019"));
+    }
 }

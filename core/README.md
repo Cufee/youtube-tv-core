@@ -8,8 +8,9 @@ cargo build --release
 ```
 
 The library exposes two C entry points in `include/youtube_tv_core.h`. Requests and answers are
-UTF-8 JSON objects. The host owns credential storage, HTTP caching, and the JavaScript `n`-solver;
-the core owns protocol shapes and parsing.
+UTF-8 JSON objects. The host owns credential storage and HTTP caching; the core owns protocol
+shapes, parsing, the TV player script and the embedded JavaScript solver for YouTube's `n` and
+signature challenges.
 
 ```c
 char *playback = yttv_player_call("{\"type\":\"player\",\"video_id\":\"VIDEO_ID\"}");
@@ -87,7 +88,10 @@ Call `yttv_player_call` with:
   extractor to solve every remaining `n` and signature challenge itself; `n` and `signatures`
   still win where both are supplied. The result also carries `script_signature_timestamp`
   (the value the script embeds) when there is one. The generated solver is cached per script
-  and a solve is bounded in time and memory. Without `player_script`, `resolve` fetches
+  (up to six compiled scripts in the process) and a solve is bounded in time and memory. The
+  solver worker and its QuickJS runtime stay resident after a solve (roughly 30–80 MB of
+  process memory) until the process exits; there is no idle release. Concurrent cold
+  fetches of the TV page or a player script share one download. Without `player_script`, `resolve` fetches
   the TV player script itself from `auth_base_url` as the TV client (the TV page names the
   player id; the page and script are cached for six hours). The script is chosen to match
   the `signature_timestamp` the player request carried (the downgraded script for 20802, the

@@ -471,3 +471,62 @@ fn resolve_fetches_a_script_named_by_url() {
     }));
     assert_eq!(answer["error"]["code"], "invalid_input", "{answer}");
 }
+
+#[test]
+fn concurrent_cold_resolves_fetch_the_page_and_script_once() {
+    // Eight cold callers at once: one TV page read and one script download, not eight each.
+    // The server is slow enough that the callers overlap.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let recorded = seen.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let request = read_request(&mut stream);
+            let path = request.split_whitespace().nth(1).unwrap_or("/").to_string();
+            recorded.lock().unwrap().push(path.clone());
+            thread::sleep(std::time::Duration::from_millis(150));
+            let body = if path == "/tv" {
+                TV_PAGE.to_string()
+            } else if path.starts_with("/s/player/abc123def/") {
+                "var s={signatureTimestamp:20802};".to_string()
+            } else {
+                "none".to_string()
+            };
+            let text = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(text.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+    let base_url = format!("http://{address}");
+    let config = json!({"auth_base_url": base_url, "site_base_url": base_url});
+    let playback = json!({
+        "video_id": "v1", "duration_seconds": 60.0, "watchtime_url": null,
+        "formats": [{"itag": "137", "url": "https://stream.example.invalid/v.mp4?n=abc",
+            "mime_type": "video/mp4", "content": "video_only"}]
+    });
+    let handles = (0..8)
+        .map(|_| {
+            let config = config.clone();
+            let playback = playback.clone();
+            thread::spawn(move || {
+                call(json!({"type": "resolve", "config": config, "playback": playback}))
+            })
+        })
+        .collect::<Vec<_>>();
+    for handle in handles {
+        let answer = handle.join().unwrap();
+        // The fake script cannot solve; every caller got the same answer and no caller failed
+        // on the fetch.
+        assert_eq!(answer["error"]["code"], "invalid_response", "{answer}");
+    }
+    let paths = seen.lock().unwrap().clone();
+    let page_reads = paths.iter().filter(|path| *path == "/tv").count();
+    let script_reads = paths.iter().filter(|path| path.starts_with("/s/player/")).count();
+    assert_eq!(page_reads, 1, "one TV page read: {paths:?}");
+    assert_eq!(script_reads, 1, "one script download: {paths:?}");
+}

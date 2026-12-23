@@ -7,7 +7,7 @@
 //! built for the older script; that is the one the core uses by default.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -69,6 +69,90 @@ fn fresh<T>(entry: Option<&Cached<T>>) -> bool {
     entry.is_some_and(|entry| now().saturating_sub(entry.fetched_at) < SCRIPT_LIFETIME.as_secs())
 }
 
+/// One in-flight fetch that concurrent callers wait on instead of each fetching the same
+/// URL. The first caller runs `run`; a caller that arrives while it runs waits for its result
+/// (up to its own deadline) and shares it.
+struct Flight<T> {
+    result: Mutex<Option<Result<T>>>,
+    done: Condvar,
+}
+
+impl<T: Clone> Flight<T> {
+    fn new() -> Self {
+        Self {
+            result: Mutex::new(None),
+            done: Condvar::new(),
+        }
+    }
+
+    fn finish(&self, outcome: Result<T>) {
+        *self.result.lock().unwrap_or_else(|p| p.into_inner()) = Some(outcome);
+        self.done.notify_all();
+    }
+
+    /// Waits for the first caller's result, or returns `None` when the deadline passed.
+    fn wait(&self) -> Option<Result<T>> {
+        let mut result = self.result.lock().unwrap_or_else(|p| p.into_inner());
+        loop {
+            if let Some(outcome) = result.as_ref() {
+                return Some(outcome.clone());
+            }
+            if deadline::expired() {
+                return None;
+            }
+            let wait = deadline::remaining().unwrap_or(Duration::from_secs(30));
+            let (guard, _) = self
+                .done
+                .wait_timeout(result, wait)
+                .unwrap_or_else(|p| p.into_inner());
+            result = guard;
+        }
+    }
+}
+
+/// Runs `fetch` once for every concurrent caller asking for `key`: the first caller does the
+/// work, and the others wait for its answer and share it. A failed fetch is shared too, so
+/// a burst does not hammer the same URL.
+fn coalesced<T: Clone>(
+    flights: &Mutex<HashMap<String, Arc<Flight<T>>>>,
+    key: String,
+    fetch: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let flight = {
+        let mut map = flights.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(existing) = map.get(&key) {
+            let existing = existing.clone();
+            drop(map);
+            match existing.wait() {
+                Some(outcome) => return outcome,
+                // This caller's deadline passed while the first fetch was still running; it
+                // returns a timeout and the first caller's fetch continues for the others.
+                None => return Err(Error::Transport("the operation timed out".into())),
+            }
+        }
+        let flight = Arc::new(Flight::new());
+        map.insert(key.clone(), flight.clone());
+        flight
+    };
+    let outcome = fetch();
+    flight.finish(outcome.clone());
+    flights
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(&key);
+    outcome
+}
+
+fn page_flights() -> &'static Mutex<HashMap<String, Arc<Flight<String>>>> {
+    static FLIGHTS: OnceLock<Mutex<HashMap<String, Arc<Flight<String>>>>> = OnceLock::new();
+    FLIGHTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn script_flights() -> &'static Mutex<HashMap<String, Arc<Flight<PlayerScript>>>> {
+    static FLIGHTS: OnceLock<Mutex<HashMap<String, Arc<Flight<PlayerScript>>>>> = OnceLock::new();
+    FLIGHTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 /// The TV page's player ids, newest first: the id it names now and every id it has named
 /// before (YouTube rotates between two deployments), cached per base URL.
 struct SeenIds {
@@ -104,7 +188,10 @@ pub fn player_id(config: &Config) -> Result<String> {
     {
         return Ok(id.clone());
     }
-    let page = fetch(config, "/tv", "text/html,application/xhtml+xml")?;
+    let key = format!("page:{}", config.auth_base_url);
+    let page = coalesced(page_flights(), key, || {
+        fetch(config, "/tv", "text/html,application/xhtml+xml")
+    })?;
     let id = player_id_from_page(&page).ok_or_else(|| {
         Error::InvalidResponse("The YouTube TV page names no player script.".into())
     })?;
@@ -206,14 +293,18 @@ pub fn fetch_script_by_id(config: &Config, player_id: &str, which: Which) -> Res
         return Ok(script);
     }
     let path = format!("/s/player/{player_id}/{}", which.file());
-    let source = fetch(config, &path, "application/javascript,*/*")?;
-    let script = PlayerScript {
-        player_id: player_id.to_string(),
-        kind: kind_name(which).into(),
-        signature_timestamp: crate::solver::signature_timestamp(&source),
-        url: format!("{}{path}", config.auth_base_url.trim_end_matches('/')),
-        source,
-    };
+    let key = format!("script:{}{path}", config.auth_base_url);
+    let url = format!("{}{path}", config.auth_base_url.trim_end_matches('/'));
+    let script = coalesced(script_flights(), key, || {
+        let source = fetch(config, &path, "application/javascript,*/*")?;
+        Ok(PlayerScript {
+            player_id: player_id.to_string(),
+            kind: kind_name(which).into(),
+            signature_timestamp: crate::solver::signature_timestamp(&source),
+            url: url.clone(),
+            source,
+        })
+    })?;
     remember_script(config, player_id, which, &script);
     Ok(script)
 }

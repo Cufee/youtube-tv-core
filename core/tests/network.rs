@@ -199,3 +199,90 @@ fn a_trickling_server_cannot_hold_a_call_past_timeout_ms() {
         started.elapsed()
     );
 }
+
+#[test]
+fn a_stalled_write_on_a_reused_connection_cannot_hold_a_call_past_timeout_ms() {
+    // One keep-alive connection: the first browse is answered normally, the second browse's
+    // server stops reading, so a large request body fills the socket buffer and the write
+    // blocks. The pooled connection had its write timeout cleared when it was returned, so
+    // only a per-request write deadline stops the second call on time.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (seen, seen_rx) = std::sync::mpsc::channel::<usize>();
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let first = read_request(&mut stream);
+        seen.send(first.len()).unwrap();
+        let body = json!({"contents": {}}).to_string();
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(response.as_bytes());
+        // Read only the second request's headers, then stop reading its body.
+        let mut header = Vec::new();
+        let mut byte = [0u8; 1];
+        while !header.ends_with(b"\r\n\r\n") {
+            match stream.read(&mut byte) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => header.push(byte[0]),
+            }
+        }
+        seen.send(header.len()).unwrap();
+        thread::sleep(Duration::from_secs(6));
+    });
+    let base_url = format!("http://{address}");
+    let first = call(json!({
+        "type": "browse", "config": config(&base_url), "body": {"browseId": "FEwhat_to_watch"}
+    }));
+    assert_eq!(first["ok"], true, "{first}");
+    let _ = seen_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    let big = "x".repeat(8 * 1024 * 1024);
+    let started = Instant::now();
+    let second = call(json!({
+        "type": "browse", "config": config(&base_url), "body": {"browseId": "FEwhat_to_watch", "pad": big},
+        "timeout_ms": 400
+    }));
+    let elapsed = started.elapsed();
+    assert_eq!(second["ok"], false, "{second}");
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "the stalled write held the call for {elapsed:?}: {second}"
+    );
+}
+
+#[test]
+fn a_gzip_encoded_answer_is_decoded_and_gzip_is_offered() {
+    // A gzip-encoded JSON answer: the request offers gzip and the body is decoded, which
+    // cuts the multi-megabyte catalog answers a TV receives.
+    use std::io::Write as _;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (sender, receiver) = std::sync::mpsc::channel::<String>();
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let request = read_request(&mut stream);
+        sender.send(request).unwrap();
+        let body = json!({"contents": {"twoColumnBrowseResultsRenderer": {"tabs": []}}}).to_string();
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(body.as_bytes()).unwrap();
+        let compressed = encoder.finish().unwrap();
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            compressed.len()
+        );
+        stream.write_all(head.as_bytes()).unwrap();
+        stream.write_all(&compressed).unwrap();
+        stream.flush().unwrap();
+    });
+    let base_url = format!("http://{address}");
+    let answer = call(json!({
+        "type": "browse", "config": config(&base_url), "body": {"browseId": "FEwhat_to_watch"}
+    }));
+    assert_eq!(answer["ok"], true, "{answer}");
+    let request = receiver.recv_timeout(Duration::from_secs(2)).unwrap();
+    let accepts_gzip = request
+        .lines()
+        .any(|line| line.to_ascii_lowercase().starts_with("accept-encoding:") && line.to_ascii_lowercase().contains("gzip"));
+    assert!(accepts_gzip, "the request offers gzip: {request}");
+}

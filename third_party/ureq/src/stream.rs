@@ -280,6 +280,14 @@ impl Stream {
             Ok(())
         }
     }
+
+    pub(crate) fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        if let Some(socket) = self.socket() {
+            socket.set_write_timeout(timeout)
+        } else {
+            Ok(())
+        }
+    }
 }
 
 impl Read for Stream {

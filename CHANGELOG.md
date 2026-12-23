@@ -3,6 +3,17 @@
 ## 0.10.6
 
 Round-2 review fixes:
+- HTTP write budget: the vendored ureq sets the socket's write timeout from the request's
+  remaining deadline before the prelude and again before the body, so a slow reader on a
+  reused connection cannot hold a call past `timeout_ms` (the pooled connection's write
+  timeout was cleared on return, and the deadline stream only wrapped reads).
+- Answers are requested with `Accept-Encoding: gzip` (ureq's `gzip` feature; `flate2` added)
+  and decoded, which shrinks the multi-megabyte catalog and script answers.
+- Concurrent cold fetches of the TV page or a player script are coalesced: one download is
+  shared by every waiting caller.
+- The proxied-agent cache keeps at most eight proxy URLs (least recently used evicted, its
+  pooled sockets dropped) so rotating proxy sessions do not accumulate sockets.
+- README: the solver worker and its runtime stay resident after a solve (about 30–80 MB).
 - `probe`: a retry that times out after a refusal was already seen reports that refusal as
   `served: false` instead of a `network` error; a `429`'s `Retry-After` delays the next
   attempt (and no retry is made when the delay cannot fit in the window); a transport error

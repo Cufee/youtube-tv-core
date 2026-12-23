@@ -3802,3 +3802,37 @@ fn a_signed_in_player_stays_direct_while_uploads_uses_the_proxy() {
     assert!(proxied.starts_with("POST http://"), "{proxied}");
     assert!(proxied.contains("/youtubei/v1/browse"));
 }
+
+#[test]
+fn rotating_proxy_urls_keep_a_bounded_agent_cache() {
+    // Each proxy URL gets an agent; a host that rotates sessions must not keep an agent (and
+    // its sockets) for every URL it ever used. The cache is bounded; the agent for the URL
+    // used last is kept, so a repeat call reuses it.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        for _ in 0..20 {
+            let Ok((mut stream, _)) = listener.accept() else { break };
+            let request = read_request(&mut stream);
+            sender.send(request).unwrap();
+            let body = json!({"contents": {}}).to_string();
+            let response = format!(
+                "HTTP/1.1 200 Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len(),
+            );
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    // Twenty different proxy URLs (one listener; distinct credentials make distinct URLs).
+    for index in 0..20 {
+        let answer = call(json!({
+            "type": "browse",
+            "config": {"auth_base_url": "http://127.0.0.1:9", "proxy_url": format!("http://user{index}:pass{index}@{address}")},
+            "body": {"browseId": "FEwhat_to_watch"}
+        }));
+        assert_eq!(answer["ok"], true, "{answer}");
+    }
+    let requests = received(&receiver, 20);
+    assert!(requests.iter().all(|request| request.starts_with("POST http://127.0.0.1:9/")), "{requests:?}");
+}
