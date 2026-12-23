@@ -102,6 +102,8 @@ pub(crate) struct Track {
     index_end: usize,
     content_length: u64,
     webm_duration_ms: Option<u64>,
+    // Only a WebM track can reference an audio track, never the reverse.
+    paired_audio: Mutex<Option<Arc<Track>>>,
     index: OnceLock<Index>,
 }
 
@@ -161,6 +163,7 @@ impl Track {
             index_end: index_end as usize,
             content_length,
             webm_duration_ms,
+            paired_audio: Mutex::new(None),
             index: OnceLock::new(),
         })
     }

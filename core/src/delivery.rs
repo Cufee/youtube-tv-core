@@ -927,6 +927,7 @@ pub(crate) fn prime_sabr(
     manifest: &str,
     video_id: &str,
     n: &BTreeMap<String, String>,
+    startup: Option<(&str, &str)>,
 ) -> Option<Result<String>> {
     let token = token_of(manifest)?;
     let server = server()?;
@@ -942,6 +943,12 @@ pub(crate) fn prime_sabr(
         )));
     }
     delivery.touch(now);
+    if let Some((video, audio)) = startup
+        && let Some(result) = session.prime_files(&server.base(token), video, audio, n)
+    {
+        // An invalid hint falls through. A refused media request must stay refused.
+        return Some(result);
+    }
     let streams = delivery.streams()?;
     let video = streams.video.first()?;
     let audio = streams.audio.first()?;
@@ -1334,6 +1341,83 @@ mod tests {
             "formats": formats,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn sabr_probe_uses_only_exact_file_pairs_from_its_own_delivery() {
+        let _deadline = crate::deadline::scope(Some(0));
+        let mut playback = playback_of(vec![
+            format(
+                "137",
+                "video_only",
+                "video/mp4; codecs=\"avc1.640028\"",
+                Some(1080),
+                "https://x/137",
+            ),
+            format(
+                "140",
+                "audio_only",
+                "audio/mp4; codecs=\"mp4a.40.2\"",
+                None,
+                "https://x/140",
+            ),
+        ]);
+        playback.video_id = "sampleVideo".into();
+        let register_session = || {
+            let (session, hls, default) = sabr::Session::cached_pair_fixture();
+            let (mut video, mut audio) = choose_streams(&playback, false).unwrap();
+            video[0].sabr = Some(hls);
+            audio[0].sabr = Some(default);
+            register(
+                &playback,
+                false,
+                false,
+                false,
+                Some((video, audio)),
+                Some(session),
+            )
+            .unwrap()
+            .0
+        };
+        let manifest = register_session();
+        let other = register_session();
+        let base = manifest.strip_suffix("/master.m3u8").unwrap();
+        let other = other.strip_suffix("/master.m3u8").unwrap();
+        let video: &str = &format!("{base}/files/0");
+        let audio: &str = &format!("{base}/files/2");
+        playback.hls_manifest_url = Some(manifest.clone());
+        let probe = |pair: Option<(&str, &str)>| {
+            crate::probe::probe_with_n(
+                &Config::default(),
+                &playback,
+                &Default::default(),
+                Duration::ZERO,
+                &BTreeMap::new(),
+                pair,
+            )
+            .map(|r| r.itag.unwrap())
+        };
+        assert_eq!(probe(None).unwrap(), "137");
+        for (v, a) in [
+            (audio, video),
+            (video, video),
+            (audio, audio),
+            (&format!("{other}/files/0"), audio),
+            (video, &format!("{other}/files/2")),
+            (&format!("{base}/files/00"), audio),
+            (video, &format!("{audio}?x=1")),
+            (&format!("{base}/files/999"), audio),
+            (video, "https://example.invalid/files/2"),
+        ] {
+            assert_eq!(probe(Some((v, a))).unwrap(), "137");
+        }
+        assert_eq!(probe(Some((video, audio))).unwrap(), "313");
+        assert!(probe(Some((video, &format!("{base}/files/3")))).is_err());
+        assert!(
+            prime_sabr(&manifest, "other", &BTreeMap::new(), Some((video, audio)))
+                .unwrap()
+                .is_err()
+        );
     }
 
     #[test]

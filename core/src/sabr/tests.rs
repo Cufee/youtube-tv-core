@@ -238,3 +238,79 @@ fn small_cache_entries_evict_the_oldest_without_double_counting_duplicates() {
     assert!(cache.get(129, FIRST).is_some());
     assert!(cache.get(129, FIRST + SIZE).is_none());
 }
+
+impl Session {
+    // A delivery with HLS video, WebM video and two languages sharing an AAC itag.
+    pub(crate) fn cached_pair_fixture() -> (Self, Arc<Track>, Arc<Track>) {
+        let mut session = Session::new(&answer(), VIDEO_ID).unwrap();
+        let hls = Arc::new(track(137, "avc"));
+        let default = Arc::new(track(140, "lang=en"));
+        let selected = Arc::new(track(140, "lang=fr"));
+        let mut vp9 = track(313, "vp9");
+        vp9.webm_duration_ms = Some(5000);
+        // Use an already parsed index. WebM cue parsing has its own fixtures.
+        let index = hls.parse_index(init(&hls).data).unwrap();
+        assert!(vp9.index.set(index).is_ok());
+        session
+            .accept(
+                vec![
+                    init(&default),
+                    init(&hls),
+                    media(&default, FIRST, 1),
+                    media(&hls, FIRST, 2),
+                ],
+                Some(&hls),
+                &default,
+            )
+            .unwrap();
+        session
+            .accept(
+                vec![
+                    init(&selected),
+                    media(&selected, FIRST, 3),
+                    media(&vp9, FIRST, 4),
+                ],
+                Some(&vp9),
+                &selected,
+            )
+            .unwrap();
+        session.files = vec![
+            Arc::new(vp9),
+            default.clone(),
+            selected,
+            Arc::new(track(140, "lang=de")),
+        ];
+        (session, hls, default)
+    }
+}
+
+#[test]
+fn separate_startup_keeps_the_exact_audio_and_both_first_reads_cached() {
+    let _deadline = deadline::scope(Some(0));
+    let (session, _, default) = Session::cached_pair_fixture();
+    let base = "http://127.0.0.1:1234/d/session";
+    let video = format!("{base}/files/0");
+    let audio = format!("{base}/files/2");
+    let prime = |url| {
+        session
+            .prime_files(base, &video, url, &BTreeMap::new())
+            .unwrap()
+    };
+    assert_eq!(prime(&audio).unwrap(), "313");
+    let range = format!("bytes=0-{}", FIRST + SIZE - 1);
+    for (id, sample) in [(0, 4), (2, 3)] {
+        let mut data = Vec::new();
+        session
+            .write_file(&mut data, &session.files[id], &default, Some(&range), false)
+            .unwrap();
+        assert!(data.starts_with(b"HTTP/1.1 206 "));
+        assert_eq!(data.last(), Some(&sample));
+    }
+    assert_eq!(session.state.lock().unwrap().number, 0);
+    // A valid but uncached language makes one attempt. The zero deadline blocks
+    // the HTTP send. A failed probe must not replace the successful pairing.
+    assert!(prime(&format!("{base}/files/3")).is_err());
+    assert_eq!(session.state.lock().unwrap().number, 1);
+    let paired = session.files[0].paired_audio.lock().unwrap();
+    assert!(Arc::ptr_eq(paired.as_ref().unwrap(), &session.files[2]));
+}

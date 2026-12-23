@@ -89,6 +89,7 @@ impl Surface {
                 | "credential_encode"
                 | "credential_decode"
                 | "accounts_list"
+                | "member_access"
                 | "browse"
                 | "search"
                 | "next"
@@ -211,6 +212,21 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
         Some("accounts_list") => {
             let credential = required_auth(&request)?;
             innertube::accounts_list(&config, &credential)
+        }
+        Some("member_access") => {
+            let credential = required_auth(&request)?;
+            let video_id = request["video_id"]
+                .as_str()
+                .ok_or_else(|| missing("video_id"))?;
+            let timestamp = match request.get("signature_timestamp") {
+                None => 0,
+                Some(value) => value
+                    .as_i64()
+                    .filter(|&t| t > 0)
+                    .ok_or_else(|| Error::InvalidInput("Invalid signature_timestamp.".into()))?,
+            };
+            let allowed = innertube::member_access(&config, &credential, video_id, timestamp)?;
+            Ok(json!({"allowed": allowed}))
         }
         Some("player") => {
             let video_id = request["video_id"]
@@ -518,8 +534,12 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
                 Some(value) if !value.is_null() => decode_input(value.clone(), "n")?,
                 _ => BTreeMap::new(),
             };
+            let startup = &request["sabr_startup"];
+            let pair = startup["video_url"]
+                .as_str()
+                .zip(startup["audio_url"].as_str());
             Ok(serde_json::to_value(crate::probe::probe_with_n(
-                &config, &playback, &options, retry, &n,
+                &config, &playback, &options, retry, &n, pair,
             )?)?)
         }
         Some("player_script") => {

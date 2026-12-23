@@ -39,7 +39,7 @@ fn tv_player(
     visitor_data: &str,
     signature_timestamp: i64,
     html5_preference: &str,
-    version: &str,
+    profile: ClientProfile<'_>,
 ) -> Result<Value> {
     let body = json!({
         "videoId": video_id,
@@ -50,13 +50,7 @@ fn tv_player(
             "signatureTimestamp": signature_timestamp,
         }},
     });
-    let body_with_context = request_body(&body, visitor_data, version, USER_AGENT);
-    let profile = ClientProfile {
-        number: CLIENT_NUMBER,
-        version,
-        user_agent: USER_AGENT,
-        referer: Some("https://www.youtube.com/tv"),
-    };
+    let body_with_context = request_body(&body, visitor_data, profile.version, profile.user_agent);
     send(
         config,
         credential,
@@ -66,6 +60,59 @@ fn tv_player(
         &profile,
         false,
     )
+}
+
+/// Ask only for the account's playability verdict. Do not resolve media or fall back to a guest.
+pub(crate) fn member_access(
+    config: &Config,
+    credential: &Credential,
+    video_id: &str,
+    signature_timestamp: i64,
+) -> Result<bool> {
+    if credential.access_token.trim().is_empty() {
+        return Err(Error::AuthenticationRequired { status: None });
+    }
+    if !crate::cards::is_video_id(video_id) {
+        return Err(Error::InvalidInput("Invalid video_id.".into()));
+    }
+    let (timestamp, _) = tv_timestamp(config, signature_timestamp);
+    if timestamp <= 0 {
+        return Err(Error::InvalidResponse(
+            "Missing TV player signature timestamp.".into(),
+        ));
+    }
+    let answer = tv_player(
+        config,
+        Some(credential),
+        video_id,
+        "",
+        timestamp,
+        "HTML5_PREF_WANTS",
+        ClientProfile {
+            fields: Some("playabilityStatus/status,videoDetails/videoId"),
+            ..tv_profile(sabr::CLIENT_VERSION)
+        },
+    )?;
+    let returned_id = answer["videoDetails"].get("videoId");
+    if returned_id.is_some_and(|id| id.as_str() != Some(video_id)) {
+        return Err(Error::InvalidResponse(
+            "Member access video ID mismatch.".into(),
+        ));
+    }
+    match answer["playabilityStatus"]["status"].as_str() {
+        Some("OK") if returned_id.is_some() => Ok(true),
+        Some(
+            "UNPLAYABLE"
+            | "LOGIN_REQUIRED"
+            | "AGE_CHECK_REQUIRED"
+            | "CONTENT_CHECK_REQUIRED"
+            | "LIVE_STREAM_OFFLINE"
+            | "ERROR",
+        ) => Ok(false),
+        _ => Err(Error::InvalidResponse(
+            "Missing or invalid member access verdict.".into(),
+        )),
+    }
 }
 
 /// A host whose anonymous VOD did not serve can retry once over TV SABR.
@@ -88,7 +135,7 @@ pub(crate) fn anonymous_sabr(
         visitor_data,
         timestamp,
         html5_preference,
-        sabr::CLIENT_VERSION,
+        tv_profile(sabr::CLIENT_VERSION),
     )?;
     if answer["playabilityStatus"]["status"] == "OK" {
         crate::delivery::attach_sabr(&mut answer, config, video_id, timestamp, av1, mode)?;
@@ -163,7 +210,7 @@ pub(crate) fn player_with_sabr(
                 visitor_data,
                 *signature_timestamp,
                 html5_preference,
-                version,
+                tv_profile(version),
             )
         };
         let Some(av1) = delivery_av1.filter(|_| mode != sabr::Mode::Disabled) else {
@@ -410,7 +457,7 @@ pub fn player_for_metadata(
             visitor_data,
             signature_timestamp,
             "HTML5_PREF_WANTS",
-            CLIENT_VERSION,
+            tv_profile(CLIENT_VERSION),
         ) {
             Ok(answer) if !answer["videoDetails"].is_null() => {
                 let received_at = std::time::SystemTime::now()
@@ -675,13 +722,25 @@ const ANONYMOUS_CLIENT_VERSION: &str = "1.02";
 const ANONYMOUS_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 
 struct ClientProfile<'a> {
+    fields: Option<&'a str>,
     number: &'a str,
     version: &'a str,
     user_agent: &'a str,
     referer: Option<&'a str>,
 }
 
+fn tv_profile(version: &str) -> ClientProfile<'_> {
+    ClientProfile {
+        number: CLIENT_NUMBER,
+        version,
+        fields: None,
+        user_agent: USER_AGENT,
+        referer: Some("https://www.youtube.com/tv"),
+    }
+}
+
 const ANONYMOUS_PROFILE: ClientProfile<'static> = ClientProfile {
+    fields: None,
     number: ANONYMOUS_CLIENT_NUMBER,
     version: ANONYMOUS_CLIENT_VERSION,
     user_agent: ANONYMOUS_USER_AGENT,
@@ -713,6 +772,7 @@ pub fn web_metadata(config: &Config, video_id: &str) -> Result<Value> {
         context,
     );
     let profile = ClientProfile {
+        fields: None,
         number: WEB_CLIENT_NUMBER,
         version: WEB_CLIENT_VERSION,
         user_agent: WEB_USER_AGENT,
@@ -735,6 +795,7 @@ pub fn web_browse(config: &Config, body: &Value) -> Result<Value> {
     }});
     let body = merge_context(body, context);
     let profile = ClientProfile {
+        fields: None,
         number: WEB_CLIENT_NUMBER,
         version: WEB_CLIENT_VERSION,
         user_agent: WEB_USER_AGENT,
@@ -1047,6 +1108,7 @@ fn call(
 ) -> Result<Value> {
     let body_with_context = request_body(body, visitor_data, client_version, user_agent);
     let profile = ClientProfile {
+        fields: None,
         number: CLIENT_NUMBER,
         version: client_version,
         user_agent,
@@ -1072,10 +1134,14 @@ fn send(
     profile: &ClientProfile,
     proxied: bool,
 ) -> Result<Value> {
-    let url = format!(
+    let mut url = format!(
         "{}/youtubei/v1/{command}?prettyPrint=false",
         config.auth_base_url
     );
+    if let Some(fields) = profile.fields {
+        url.push_str("&fields=");
+        url.push_str(fields);
+    }
     let mut request = agent_for(config, proxied)?
         .post(url.as_str())
         .set("Content-Type", "application/json")

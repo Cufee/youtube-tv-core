@@ -1,6 +1,7 @@
 //! Seekable WebM picture and matching AAC sound for players that can open
 //! separate files. Only the requested fragments are ever held in memory.
 use super::{Session, Track};
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::ops::Range;
 
@@ -20,6 +21,33 @@ fn requested(header: &str, size: u64) -> Option<Range<u64>> {
 }
 
 impl Session {
+    /// The URLs only identify entries published by this delivery. Never fetch a hint.
+    /// The file table contains WebM video and AAC audio, separate from the HLS ladder.
+    pub(crate) fn prime_files(
+        &self,
+        base: &str,
+        video_url: &str,
+        audio_url: &str,
+        n: &BTreeMap<String, String>,
+    ) -> Option<crate::error::Result<String>> {
+        let file = |url: &str| {
+            let id = url.rsplit_once('/')?.1.parse::<usize>().ok()?;
+            let track = self.files.get(id)?;
+            (url == format!("{base}/files/{id}")).then_some(track)
+        };
+        let video = file(video_url)?;
+        let audio = file(audio_url)?;
+        if video.webm_duration_ms.is_none() || audio.webm_duration_ms.is_some() {
+            return None;
+        }
+        Some(self.prime(video, audio, n).map(|()| {
+            if let Ok(mut paired) = video.paired_audio.lock() {
+                *paired = Some(audio.clone());
+            }
+            video.id.itag.to_string()
+        }))
+    }
+
     pub(crate) fn write_file(
         &self,
         writer: &mut impl Write,
@@ -45,8 +73,16 @@ impl Session {
         } else {
             ("200 OK", 0..size, String::new())
         };
+        // On a miss, SABR fetches sound with the picture. Keep requesting the selected
+        // language even if it differs from the HLS default. Never hold a lock during I/O.
+        let paired;
         let (video, audio, mime) = if track.webm_duration_ms.is_some() {
-            (Some(track), default_audio, "video/webm")
+            paired = track.paired_audio.lock().ok().and_then(|p| p.clone());
+            (
+                Some(track),
+                paired.as_deref().unwrap_or(default_audio),
+                "video/webm",
+            )
         } else {
             (None, track, "audio/mp4")
         };

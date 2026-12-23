@@ -302,6 +302,94 @@ fn tv_movie_destinations_identify_ordinary_and_featured_tiles() {
 }
 
 #[test]
+fn catalog_offers_and_membership_are_independent_of_video_kind() {
+    let badge = |style: &str, label: &str| json!({"metadataBadgeRenderer": {"style": style, "label": label}});
+    let tile = |id: &str, badge: Value| {
+        json!({"tileRenderer": {
+            "contentId": id, "contentType": "TILE_CONTENT_TYPE_VIDEO",
+            "onSelectCommand": {"watchEndpoint": {"videoId": id}},
+            "metadata": {"tileMetadataRenderer": {"lines": [{"lineRenderer": {"items": [
+                {"lineItemRenderer": {"badge": badge}}
+            ]}}]}}
+        }})
+    };
+    let lockup = |id: &str, style: &str| {
+        json!({"lockupViewModel": {"contentId": id, "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+            "metadata": {"lockupMetadataViewModel": {"metadata": {"contentMetadataViewModel": {
+                "metadataRows": [{"badges": [{"badgeViewModel": {"badgeStyle": style}}]}]
+            }}}}
+        }})
+    };
+    let mut episode = tile("episode0001", badge("BADGE_STYLE_TYPE_YPC", "Try now"));
+    episode["tileRenderer"]["contentType"] = json!("TILE_CONTENT_TYPE_EPISODE");
+    let mut header = tile("episode0002", Value::Null);
+    header["tileRenderer"]["header"] = json!({"tileHeaderRenderer": {"thumbnailOverlays": [
+        {"tileMetadataRenderer": {"lines": [{"lineRenderer": {"items": [
+            {"lineItemRenderer": {"badge": badge("BADGE_STYLE_TYPE_YPC", "Subscribe")}}
+        ]}}]}}
+    ]}});
+    let mut flow = tile("episode0003", Value::Null);
+    flow["tileRenderer"]["onSelectCommand"] = json!({"commandExecutorCommand": {"commands": [
+        {"logFlowLoggingEventCommand": {"flowEventMetadata": {"ypcCujContext": {}}}},
+        {"getFlowCommand": {}}
+    ]}});
+    let mut member = tile(
+        "exclusive01",
+        badge("BADGE_STYLE_TYPE_MEMBERS_ONLY", "Mitglieder"),
+    );
+    member["tileRenderer"]["isPlayable"] = json!(true);
+    let mut review = tile(
+        "ordinary001",
+        badge("BADGE_STYLE_TYPE_SIMPLE", "Includes paid promotion"),
+    );
+    review["tileRenderer"]["menu"] = episode["tileRenderer"]["metadata"].clone();
+    review["tileRenderer"]["metadata"]["tileMetadataRenderer"]["title"] =
+        json!({"simpleText":"Members only: buy or rent?"});
+    let answer = call(json!({"type":"parse_cards", "json":{"contents":[
+        episode, header, flow,
+        {"videoRenderer": {"videoId":"paid0000001", "badges":[badge("BADGE_STYLE_TYPE_SIMPLE", "Buy or rent")]}},
+        lockup("series00001", "BADGE_YPC"),
+        member, lockup("exclusive02", "BADGE_MEMBERS_ONLY"),
+        {"videoRenderer": {"videoId":"exclusive03", "isPlayable":false,
+            "badges":[badge("BADGE_STYLE_TYPE_MEMBERS_ONLY", "Members only")]}},
+        review, lockup("ordinary002", "BADGE_MEDIA"),
+        {"videoRenderer":{"videoId":"ordinary003","title":{"simpleText":"Free with ads"},"isPlayable":true}},
+        {"tileRenderer":{"contentId":"ordinary004","contentType":"TILE_CONTENT_TYPE_EPISODE"}}
+    ]}}));
+    let cards = answer["result"].as_array().unwrap();
+    assert_eq!(cards.len(), 12);
+    assert_ne!(cards[0]["content_kind"]["kind"], "movie");
+    for card in &cards[..5] {
+        assert_eq!(card["access"], "offer", "{card}");
+    }
+    for card in &cards[5..8] {
+        assert_eq!(card["access"], "members_only", "{card}");
+    }
+    assert_eq!(cards[5]["is_playable"], true);
+    assert!(cards[6]["is_playable"].is_null());
+    assert_eq!(cards[7]["is_playable"], false);
+    for card in &cards[8..] {
+        assert!(card.get("access").is_none(), "{card}");
+    }
+}
+
+#[test]
+fn offers_take_precedence_over_membership_in_any_badge_order() {
+    let member = json!({"metadataBadgeRenderer": {"style": "BADGE_STYLE_TYPE_MEMBERS_ONLY"}});
+    let offer = json!({"metadataBadgeRenderer": {"style": "BADGE_STYLE_TYPE_YPC"}});
+    let answer = call(json!({"type":"parse_cards", "json":{"contents":[
+        {"videoRenderer":{"videoId":"overlap0001","badges":[member, offer]}},
+        {"videoRenderer":{"videoId":"overlap0002","badges":[offer, member]}},
+        {"videoRenderer":{"videoId":"overlap0003","isMembersOnly":true,"badges":[offer]}}
+    ]}}));
+    let cards = answer["result"].as_array().unwrap();
+    assert_eq!(cards.len(), 3);
+    for card in cards {
+        assert_eq!(card["access"], "offer");
+    }
+}
+
+#[test]
 fn an_empty_watch_page_does_not_erase_a_known_kind() {
     let player = json!({
         "playabilityStatus": {"status": "OK"},

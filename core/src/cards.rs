@@ -7,6 +7,9 @@ use crate::playback::{ContentKind, Thumbnail, text_or_str};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod access;
+pub use access::CardAccess;
+
 /// One video card of a catalog answer.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Card {
@@ -36,6 +39,9 @@ pub struct Card {
     pub content_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_playable: Option<bool>,
+    /// A commercial offer or membership gate on this listing, independent of its media kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<CardAccess>,
     #[serde(default)]
     pub badge_labels: Vec<String>,
     /// The shelf the card was found in, when the answer groups cards in shelves.
@@ -365,7 +371,8 @@ fn tile(tile: &Value) -> Option<Card> {
         resume_percent,
         content_kind,
         content_type: content_type.map(str::to_string),
-        is_playable: None,
+        is_playable: tile["isPlayable"].as_bool(),
+        access: access::classify(tile, id),
         badge_labels: info.badges,
         shelf: None,
     })
@@ -499,7 +506,8 @@ fn lockup(lockup: &Value) -> Option<Card> {
             false,
         ),
         content_type: content_type.map(str::to_string),
-        is_playable: None,
+        is_playable: lockup["isPlayable"].as_bool(),
+        access: access::classify(lockup, id),
         badge_labels: badges
             .iter()
             .filter_map(|badge| badge["text"].as_str())
@@ -595,6 +603,7 @@ fn video(node: &Value) -> Option<Card> {
         ),
         content_type: None,
         is_playable: node["isPlayable"].as_bool(),
+        access: access::classify(node, id),
         badge_labels: node["badges"]
             .as_array()
             .into_iter()
@@ -677,7 +686,8 @@ fn video_card(node: &Value) -> Option<Card> {
         resume_percent: None,
         content_kind: card_kind(None, false, live, false, None, true, false, watching),
         content_type: None,
-        is_playable: None,
+        is_playable: node["isPlayable"].as_bool(),
+        access: access::classify(node, id),
         badge_labels: info.badges,
         shelf: None,
     })
@@ -762,7 +772,8 @@ fn movie(node: &Value) -> Option<Card> {
         resume_percent: None,
         content_kind: ContentKind::new("movie", "movie_renderer"),
         content_type: None,
-        is_playable: None,
+        is_playable: node["isPlayable"].as_bool(),
+        access: access::classify(node, id),
         badge_labels: node["badges"]
             .as_array()
             .into_iter()
@@ -778,7 +789,7 @@ fn movie(node: &Value) -> Option<Card> {
 }
 
 /// Whether a string is a YouTube video id (11 characters of the id alphabet).
-fn is_video_id(id: &str) -> bool {
+pub(crate) fn is_video_id(id: &str) -> bool {
     id.len() == 11
         && id
             .bytes()
@@ -830,7 +841,8 @@ fn shorts(node: &Value, key: &str) -> Option<Card> {
             },
         ),
         content_type: None,
-        is_playable: None,
+        is_playable: node["isPlayable"].as_bool(),
+        access: access::classify(node, id),
         badge_labels: Vec::new(),
         shelf: None,
     })
