@@ -2565,3 +2565,98 @@ fn channel_description_keeps_the_full_metadata_description_over_the_header_previ
     let channel = call(json!({"type": "parse_channel", "json": preview_only, "channel_id": id}));
     assert_eq!(channel["result"]["description"], "Preview");
 }
+
+#[test]
+fn proxy_connect_sends_basic_scheme_and_surfaces_407() {
+    // A CONNECT recorder that answers 407. It records each CONNECT request so the
+    // Proxy-Authorization scheme can be checked.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy_address = listener.local_addr().unwrap();
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        for _ in 0..3 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = read_request(&mut stream);
+            sender.send(request).unwrap();
+            let response = "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"test\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            stream.write_all(response.as_bytes()).unwrap();
+        }
+    });
+    let expected = base64_standard("test:test");
+    let proxy_url = format!("http://test:test@127.0.0.1:{}", proxy_address.port());
+    let check = |request: &str, host: &str| {
+        assert!(
+            request.starts_with(&format!("CONNECT {host}:443")),
+            "{request}"
+        );
+        assert!(
+            request.contains(&format!("Proxy-Authorization: Basic {expected}\r\n")),
+            "{request}"
+        );
+        assert!(!request.contains("Proxy-Authorization: basic"), "{request}");
+    };
+
+    // channel: the browse and then the channel page fallback both go through the proxy, and
+    // the 407 comes back with its status.
+    let answer = call(
+        json!({"type": "channel", "channel_id": "UCuAXFkgsw1L7xaCfnd5JJOw",
+        "config": {"auth_base_url": "https://www.youtube.com", "proxy_url": proxy_url}}),
+    );
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert_eq!(answer["error"]["code"], "request_failed", "{answer}");
+    assert_eq!(answer["error"]["status"], 407, "{answer}");
+    for _ in 0..2 {
+        let request = receiver.recv_timeout(Duration::from_secs(2)).unwrap();
+        check(&request, "www.youtube.com");
+    }
+
+    // video: the player request stays direct and succeeds; the watch page goes through the
+    // proxy with the same scheme and 407.
+    let (base_url, _player) = mock_server(vec![
+        (
+            200,
+            json!({"responseContext": {"visitorData": "anonymous-visitor"}}),
+        ),
+        (
+            200,
+            json!({"playabilityStatus": {"status": "OK"},
+            "videoDetails": {"videoId": "EktGMkJeTlM", "lengthSeconds": "60"},
+            "streamingData": {"hlsManifestUrl": "https://media.example.invalid/master.m3u8"}}),
+        ),
+    ]);
+    let answer = call(json!({"type": "video", "video_id": "EktGMkJeTlM",
+        "config": {"auth_base_url": base_url, "proxy_url": proxy_url}}));
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert_eq!(answer["error"]["code"], "request_failed", "{answer}");
+    assert_eq!(answer["error"]["status"], 407, "{answer}");
+    // The watch page is plain HTTP here, so the proxy receives it as an absolute-form GET.
+    let request = receiver.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(request.starts_with("GET http://127.0.0.1:"), "{request}");
+    assert!(request.contains("/watch?v=EktGMkJeTlM&hl=en"), "{request}");
+}
+
+fn base64_standard(text: &str) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let bytes = text.as_bytes();
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        out.push(TABLE[(b[0] >> 2) as usize] as char);
+        out.push(TABLE[(((b[0] & 0x03) << 4) | (b[1] >> 4)) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[(((b[1] & 0x0f) << 2) | (b[2] >> 6)) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(b[2] & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}

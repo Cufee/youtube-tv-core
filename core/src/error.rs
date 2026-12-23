@@ -62,6 +62,16 @@ impl From<ureq::Error> for Error {
                     message,
                 }
             }
+            // A proxy that refuses the credentials answers the CONNECT with 407; keep the
+            // status so a host can tell an auth failure from an unreachable proxy.
+            ureq::Error::Transport(transport)
+                if transport.kind() == ureq::ErrorKind::ProxyUnauthorized =>
+            {
+                Self::Api {
+                    status: Some(407),
+                    message: format!("the proxy refused the credentials (HTTP 407): {transport}"),
+                }
+            }
             other => Self::Transport(other.to_string()),
         }
     }

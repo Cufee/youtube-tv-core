@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.15
+
+- Proxy CONNECT sends `Proxy-Authorization: Basic` with the canonical scheme (vendored
+  ureq 2.12.1; upstream hardcodes lowercase `basic`, which strict proxies reject with 407).
+  A proxy 407 now returns `request_failed` with status 407 instead of `network` with no
+  status. Direct player routing and fail-closed behaviour are unchanged.
+
 ## 0.9.14
 
 - `parse_cards` keeps an endpoint-less TV tile whose 11-character video `contentId` starts
