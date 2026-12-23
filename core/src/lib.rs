@@ -39,7 +39,7 @@ pub const DEVICE_MODEL: &str = "ytlr::";
 
 /// A storable credential returned by the device-flow exchange. Supplying it is optional for
 /// playback; without one, the core resolves playback anonymously.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Credential {
     pub access_token: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -48,4 +48,20 @@ pub struct Credential {
     pub expires_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_id: Option<String>,
+}
+
+/// Secrets stay out of logs: a credential prints its expiry and which optional fields are
+/// present, never the token values.
+impl std::fmt::Debug for Credential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Credential")
+            .field("access_token", &"<redacted>")
+            .field(
+                "refresh_token",
+                &self.refresh_token.as_ref().map(|_| "<redacted>"),
+            )
+            .field("expires_at", &self.expires_at)
+            .field("page_id", &self.page_id)
+            .finish()
+    }
 }

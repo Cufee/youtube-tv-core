@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.27
+
+- `Debug` for `Credential` and `auth::Config` keeps secrets out of logs: the access and
+  refresh tokens and the client secret print as `<redacted>`, a proxy URL as `<set>`.
+
 ## 0.9.26
 
 - The anonymous WEB fallback is used only when its answer names this video and no other: at

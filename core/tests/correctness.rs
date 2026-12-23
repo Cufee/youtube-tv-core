@@ -556,3 +556,28 @@ fn a_web_video_renderer_keeps_its_resume_and_badges() {
     assert_eq!(card["badge_labels"], json!(["4K"]), "{card}");
     assert_eq!(card["duration_seconds"], 600.0, "{card}");
 }
+
+#[test]
+fn debug_output_keeps_credentials_and_secrets_out() {
+    let credential = youtube_tv_core::Credential {
+        access_token: "secret-access-token".into(),
+        refresh_token: Some("secret-refresh-token".into()),
+        expires_at: 1_800_000_000,
+        page_id: Some("page-1".into()),
+    };
+    let text = format!("{credential:?}");
+    assert!(!text.contains("secret-access-token"), "{text}");
+    assert!(!text.contains("secret-refresh-token"), "{text}");
+    assert!(text.contains("1800000000"), "{text}");
+    let config = youtube_tv_core::auth::Config {
+        proxy_url: Some("http://user:pw123@proxy.example:8080".into()),
+        ..Default::default()
+    };
+    let text = format!("{config:?}");
+    assert!(!text.contains("pw123"), "{text}");
+    assert!(
+        !text.contains(&youtube_tv_core::OAUTH_CLIENT_SECRET),
+        "{text}"
+    );
+    assert!(text.contains("proxy_url"), "{text}");
+}

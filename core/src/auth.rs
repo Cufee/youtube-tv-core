@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// The OAuth client and device to sign in as. The defaults are the TV app's.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default = "default_client_id")]
     pub client_id: String,
@@ -32,6 +32,21 @@ pub struct Config {
     /// request goes through the proxy and a failed proxy is an error, never a direct retry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy_url: Option<String>,
+}
+
+/// The client secret and any proxy credentials stay out of logs.
+impl std::fmt::Debug for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Config")
+            .field("client_id", &self.client_id)
+            .field("client_secret", &"<redacted>")
+            .field("scope", &self.scope)
+            .field("device_model", &self.device_model)
+            .field("auth_base_url", &self.auth_base_url)
+            .field("site_base_url", &self.site_base_url)
+            .field("proxy_url", &self.proxy_url.as_ref().map(|_| "<set>"))
+            .finish()
+    }
 }
 
 impl Default for Config {
