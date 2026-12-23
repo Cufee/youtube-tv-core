@@ -609,7 +609,7 @@ pub fn channel_browse(answer: &Value, channel_id: &str) -> Option<Channel> {
         channel.subscriber_label = parts
             .iter()
             .find(|part| part.to_ascii_lowercase().contains("subscriber"))
-            .cloned();
+            .map(|part| subscriber_only(part, None));
         channel.thumbnails = chapters::thumbnails(&header["avatar"]["thumbnails"]);
         // The TV header names its banner under `thumbnails`; other shapes use `sources`.
         channel.banner = largest_banner(&header["backgroundImage"]);
@@ -766,8 +766,33 @@ fn header_subscriber_label(header: &Value) -> Option<String> {
                 .to_ascii_lowercase();
             let subscriber = text.to_ascii_lowercase().contains("subscriber")
                 || described.contains("subscriber");
-            (subscriber && !text.starts_with('@')).then_some(text)
+            let attachment_start = part["text"]["attachmentRuns"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|run| run["startIndex"].as_i64())
+                .min();
+            (subscriber && !text.starts_with('@')).then(|| subscriber_only(&text, attachment_start))
         })
+}
+
+/// The subscriber count alone from a header part. A web part can run the subscriber count
+/// and the upload count together with an icon between them ("10.1M126K", attachment at
+/// index 5); the label is cut at that icon and names subscribers.
+fn subscriber_only(text: &str, attachment_start: Option<i64>) -> String {
+    let mut label = text.trim().to_string();
+    if let Some(start) = attachment_start.filter(|start| *start > 0) {
+        label = text
+            .chars()
+            .take(start as usize)
+            .collect::<String>()
+            .trim_end()
+            .to_string();
+    }
+    if !label.is_empty() && !label.to_ascii_lowercase().contains("subscriber") {
+        label = format!("{label} subscribers");
+    }
+    label
 }
 
 /// The largest valid image of a banner shape: `thumbnails` (TV and channel metadata) or

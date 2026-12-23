@@ -2432,3 +2432,64 @@ fn parse_channel_reads_the_banner_from_both_web_header_banner_shapes() {
     );
     assert_eq!(channel["result"]["banner"]["width"], 1920);
 }
+
+#[test]
+fn subscriber_label_carries_only_the_subscriber_count() {
+    // The web header runs the subscriber and upload counts together with an icon between
+    // them: text "10.1M126K", attachment at 5, accessibility "10.1 million subscribers, 126K videos".
+    let data = json!({"header": {"pageHeaderRenderer": {"content": {"pageHeaderViewModel": {
+        "title": {"dynamicTextViewModel": {"text": {"content": "MS NOW"}}},
+        "metadata": {"contentMetadataViewModel": {"metadataRows": [{"metadataParts": [
+            {"text": {"content": "@msnow"}},
+            {"text": {"content": "10.1M126K", "attachmentRuns": [{"startIndex": 5, "length": 0}]},
+                "accessibilityLabel": "10.1 million subscribers, 126K videos"}
+        ]}]}}
+    }}}}, "metadata": {"channelMetadataRenderer": {"externalId": "UCaXkIU1QidjPwiAYu6GcHjg", "title": "MS NOW"}}});
+    let html = page("ytInitialData", &data);
+    for request in [
+        json!({"type": "parse_channel", "html": html, "channel_id": "UCaXkIU1QidjPwiAYu6GcHjg"}),
+        json!({"type": "parse_channel", "json": data, "channel_id": "UCaXkIU1QidjPwiAYu6GcHjg"}),
+    ] {
+        let channel = call(request);
+        assert_eq!(channel["result"]["handle"], "@msnow");
+        assert_eq!(channel["result"]["subscriber_label"], "10.1M subscribers");
+    }
+
+    // A plain subscriber part is kept as it is.
+    let data = json!({"header": {"pageHeaderRenderer": {"content": {"pageHeaderViewModel": {
+        "title": {"dynamicTextViewModel": {"text": {"content": "Alpine Frame"}}},
+        "metadata": {"contentMetadataViewModel": {"metadataRows": [{"metadataParts": [
+            {"text": {"content": "@example"}}, {"text": {"content": "42K subscribers"}}
+        ]}]}}
+    }}}}});
+    let channel = call(
+        json!({"type": "parse_channel", "json": data, "channel_id": "UC1234567890123456789012"}),
+    );
+    assert_eq!(channel["result"]["subscriber_label"], "42K subscribers");
+
+    // The TV header path: the subscriber part is kept, a "15 videos" part is not the label.
+    let tv = json!({"contents": {"channelHeaderRenderer": {
+        "title": {"simpleText": "TV Channel"},
+        "subtitle": {"lineRenderer": {"items": [
+            {"lineItemRenderer": {"text": {"runs": [{"text": "@tvchannel"}]}}},
+            {"lineItemRenderer": {"text": {"simpleText": "•"}}},
+            {"lineItemRenderer": {"text": {"simpleText": "114M subscribers"}}}
+        ]}}
+    }}});
+    let channel = call(
+        json!({"type": "parse_channel", "json": tv, "channel_id": "UC1234567890123456789012"}),
+    );
+    assert_eq!(channel["result"]["handle"], "@tvchannel");
+    assert_eq!(channel["result"]["subscriber_label"], "114M subscribers");
+    let tv = json!({"contents": {"channelHeaderRenderer": {
+        "title": {"simpleText": "TV Channel"},
+        "subtitle": {"lineRenderer": {"items": [
+            {"lineItemRenderer": {"text": {"simpleText": "@tvchannel"}}},
+            {"lineItemRenderer": {"text": {"simpleText": "15 videos"}}}
+        ]}}
+    }}});
+    let channel = call(
+        json!({"type": "parse_channel", "json": tv, "channel_id": "UC1234567890123456789012"}),
+    );
+    assert!(channel["result"]["subscriber_label"].is_null());
+}

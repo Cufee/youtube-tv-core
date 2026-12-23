@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.13
+
+- The channel header's `subscriber_label` carries only the subscriber count. A web header
+  part that runs the subscriber and upload counts together with an icon between them
+  ("10.1M126K") is cut at the icon and names subscribers ("10.1M subscribers"); the TV
+  header path keeps a plain subscriber part as it is.
+
 ## 0.9.12
 
 - HLS: the default audio track is preferred (then original, non-dubbed, non-DRC, bitrate);
