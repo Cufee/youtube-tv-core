@@ -466,6 +466,8 @@ pub fn parse_player_with_id(value: &Value, fallback_id: Option<&str>) -> Result<
         .and_then(|date| timestamp(Some(date)));
     let thumbnails = chapters::thumbnails(&value["videoDetails"]["thumbnail"]["thumbnails"]);
     let content_kind = content_kind(is_live_content, is_live, is_upcoming, microformat, &formats);
+    let is_private =
+        details["isPrivate"].as_bool().unwrap_or(false) || private_refusal(&playability);
     Ok(Playback {
         video_id,
         duration_seconds: duration,
@@ -494,7 +496,7 @@ pub fn parse_player_with_id(value: &Value, fallback_id: Option<&str>) -> Result<
         is_live_content,
         is_upcoming,
         scheduled_start,
-        is_private: details["isPrivate"].as_bool().unwrap_or(false),
+        is_private,
         content_kind,
         title,
         description,
@@ -588,6 +590,26 @@ pub fn text_or_str(value: &Value) -> Option<String> {
                 .filter_map(|run| run["text"].as_str())
                 .collect::<String>();
             (!text.is_empty()).then_some(text)
+        })
+}
+
+/// Whether a refusal is YouTube's explicit statement that the video is private. A generic
+/// sign-in, age or bot gate does not say so and stays `false`.
+pub fn private_refusal(playability: &Playability) -> bool {
+    if playability.status.is_empty() || playability.status == "OK" {
+        return false;
+    }
+    playability
+        .reason
+        .iter()
+        .chain(playability.messages.iter())
+        .any(|text| {
+            let lowered = text
+                .to_ascii_lowercase()
+                .replace(['\u{2019}', '\u{2018}'], "'");
+            lowered.contains("this video is private")
+                || lowered.contains("video is private")
+                || lowered.contains("private video")
         })
 }
 

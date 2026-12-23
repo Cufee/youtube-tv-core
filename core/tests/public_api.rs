@@ -2078,3 +2078,39 @@ fn video_errors_when_the_watch_page_answers_with_an_http_error() {
     assert_eq!(answer["error"]["code"], "request_failed");
     assert_eq!(answer["error"]["status"], 500);
 }
+
+#[test]
+fn explicit_private_refusal_sets_is_private_and_generic_refusals_do_not() {
+    // An explicit private refusal with no videoDetails is private.
+    let private = json!({"playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "This video is private",
+        "messages": ["Sign in to see this private video."]}});
+    let parsed = call(json!({"type": "parse_video", "json": private, "video_id": "abcdefghijk"}));
+    assert_eq!(parsed["result"]["id"], "abcdefghijk");
+    assert_eq!(parsed["result"]["is_private"], true);
+    assert_eq!(parsed["result"]["availability"]["status"], "LOGIN_REQUIRED");
+    let parsed = call(json!({"type": "parse_player", "json": private, "video_id": "abcdefghijk"}));
+    assert_eq!(parsed["result"]["is_private"], true);
+    // A private message alone is enough too.
+    let parsed = call(
+        json!({"type": "parse_player", "json": {"playabilityStatus": {"status": "UNPLAYABLE", "reason": "Private video"}}}),
+    );
+    assert_eq!(parsed["result"]["is_private"], true);
+
+    // A generic sign-in, age or bot refusal stays false.
+    for refusal in [
+        json!({"playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "Sign in to confirm you're not a bot"}}),
+        json!({"playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "Sign in to confirm your age", "messages": ["This video may be inappropriate for some users."]}}),
+        json!({"playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "Join this channel to get access to members-only content"}}),
+        json!({"playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "Sign in to view this video"}}),
+    ] {
+        let parsed = call(json!({"type": "parse_player", "json": refusal}));
+        assert_eq!(parsed["result"]["is_private"], false, "{refusal}");
+    }
+
+    // The raw video-details flag still marks a private video.
+    let parsed = call(json!({"type": "parse_player", "json": {
+        "playabilityStatus": {"status": "OK"},
+        "videoDetails": {"videoId": "abcdefghijk", "lengthSeconds": "60", "isPrivate": true}
+    }}));
+    assert_eq!(parsed["result"]["is_private"], true);
+}

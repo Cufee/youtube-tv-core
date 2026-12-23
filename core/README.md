@@ -114,7 +114,9 @@ characters and `channel_id` is `UC` plus 22; anything else returns `invalid_inpu
 `is_live_content`, `is_upcoming`, `scheduled_start`, `availability: {status, reason, messages}`,
 `thumbnails`, `formats` (dimensions and codecs without URLs), `chapters`, `storyboard`,
 `authenticated`, and `sources`. `published_at` is set only when the publish date carries a
-time. `Channel` carries `id`, `title`, `description`, `handle`, `banner`, `subscriber_label`,
+time. `is_private` is true when YouTube's video details say so, or when a refusal says
+explicitly that the video is private (for example `LOGIN_REQUIRED` with "This video is
+private"); a generic sign-in, age or bot refusal leaves it false. `Channel` carries `id`, `title`, `description`, `handle`, `banner`, `subscriber_label`,
 `thumbnails`, `url`, and `sources`; it reads the TV channel browse first and the channel page
 when that fails.
 

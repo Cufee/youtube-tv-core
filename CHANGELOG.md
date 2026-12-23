@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.5
+
+- `is_private` is true for an explicit private refusal with no `videoDetails` (a refusal
+  whose reason or message says the video is private), not only for the raw `isPrivate` flag.
+  A generic sign-in, age or bot refusal stays false.
+
 ## 0.9.4
 
 - Description chapter markers must rise strictly in the order the description lists them.
