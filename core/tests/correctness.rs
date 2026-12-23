@@ -245,6 +245,63 @@ fn a_channel_only_tile_is_not_a_video_card() {
 }
 
 #[test]
+fn tv_movie_destinations_identify_ordinary_and_featured_tiles() {
+    let tile = |id: &str, command: Value| {
+        json!({"tileRenderer": {
+            "contentType": "TILE_CONTENT_TYPE_VIDEO", "contentId": id,
+            "onSelectCommand": command
+        }})
+    };
+    let movie = json!({"browseEndpoint": {"browseId": "MVmovie000001"}});
+    let mut featured = tile(
+        "movie000002",
+        json!({"commandExecutorCommand": {"commands": [
+            {"feedbackEndpoint": {}}, {"browseEndpoint": {"browseId": "MVmovie000002"}}
+        ]}}),
+    );
+    featured["tileRenderer"]["metadata"] = json!({"tileMetadataRenderer": {"lines": [
+        {"lineRenderer": {"items": [
+            {"lineItemRenderer": {"badge": {"metadataBadgeRenderer": {
+                "style": "BADGE_STYLE_TYPE_YPC", "label": "Free with ads"
+            }}}}
+        ]}}
+    ]}});
+    let mut review = tile(
+        "review00001",
+        json!({"watchEndpoint": {"videoId": "review00001"}}),
+    );
+    review["tileRenderer"]["metadata"] = featured["tileRenderer"]["metadata"].clone();
+    review["tileRenderer"]["menu"] = json!({"browseEndpoint": {"browseId": "MVreview00001"}});
+    let mut episode = tile("movie000001", movie.clone());
+    episode["tileRenderer"]["contentType"] = json!("TILE_CONTENT_TYPE_EPISODE");
+    let mut live = tile("movie000001", movie.clone());
+    live["tileRenderer"]["header"] = json!({"tileHeaderRenderer": {"thumbnailOverlays": [
+        {"thumbnailOverlayTimeStatusRenderer": {"style": "LIVE"}}
+    ]}});
+    let answer = call(json!({"type": "parse_cards", "json": {"contents": [
+        tile("movie000001", movie.clone()), featured, review, episode,
+        tile("other000001", movie),
+        tile("short", json!({"browseEndpoint": {"browseId": "MVshort"}})),
+        tile("movie000003", json!({"browseEndpoint": {"browseId": "VLmovie000003"}})),
+        live
+    ]}}));
+    let cards = answer["result"].as_array().unwrap();
+    assert_eq!(cards.len(), 8);
+    for card in &cards[..2] {
+        assert_eq!(card["content_type"], "TILE_CONTENT_TYPE_VIDEO");
+        assert_eq!(
+            card["content_kind"],
+            json!({"kind":"movie","source":"movie_endpoint"})
+        );
+    }
+    assert_eq!(cards[1]["badge_labels"], json!(["Free with ads"]));
+    assert_eq!(cards[7]["content_kind"]["kind"], "stream");
+    for card in &cards[2..] {
+        assert_ne!(card["content_kind"]["kind"], "movie", "{card}");
+    }
+}
+
+#[test]
 fn an_empty_watch_page_does_not_erase_a_known_kind() {
     let player = json!({
         "playabilityStatus": {"status": "OK"},

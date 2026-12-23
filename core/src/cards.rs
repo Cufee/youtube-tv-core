@@ -227,6 +227,22 @@ fn card_kind(
     }
 }
 
+// TV Home also lists movies as ordinary videos. Selecting one opens MV<video id>,
+// sometimes alongside a feedback command on a featured tile.
+fn opens_movie(command: &Value, id: &str) -> bool {
+    let matches = |action: &Value| {
+        action["browseEndpoint"]["browseId"]
+            .as_str()
+            .and_then(|target| target.strip_prefix("MV"))
+            == Some(id)
+    };
+    is_video_id(id)
+        && (matches(command)
+            || command["commandExecutorCommand"]["commands"]
+                .as_array()
+                .is_some_and(|actions| actions.iter().any(matches)))
+}
+
 fn tile(tile: &Value) -> Option<Card> {
     let header = &tile["header"]["tileHeaderRenderer"];
     let metadata = &tile["metadata"]["tileMetadataRenderer"];
@@ -261,6 +277,22 @@ fn tile(tile: &Value) -> Option<Card> {
             .map(|_| &overlay["thumbnailOverlayTimeStatusRenderer"])
     });
     let style = status.and_then(|status| status["style"].as_str());
+    let mut content_kind = card_kind(
+        content_type,
+        reel.is_some(),
+        false,
+        false,
+        style,
+        false,
+        false,
+        false,
+    );
+    if matches!(content_type, None | Some("TILE_CONTENT_TYPE_VIDEO"))
+        && matches!(content_kind.kind.as_str(), "video" | "unknown")
+        && opens_movie(on_select, id)
+    {
+        content_kind = ContentKind::new("movie", "movie_endpoint");
+    }
     let mut info = Info::default();
     for (index, line) in metadata["lines"]
         .as_array()
@@ -331,16 +363,7 @@ fn tile(tile: &Value) -> Option<Card> {
         view_count_label: info.view_count,
         published_label: info.published,
         resume_percent,
-        content_kind: card_kind(
-            content_type,
-            reel.is_some(),
-            false,
-            false,
-            style,
-            false,
-            false,
-            false,
-        ),
+        content_kind,
         content_type: content_type.map(str::to_string),
         is_playable: None,
         badge_labels: info.badges,
