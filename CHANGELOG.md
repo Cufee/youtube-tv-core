@@ -3,6 +3,10 @@
 ## 0.10.6
 
 Round-2 review fixes:
+- A ciphered format resolved before its signature is solved keeps its `cipher` (its `url`
+  carries the solved `n` and no signature), so a later `resolve` with the signature
+  completes it instead of leaving it unsigned; a solved cipher is cleared. A solved
+  signature is inserted before any `#fragment` in the address.
 - HTTP write budget: the vendored ureq sets the socket's write timeout from the request's
   remaining deadline before the prelude and again before the body, so a slow reader on a
   reused connection cannot hold a call past `timeout_ms` (the pooled connection's write

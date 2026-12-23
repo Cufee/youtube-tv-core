@@ -308,6 +308,8 @@ impl Playback {
     /// Applies solved `n` values and solved signatures to every address, returning the final
     /// playback with a `url` on each format and the HLS manifest address. `n` maps a raw `n`
     /// value to its solved value; `signatures` maps a raw `s` value to its solved signature.
+    /// A ciphered format whose signature is not yet solved keeps its `cipher` (its `url`
+    /// still carries the unsolved `n` and no signature) so a later `resolve` can complete it.
     pub fn resolve(
         &self,
         n: &BTreeMap<String, String>,
@@ -319,13 +321,13 @@ impl Playback {
             .iter()
             .map(|format| {
                 let mut format = format.clone();
-                match (format.url.take(), format.cipher.take()) {
-                    (Some(url), _) => format.url = Some(resolve_url(&url)),
-                    (None, Some(cipher)) => {
-                        let signed = cipher
-                            .s
-                            .as_deref()
-                            .and_then(|s| signatures.get(s))
+                // A format that still carries a cipher is resolved from the cipher even
+                // when a previous resolve already promoted its address, so the signature is
+                // applied once it is solved and the pending cipher is kept until then.
+                match format.cipher.take() {
+                    Some(cipher) => {
+                        let solved = cipher.s.as_deref().and_then(|s| signatures.get(s));
+                        let signed = solved
                             .map(|signature| {
                                 crate::urls::append_signature(
                                     &cipher.url,
@@ -339,8 +341,15 @@ impl Playback {
                             format.expires_at = crate::urls::expire(&url);
                         }
                         format.url = Some(url);
+                        if solved.is_none() && cipher.s.is_some() {
+                            format.cipher = Some(cipher);
+                        }
                     }
-                    (None, None) => {}
+                    None => {
+                        if let Some(url) = format.url.take() {
+                            format.url = Some(resolve_url(&url));
+                        }
+                    }
                 }
                 format
             })

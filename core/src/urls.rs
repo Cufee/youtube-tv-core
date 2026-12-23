@@ -153,6 +153,15 @@ pub fn append_signature(url: &str, sp: Option<&str>, signature: &str) -> String 
     let encoded = url::form_urlencoded::byte_serialize(signature.as_bytes())
         .collect::<String>()
         .replace('+', "%20");
-    let separator = if url.contains('?') { '&' } else { '?' };
-    format!("{url}{separator}{name}={encoded}")
+    // The signature is a query parameter: insert it before any fragment so the fragment
+    // stays at the end of the address.
+    let (base, fragment) = match url.split_once('#') {
+        Some((base, fragment)) => (base, Some(fragment)),
+        None => (url, None),
+    };
+    let separator = if base.contains('?') { '&' } else { '?' };
+    match fragment {
+        Some(fragment) => format!("{base}{separator}{name}={encoded}#{fragment}"),
+        None => format!("{base}{separator}{name}={encoded}"),
+    }
 }

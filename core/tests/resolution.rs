@@ -675,3 +675,49 @@ fn a_probe_transport_error_does_not_carry_the_media_address() {
     assert!(!message.contains(&address.to_string()), "{message}");
     assert!(!message.contains("signature=abc"), "{message}");
 }
+
+#[test]
+fn an_unsolved_cipher_keeps_its_cipher_for_a_later_resolve() {
+    // A ciphered format resolved without its signature: the promoted url carries the solved
+    // n and no signature, and the format keeps its cipher so a second resolve with the
+    // signature completes it.
+    let playback = innertube::parse_player(&player_answer()).unwrap();
+    let n = BTreeMap::from([("cipherchallenge".to_string(), "sc".to_string())]);
+    let partial = playback.resolve(&n, &BTreeMap::new());
+    let format = partial
+        .formats
+        .iter()
+        .find(|format| format.itag == "137")
+        .unwrap();
+    let url = format.url.as_deref().unwrap();
+    assert!(url.contains("n=sc") && !url.contains("sig="), "{url}");
+    let cipher = format.cipher.as_ref().expect("the pending cipher is kept");
+    assert_eq!(cipher.s.as_deref(), Some("cipherSig"));
+    assert_eq!(partial.challenges().iter().filter(|c| c.itag == "137").count(), 1);
+
+    let signatures = BTreeMap::from([("cipherSig".to_string(), "SIG+1".to_string())]);
+    let final_playback = partial.resolve(&n, &signatures);
+    let format = final_playback
+        .formats
+        .iter()
+        .find(|format| format.itag == "137")
+        .unwrap();
+    let url = format.url.as_deref().unwrap();
+    assert!(url.contains("n=sc") && url.contains("sig=SIG%2B1"), "{url}");
+    assert!(format.cipher.is_none(), "a solved cipher is not left behind");
+}
+
+#[test]
+fn a_signature_is_inserted_before_the_fragment() {
+    let url = youtube_tv_core::urls::append_signature(
+        "https://stream.example.invalid/v.mp4?expire=1#frag",
+        Some("sig"),
+        "SIG+1",
+    );
+    assert_eq!(
+        url,
+        "https://stream.example.invalid/v.mp4?expire=1&sig=SIG%2B1#frag"
+    );
+    let url = youtube_tv_core::urls::append_signature("https://stream.example.invalid/v.mp4#frag", None, "S");
+    assert_eq!(url, "https://stream.example.invalid/v.mp4?signature=S#frag");
+}
