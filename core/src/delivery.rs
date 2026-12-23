@@ -99,7 +99,13 @@ struct Delivery {
     streams: Mutex<Option<Arc<Streams>>>,
     /// Each stream's fragment table, fetched from its `indexRange` on first request.
     fragments: Mutex<HashMap<String, Arc<Vec<Fragment>>>>,
+    /// The announced minimum lifetime: the earlier of the source media expiry and the origin's
+    /// idle lifetime at start. A delivery is never forgotten before this.
     expires_at: u64,
+    /// When the source media stops serving, when the answer says; `None` when it does not.
+    source_expires_at: Option<u64>,
+    /// The last request this delivery answered, so a playback in use keeps its origin alive.
+    last_used: Mutex<u64>,
 }
 
 impl Delivery {
@@ -132,6 +138,21 @@ impl Delivery {
             *slot = Some(streams.clone());
         }
         Some(streams)
+    }
+
+    /// Whether the delivery may still be served: not past the source media's expiry, and used
+    /// within the idle lifetime. It is never forgotten before its announced `expires_at`.
+    fn is_alive(&self, now: u64) -> bool {
+        let source_ok = self.source_expires_at.is_none_or(|expires| now < expires);
+        let used = *self.last_used.lock().unwrap_or_else(|p| p.into_inner());
+        source_ok && now < self.expires_at.max(used.saturating_add(IDLE_LIFETIME.as_secs()))
+    }
+
+    /// Records that a request used the delivery.
+    fn touch(&self, now: u64) {
+        if let Ok(mut used) = self.last_used.lock() {
+            *used = now;
+        }
     }
 
     /// The stream's fragments from its `sidx`, fetched once. `None` when the index cannot be
@@ -553,8 +574,9 @@ fn codec_from_mime(mime: &str) -> String {
         .to_string()
 }
 
-/// When a delivery's origin forgets it: the earlier of the source media's expiry and the
-/// origin's idle lifetime from now.
+/// The announced minimum lifetime of a delivery: the earlier of the source media's expiry and
+/// the origin's idle lifetime from now. A delivery is kept at least this long; one that is
+/// still being used is kept until the source media expires.
 fn delivery_expiry(playback: &Playback) -> u64 {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -650,20 +672,22 @@ pub fn start(playback: &Playback, resolve: bool) -> Option<(String, Option<i64>,
     // them. The hints come from the same selection either way.
     let ladder = choose_streams(playback);
     let cached = if challenged { None } else { ladder.clone() };
+    let now = now_secs();
     let delivery = Arc::new(Delivery {
         playback: playback.clone(),
         resolve,
         streams: Mutex::new(cached.map(|(video, audio)| Arc::new(Streams { video, audio }))),
         fragments: Mutex::new(HashMap::new()),
         expires_at,
+        source_expires_at: playback.expires_at,
+        last_used: Mutex::new(now),
     });
     {
         let mut deliveries = server.deliveries.lock().ok()?;
-        let now = now_secs();
-        // Only an expired delivery is forgotten: a delivery is kept until `expires_at`, so a
-        // player holding its address can rely on it for as long as the answer says, however
-        // many later starts happen.
-        deliveries.retain(|_, item| item.expires_at > now);
+        // A delivery is forgotten only once it is past its minimum lifetime, past its source
+        // media's expiry, or idle for the whole idle lifetime; a new start never evicts one
+        // that is still being used.
+        deliveries.retain(|_, item| item.is_alive(now));
         deliveries.insert(token.clone(), delivery.clone());
     }
     // Resolve a challenged answer in the background so the player's first playlist request
@@ -714,7 +738,10 @@ pub fn status(url: &str) -> (bool, Option<u64>) {
         .ok()
         .and_then(|deliveries| deliveries.get(token).cloned());
     match delivery {
-        Some(delivery) => (delivery.expires_at > now_secs(), Some(delivery.expires_at)),
+        Some(delivery) => {
+            let now = now_secs();
+            (delivery.is_alive(now), Some(delivery.expires_at))
+        }
         None => (false, None),
     }
 }
@@ -874,9 +901,11 @@ fn route(server: &Arc<Server>, path: &str) -> Reply {
     let Some(delivery) = delivery else {
         return Reply::text(404, "Not Found", "text/plain", b"");
     };
-    if delivery.expires_at <= now_secs() {
+    let now = now_secs();
+    if !delivery.is_alive(now) {
         return Reply::text(410, "Gone", "text/plain", b"");
     }
+    delivery.touch(now);
     let Some(streams) = delivery.streams() else {
         return Reply::text(503, "Service Unavailable", "text/plain", b"");
     };
@@ -1055,6 +1084,45 @@ mod tests {
         let (valid, expires_at) = status("http://127.0.0.1:1/d/nope/master.m3u8");
         assert!(!valid);
         assert_eq!(expires_at, None);
+    }
+
+    #[test]
+    fn a_delivery_is_kept_for_its_announced_lifetime_and_while_it_is_in_use() {
+        let playback = playback_of(vec![
+            format("137", "video_only", "video/mp4; codecs=\"avc1.640028\"", Some(1080), "https://x/137"),
+            format("140", "audio_only", "audio/mp4; codecs=\"mp4a.40.2\"", None, "https://x/140"),
+        ]);
+        let now = 1_000_000u64;
+        let make = |expires_at: u64, source_expires_at: Option<u64>, last_used: u64| Delivery {
+            playback: playback.clone(),
+            resolve: false,
+            streams: Mutex::new(None),
+            fragments: Mutex::new(HashMap::new()),
+            expires_at,
+            source_expires_at,
+            last_used: Mutex::new(last_used),
+        };
+        // Announced lifetime is the minimum: 30 minutes here, and it is never cut short.
+        let delivery = make(now + 1800, Some(now + 86_400), now);
+        assert!(delivery.is_alive(now));
+        assert!(delivery.is_alive(now + 1799));
+        // A request at 29 minutes keeps it alive past the announced lifetime, until source
+        // expiry: the announced expiry is a minimum, not a cap.
+        delivery.touch(now + 1740);
+        assert!(delivery.is_alive(now + 1801));
+        assert!(delivery.is_alive(now + 1740 + 1799));
+        // Idle for the whole idle lifetime: forgotten even before source expiry.
+        assert!(!delivery.is_alive(now + 1740 + 1800));
+        // Past the source media's expiry: never served.
+        let long = make(now + 1800, Some(now + 2000), now + 1900);
+        assert!(long.is_alive(now + 1999));
+        assert!(!long.is_alive(now + 2000));
+        // No source expiry in the answer: kept while used, and the announced lifetime holds.
+        let unknown = make(now + 1800, None, now);
+        assert!(unknown.is_alive(now + 1799));
+        unknown.touch(now + 1799);
+        assert!(unknown.is_alive(now + 3000));
+        assert!(!unknown.is_alive(now + 1799 + 1800));
     }
 
     #[test]

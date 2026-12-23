@@ -126,7 +126,11 @@ range-servable and stays out; a stream needs an absolute http(s) address, an ind
 init and media bytes after the index, and an answer with no complete video+audio pair keeps
 its own manifest. The answer also carries `delivery_max_height`, `delivery_max_fps` and
 `delivery_expires_at` (Unix seconds, the earlier of the source media expiry and the origin's
-30-minute idle lifetime; a delivery is kept until then and a new start never evicts it). The
+30-minute idle lifetime). That value is the minimum lifetime, not a cap: the origin serves a
+delivery while the source media has not expired and the delivery was used within the last 30
+minutes, so a long video keeps its quality and language playlists past 30 minutes; a delivery
+idle for 30 minutes or past the source media's expiry answers `410`. A new start never
+evicts a delivery within its minimum lifetime. The
 delivery address is written to `streamingData.hlsManifestUrl` and `playback.hls_manifest_url`;
 YouTube's own manifest stays in `playback.source_hls_manifest_url`. `probe` checks the source
 media behind a delivery manifest (`kind: "delivery_source"`) rather than the loopback origin.

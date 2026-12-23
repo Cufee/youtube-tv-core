@@ -18,9 +18,12 @@ served from the loopback origin, built from the streams' metadata alone):
   an answer with no complete video+audio pair keeps its own manifest untouched.
 - Fragment tables are cached per resolved address and index range (two audio tracks share an
   itag), not per itag.
-- A delivery is kept until `delivery_expires_at` (the earlier of the source media expiry and
-  the origin's 30-minute idle lifetime): a new start never evicts a delivery before its
-  expiry, so a cached address stays valid for its stated lifetime.
+- Delivery lifetime: `delivery_expires_at` (the earlier of the source media expiry and the
+  origin's 30-minute idle lifetime) is the minimum, never a cap. A delivery is served while
+  the source media has not expired and it was used within the last 30 minutes, so a long VOD
+  played past 30 minutes keeps answering quality, language and re-fetch playlist requests; a
+  new start never evicts a delivery that is still within its minimum lifetime. A delivery
+  idle for 30 minutes, or past the source media's expiry, is forgotten (410 Gone).
 - A challenged (signed-in) answer resolves in the origin's background thread and its raw
   addresses are never cached or served before `resolve`; a fresh answer's 403/429 on an index
   range is retried on the same address.
