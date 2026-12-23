@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.10.7
+
+- Solver worker: a script's first compile gets the worker's own 30 s budget, so a caller
+  that times out at a short deadline still leaves the script compiled and warm for the next
+  call; the solve itself stays bounded by the caller's limit.
+- HTTP write budget: every body write re-arms the socket's write timeout from the time left
+  until the request deadline and fails once it has passed, so a slow reader on a reused
+  connection cannot hold a call past `timeout_ms` through many partial writes.
+- Header: `timeout_ms` documented as the whole-call budget covering connect, write and
+  read; `proxy_url` routing matches the code (uploads proxied; signed-in player and the
+  TV page and script fetches direct).
+
 ## 0.10.6
 
 Round-2 review fixes:
