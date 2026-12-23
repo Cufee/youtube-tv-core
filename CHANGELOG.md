@@ -42,7 +42,9 @@ served from the loopback origin, built from the streams' metadata alone):
   When `false`, AV1 renditions are left out of the delivery master and its
   `delivery_max_height`/`delivery_max_fps` hints and the delivery source probe, so a player
   that cannot decode AV1 never selects an AV1 variant; the answer's own `formats` stay
-  intact. The answer echoes `delivery_av1`.
+  intact. The answer echoes `delivery_av1`. A caller whose player cannot decode AV1 must
+  pass `delivery_av1: false` on every `player` and `delivery` call, cached playbacks
+  included; the default `true` advertises AV1.
 
 ## 0.10.8
 

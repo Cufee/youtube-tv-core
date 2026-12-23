@@ -141,7 +141,10 @@ playback and returns `{url, max_height, max_fps, expires_at, av1}`; `delivery_st
 caller's player AV1 decode capability: when `false`, AV1 renditions are left out of the
 delivery master, its quality hints and the delivery source probe, so a player that cannot
 decode AV1 never selects an AV1 variant; the answer's own `formats` stay intact, and the
-answer echoes `delivery_av1`.
+answer echoes `delivery_av1`. A caller whose player cannot decode AV1 must pass
+`delivery_av1: false` on every `player` and `delivery` call, cached playbacks included;
+leaving it out (or passing `true`) advertises the AV1 renditions and the player may pick one
+it cannot decode.
 
 `player` also returns `playback` (the same typed model as `parse_player`) and `challenges`:
 the addresses that still carry an `n` value (query or path form) or an encrypted signature,
