@@ -51,7 +51,8 @@ Call `yttv_player_call` with:
 - `hls_media`: `{type, playback, config?, options?, formats?, segment_uri?}`; like
   `hls_master`, but each requested media playlist is built from the stream's `sidx` index
   (a range request on its `indexRange`). Only a `206` whose `Content-Range` names exactly
-  the requested range and whose body is that exact length is parsed; a stream whose index
+  the requested range, whose `Content-Length` is exactly that length and whose body is that
+  exact length (one byte past it is detected) is parsed; a stream whose index
   cannot be read, validated or parsed keeps the single whole-stream segment. `formats` limits
   which streams (`format_index`) are fetched, so a host can load one playlist on demand;
   `segment_uri` is a template with `{name}` for the playlist name, written as the segment
@@ -64,9 +65,11 @@ Call `yttv_player_call` with:
   generated for a live playback), else the last progressive stream. When none of those
   exists there is no asset and nothing is requested (`served: false`, `checked: []`,
   `attempts: 0`). A `403` or `429` on a freshly issued address is retried on the same
-  address every 700 ms for up to `retry_ms` (default 12000, bounded by the operation
-  deadline) because YouTube accepts a fresh answer's addresses a few seconds after issuing
-  them; any other refusal is final at once. A refusal is a successful answer with
+  address for up to `retry_ms` (default 12000, bounded by the operation deadline) because
+  YouTube accepts a fresh answer's addresses a few seconds after issuing them; the pause
+  between attempts is at most 700 ms and at most half the remaining window, no attempt starts
+  once the window is spent, and a retry's timeout is capped to the remaining window. Any
+  other refusal is final at once. A refusal is a successful answer with
   `served: false` and its last HTTP `status` (`attempts` says how many requests were made);
   a transport failure is that error; the address itself is never returned
 - `resolve`: `{type, playback, n?, signatures?, player_script?}`; network-free. `n` maps a

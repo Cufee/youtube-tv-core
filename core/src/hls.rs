@@ -508,8 +508,17 @@ fn fragmented_playlist(
     if !content_range_matches(content_range, index_start, index_end) {
         return None;
     }
+    // The declared length must be exactly the range, and the body must be exactly that long:
+    // reading one byte past the range detects a body longer than it declares.
+    if response
+        .header("Content-Length")
+        .and_then(|length| length.trim().parse::<u64>().ok())
+        != Some(expected)
+    {
+        return None;
+    }
     let mut bytes = Vec::with_capacity(expected as usize);
-    let mut reader = std::io::Read::take(response.into_reader(), expected);
+    let mut reader = std::io::Read::take(response.into_reader(), expected + 1);
     std::io::Read::read_to_end(&mut reader, &mut bytes).ok()?;
     if bytes.len() as u64 != expected {
         return None;

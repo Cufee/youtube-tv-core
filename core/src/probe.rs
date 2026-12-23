@@ -125,11 +125,27 @@ pub fn probe(
     let agent = agent_for(config, false)?;
     let started = Instant::now();
     let mut attempts = 0u32;
+    let mut last_status: Option<u16> = None;
     let status = loop {
+        // The retry budget bounds when a request may start and how long it may take: once
+        // the window is spent (or the operation's deadline is near), no new attempt starts.
+        let retry_left = retry.saturating_sub(started.elapsed());
+        let budget = match deadline::remaining() {
+            Some(remaining) => retry_left.min(remaining),
+            None => retry_left,
+        };
+        if attempts > 0 && budget.is_zero() {
+            break last_status.unwrap_or(0);
+        }
+        let timeout = if attempts == 0 {
+            Duration::from_secs(10)
+        } else {
+            Duration::from_secs(10).min(budget.max(Duration::from_millis(1)))
+        };
         attempts += 1;
         let mut request = agent
             .get(chosen.url.as_str())
-            .timeout(deadline::limit(Duration::from_secs(10))?)
+            .timeout(deadline::limit(timeout)?)
             .set("Range", "bytes=0-1023");
         for (name, value) in &playback.request_headers {
             request = request.set(name, value);
@@ -139,20 +155,37 @@ pub fn probe(
             Err(ureq::Error::Status(status, _)) => status,
             Err(error) => return Err(Error::from(error)),
         };
+        last_status = Some(status);
         let served = (200..300).contains(&status);
         let retryable = status == 403 || status == 429;
         if served || !retryable || started.elapsed() >= retry || deadline::expired() {
             break status;
         }
-        let left = retry.saturating_sub(started.elapsed()).min(RETRY_INTERVAL);
+        // Pause at most half the remaining window (and never more than RETRY_INTERVAL), so a
+        // short window still fits at least one retry and the last request starts with time
+        // left for it.
+        let left = retry.saturating_sub(started.elapsed());
+        let pause = left
+            .min(RETRY_INTERVAL)
+            .min((left / 2).max(Duration::from_millis(1)));
         let pause = match deadline::remaining() {
-            Some(remaining) => left.min(remaining),
-            None => left,
+            Some(remaining) => pause.min(remaining),
+            None => pause,
         };
         if pause.is_zero() {
             break status;
         }
         std::thread::sleep(pause);
+        // After the pause, only retry while some budget remains.
+        let after = retry.saturating_sub(started.elapsed());
+        if after.is_zero() || deadline::expired() {
+            break status;
+        }
+        if let Some(remaining) = deadline::remaining()
+            && remaining.is_zero()
+        {
+            break status;
+        }
     };
     let served = (200..300).contains(&status);
     Ok(Probe {

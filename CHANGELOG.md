@@ -19,12 +19,14 @@
   generated VOD master; only its manifest or progressive stream is chosen.
 - `hls_media`: builds each media playlist from the stream's `sidx` index (fragmented
   byte ranges), keeping the single segment when the index cannot be read. The index response
-  must be a `206` whose `Content-Range` and body length match the requested range exactly.
+  must be a `206` whose `Content-Range`, `Content-Length` and body match the requested range
+  exactly (an extra byte is detected).
   `formats` loads only the named streams' indexes on demand; `segment_uri` writes a
   caller-provided URI template into the playlist.
-- `probe` retries a `403` or `429` on the same address every 700 ms for up to 12 s
-  (`retry_ms`) before reporting it unserved, covering the few seconds YouTube takes to accept
-  a fresh answer's addresses; any other refusal is final at once. `Probe` gains `attempts`.
+- `probe` retries a `403` or `429` on the same address for up to 12 s (`retry_ms`) before
+  reporting it unserved, covering the few seconds YouTube takes to accept a fresh answer's
+  addresses; no attempt starts after the window is spent and a retry's timeout is capped to
+  the remaining window. Any other refusal is final at once. `Probe` gains `attempts`.
 - `video` requests the watch page once more when chapters were asked for and the page carried
   none; `watch_page_diag` reports `data_has_chapters`.
 
