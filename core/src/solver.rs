@@ -34,6 +34,10 @@ const ENGINE_VERSION: &str = "rquickjs-0.15/quickjs-ng-0.18";
 
 /// How long one solve may run when the operation has no tighter deadline.
 const SOLVE_LIMIT: Duration = Duration::from_secs(60);
+/// How long the worker may spend on a script's first compile, independent of the caller's
+/// deadline: a caller that stops waiting leaves the worker to finish compiling so the next
+/// call finds the script warm.
+const COMPILE_LIMIT: Duration = Duration::from_secs(30);
 /// How many compiled scripts the worker keeps. YouTube rotates between a few deployments;
 /// the least recently used script is dropped past this.
 const COMPILED_CACHE: usize = 6;
@@ -171,7 +175,12 @@ struct Job {
     script: String,
     n: Vec<String>,
     s: Vec<String>,
+    /// How long the solve itself may run, from when it starts.
     limit: Duration,
+    /// How long the first compile (preprocess plus bytecode) may run, from when the job
+    /// starts. Independent of the caller's deadline, so an abandoned compile still warms the
+    /// script.
+    compile_limit: Duration,
 }
 
 /// The caller's result channel: the job carries it into the worker, and a caller that stops
@@ -251,6 +260,14 @@ mod worker {
         let started = Instant::now();
         let ticket = Arc::new(Ticket::new());
         let key = cache_key(script);
+        // A script this process has not compiled yet gets the worker's own compile budget,
+        // so a caller that stops waiting at its deadline still leaves a warm script behind.
+        // The solve itself is always bounded by the caller's limit.
+        let compile_limit = if is_warm(script) {
+            limit
+        } else {
+            COMPILE_LIMIT
+        };
         let (queue_lock, wake) = queue();
         let mut state = queue_lock.lock().unwrap_or_else(|p| p.into_inner());
         if state.worker.as_ref().is_none_or(JoinHandle::is_finished) {
@@ -263,6 +280,7 @@ mod worker {
                 n: n.to_vec(),
                 s: s.to_vec(),
                 limit,
+                compile_limit,
             },
             ticket.clone(),
         ));
@@ -308,23 +326,24 @@ mod worker {
     /// and solve. A cached solver that fails to load or run is recompiled from source once.
     fn run_job(job: &Job, compiled: &mut VecDeque<(String, Vec<u8>)>) -> Result<Solved> {
         let started = Instant::now();
-        let remaining = || job.limit.saturating_sub(started.elapsed());
-        if remaining().is_zero() {
+        let compile_left = || job.compile_limit.saturating_sub(started.elapsed());
+        if job.limit.is_zero() || compile_left().is_zero() {
             return Err(timed_out());
         }
-        let engine = Engine::new(remaining())?;
+        let engine = Engine::new(compile_left())?;
         let cached = compiled.iter().position(|(key, _)| *key == job.key);
         if let Some(index) = cached {
             let (_, bytecode) = compiled.remove(index).expect("index exists");
-            let outcome = engine.solve(&bytecode, &job.n, &job.s, remaining());
+            let outcome = engine.solve(&bytecode, &job.n, &job.s, job.limit);
             // Put the bytecode back at the most-recent end even when the solve failed: the
             // compiled solver is a property of the script, not of the challenges solved.
             compiled.push_back((job.key.clone(), bytecode));
             return outcome;
         }
-        let code = engine.preprocess(&job.script, remaining())?;
-        let bytecode = engine.compile(&code, remaining())?;
-        let outcome = engine.solve(&bytecode, &job.n, &job.s, remaining());
+        let code = engine.preprocess(&job.script, compile_left())?;
+        let bytecode = engine.compile(&code, compile_left())?;
+        // The solve gets the caller's own limit from here, not the compile budget.
+        let outcome = engine.solve(&bytecode, &job.n, &job.s, job.limit);
         compiled.push_back((job.key.clone(), bytecode));
         while compiled.len() > COMPILED_CACHE {
             compiled.pop_front();

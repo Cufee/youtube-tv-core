@@ -95,3 +95,40 @@ function demo(a) { var q = { alr: function () {} }; q.alr("alr", "yes");
     assert!(error.to_string().contains("timed out"), "{error:?}");
     let _ = worker.join();
 }
+
+#[test]
+fn a_cold_compile_finishes_after_the_caller_stops_waiting_and_leaves_the_script_warm() {
+    // A first compile is slower than a short caller deadline. The caller times out on time;
+    // the worker keeps its own compile budget, finishes, and the next call is a warm solve.
+    let padding = (0..4000)
+        .map(|index| format!("var pad{index} = function (a) {{ return a + {index}; }};"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let script = counting_script("globalThis.cold").replacen(
+        "(function(){'use strict';",
+        &format!("(function(){{'use strict';\n{padding}"),
+        1,
+    );
+    assert!(!solver::is_warm(&script));
+    let started = Instant::now();
+    let error = {
+        let _scope = youtube_tv_core::deadline::scope(Some(20));
+        solver::solve(&script, &["x".into()], &[]).unwrap_err()
+    };
+    assert!(started.elapsed() < Duration::from_millis(300), "{:?}", started.elapsed());
+    assert!(error.to_string().contains("timed out"), "{error:?}");
+    // The worker finishes the compile on its own; the script becomes warm shortly after.
+    let wait_started = Instant::now();
+    while !solver::is_warm(&script) && wait_started.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(solver::is_warm(&script), "the cold compile did not finish in the worker");
+    let warm_started = Instant::now();
+    let solved = solver::solve(&script, &["x".into()], &[]).unwrap();
+    assert_eq!(solved.n.get("x").map(String::as_str), Some("x_1"));
+    assert!(
+        warm_started.elapsed() < Duration::from_millis(500),
+        "the second call was not a warm solve: {:?}",
+        warm_started.elapsed()
+    );
+}
