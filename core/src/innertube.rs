@@ -1,5 +1,10 @@
 use crate::auth::{Config, agent_for};
+use crate::deadline;
 use crate::error::{Error, Result};
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::sync::OnceLock;
+use std::time::Duration;
 use crate::{CLIENT_NAME, CLIENT_NUMBER, CLIENT_SCREEN, CLIENT_VERSION, Credential, USER_AGENT};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -133,17 +138,20 @@ fn anonymous_player(
     html5_preference: &str,
 ) -> Result<Value> {
     let mut visitor = if visitor_data.is_empty() {
-        request_visitor_id(config)?
+        match cached_visitor(config) {
+            Some(cached) => cached,
+            None => request_visitor_id(config)?,
+        }
     } else {
         visitor_data.to_string()
     };
     let mut answer = anonymous_player_once(config, video_id, &visitor, html5_preference)?;
     // A sign-in gate or an OK answer with no streams can be a request-trust challenge rather
-    // than a verdict on the video, and YouTube localizes or rewords the gate text. Retrying
-    // costs at most two extra requests, and only a challenge clears for another visitor. A
-    // failed retry keeps the answer already received, so a refusal stays a refusal.
+    // than a verdict on the video, and YouTube localizes or rewords the gate text. Each retry
+    // reuses a visitor the answer named or asks for one fresh visitor; a failed retry keeps
+    // the answer already received, so a refusal stays a refusal.
     for _ in 0..ANONYMOUS_CHALLENGE_ATTEMPTS {
-        if !is_retryable(&answer) {
+        if !is_retryable(&answer) || deadline::expired() {
             break;
         }
         // The answer already names the visitor YouTube would accept next; use it when it is
@@ -165,7 +173,38 @@ fn anonymous_player(
             Err(_) => break,
         }
     }
+    remember_visitor(config, &visitor, is_retryable(&answer));
     Ok(answer)
+}
+
+/// The last anonymous visitor YouTube accepted, keyed by the base URL it was issued for.
+fn visitors() -> &'static Mutex<HashMap<String, String>> {
+    static VISITORS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    VISITORS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cached_visitor(config: &Config) -> Option<String> {
+    visitors()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&config.auth_base_url)
+        .cloned()
+}
+
+/// Keeps an accepted visitor for later anonymous calls; a challenged one is replaced when a
+/// new visitor is accepted, or dropped when the answer stays refused.
+fn remember_visitor(config: &Config, visitor: &str, challenged: bool) {
+    if !is_visitor(visitor) {
+        return;
+    }
+    let mut visitors = visitors()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if challenged {
+        visitors.remove(&config.auth_base_url);
+    } else {
+        visitors.insert(config.auth_base_url.clone(), visitor.to_string());
+    }
 }
 
 /// Whether an anonymous answer is worth asking YouTube again for another visitor.
@@ -210,6 +249,7 @@ fn anonymous_player_once(
     )
 }
 
+/// The visitor YouTube names in an answer, when it is new and well formed.
 fn request_visitor_id(config: &Config) -> Result<String> {
     let body = json!({"context": anonymous_context("")});
     let answer = send(
@@ -551,6 +591,7 @@ pub fn watch_report(
         request = request.set("X-Goog-Visitor-Id", visitor_data);
     }
     let response = request
+        .timeout(deadline::limit(Duration::from_secs(15))?)
         .call()
         .map_err(|error| innertube_error("watch_report", error))?;
     let status = response.status();
@@ -628,6 +669,7 @@ fn send(
         }
     }
     let response = request
+        .timeout(deadline::limit(Duration::from_secs(15))?)
         .send_json(body)
         .map_err(|error| innertube_error(command, error))?;
     let status = response.status();

@@ -3,7 +3,9 @@
 
 use crate::auth::{Config, agent_for};
 use crate::chapters;
+use crate::deadline;
 use crate::error::{Error, Result};
+use std::time::Duration;
 use crate::innertube;
 use crate::playback::{self, ContentKind, Thumbnail, Video, text_or_str, timestamp};
 use serde::{Deserialize, Serialize};
@@ -115,6 +117,7 @@ pub fn video(
     if parts.watch_page
         && (want_date || want_chapters || want_storyboard)
         && record.availability.status == "OK"
+        && !deadline::expired()
     {
         // A failed watch-page request (a refused proxy, a network error, an HTTP error) is the
         // caller's error, not a silently partial answer. A page that answers but names another
@@ -304,6 +307,7 @@ fn fetch_page(config: &Config, path: &str) -> Result<String> {
     let url = format!("{}{path}", config.auth_base_url.trim_end_matches('/'));
     let response = agent_for(config, true)?
         .get(&url)
+        .timeout(deadline::limit(Duration::from_secs(20))?)
         .set("Accept", "text/html,application/xhtml+xml")
         .set("Accept-Language", "en-US,en;q=0.9")
         .set(

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.9
+
+- Network: one shared agent per route with a whole-request timeout and up to eight idle
+  connections per host. A request may carry `timeout_ms` as a budget for the whole operation.
+  The last accepted anonymous visitor is reused per base URL and replaced when challenged.
+
 ## 0.9.8
 
 - A lockup metadata part that is an age ("5 minutes ago", "Streamed 2 days ago") is the

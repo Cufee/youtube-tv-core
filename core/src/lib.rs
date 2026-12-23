@@ -7,6 +7,7 @@
 pub mod auth;
 pub mod cards;
 pub mod chapters;
+pub mod deadline;
 pub mod error;
 pub mod ffi;
 pub mod hls;

@@ -16,8 +16,12 @@ char *playback = yttv_player_call("{\"type\":\"player\",\"video_id\":\"VIDEO_ID\
 char *answer = yttv_control_call("{\"type\":\"device_code\",\"device_id\":\"device-1\"}");
 ```
 
-Calls block until they finish and may run on several threads at once. The installed header
-states the input ownership, result free and threading contract.
+Every request may carry an optional `timeout_ms`, a total budget for the whole operation:
+each HTTP request gets the time that remains, and optional retries or page fetches stop when
+the budget is gone. The shared agent also puts a whole-request timeout on every call, so a
+reused connection cannot block a caller past it. Calls block until they finish and may run on
+several threads at once. The installed header states the input ownership, result free and
+threading contract.
 
 Release every returned string with `yttv_string_free`. Every answer is
 `{"ok":true,"result":...}` or
@@ -34,8 +38,8 @@ Call `yttv_player_call` with:
 - `hls_master`: `{type, playback}`
 
 `credential` is optional. Without one, `player` obtains and renews anonymous request credentials
-as needed, retries a sign-in gate or an `OK` answer with no streams using the visitor YouTube
-names or a fresh one, and returns the player response's HLS manifest and direct stream URLs when
+as needed, keeps the last accepted anonymous visitor for each base URL, retries a sign-in
+gate or an `OK` answer with no streams using the visitor YouTube names or a fresh one, and returns the player response's HLS manifest and direct stream URLs when
 YouTube offers them. Supplying an account credential asks the authenticated player first; when
 that answer has no directly playable media, the core can use a directly playable anonymous answer
 instead. Playback returns all offered adaptive formats; the host chooses the codecs and quality it

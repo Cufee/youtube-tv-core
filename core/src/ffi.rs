@@ -141,6 +141,8 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
             "The requested operation is not available on this API.".into(),
         ));
     }
+    let timeout_ms = request.get("timeout_ms").and_then(Value::as_u64);
+    let _deadline = crate::deadline::scope(timeout_ms);
     let config: Config = match request.get("config") {
         Some(value) if !value.is_null() => decode_input(value.clone(), "config")?,
         _ => Config::default(),

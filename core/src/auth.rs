@@ -1,6 +1,8 @@
-use std::sync::OnceLock;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::deadline;
 use crate::error::{Error, Result};
 use crate::{Credential, DEVICE_MODEL, OAUTH_CLIENT_ID, OAUTH_CLIENT_SECRET, OAUTH_SCOPE};
 use base64::Engine;
@@ -190,6 +192,7 @@ fn token(url: &str, body: &Value) -> Result<Credential> {
 fn post_json(url: &str, body: &Value) -> Result<Value> {
     let response = agent()
         .post(url)
+        .timeout(deadline::limit(Duration::from_secs(15))?)
         .set("Content-Type", "application/json")
         .set("Accept", "application/json")
         .send_json(body.clone())?;
@@ -199,18 +202,28 @@ fn post_json(url: &str, body: &Value) -> Result<Value> {
     serde_json::from_str(&text).map_err(Into::into)
 }
 
-fn agent() -> &'static ureq::Agent {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(|| {
-        ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(8))
-            .timeout_read(Duration::from_secs(15))
-            .timeout_write(Duration::from_secs(15))
-            .build()
-    })
+fn build_agent(proxy: Option<ureq::Proxy>) -> ureq::Agent {
+    let mut builder = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(8))
+        .timeout_read(Duration::from_secs(15))
+        .timeout_write(Duration::from_secs(15))
+        // A whole-request timeout also covers a connection taken from the pool: ureq clears
+        // the socket read timeout when it pools a stream and does not restore it.
+        .timeout(Duration::from_secs(15))
+        .max_idle_connections_per_host(8);
+    if let Some(proxy) = proxy {
+        builder = builder.proxy(proxy);
+    }
+    builder.build()
 }
 
-/// The HTTP agent for a request: the direct shared agent, or an agent through the
+/// The one shared direct agent, so every module reuses the same connections.
+pub fn agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| build_agent(None))
+}
+
+/// The HTTP agent for a request: the direct shared agent, or a shared agent through the
 /// configured proxy. A set proxy is always used, with no direct fallback.
 pub fn agent_for(config: &Config, proxied: bool) -> Result<ureq::Agent> {
     if !proxied {
@@ -224,14 +237,19 @@ pub fn agent_for(config: &Config, proxied: bool) -> Result<ureq::Agent> {
     else {
         return Ok(agent().clone());
     };
+    static PROXIED: OnceLock<Mutex<HashMap<String, ureq::Agent>>> = OnceLock::new();
+    let mut agents = PROXIED
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(agent) = agents.get(url) {
+        return Ok(agent.clone());
+    }
     let proxy = ureq::Proxy::new(url)
         .map_err(|error| Error::InvalidInput(format!("The proxy_url is invalid: {error}")))?;
-    Ok(ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(8))
-        .timeout_read(Duration::from_secs(15))
-        .timeout_write(Duration::from_secs(15))
-        .proxy(proxy)
-        .build())
+    let agent = build_agent(Some(proxy));
+    agents.insert(url.to_string(), agent.clone());
+    Ok(agent)
 }
 
 fn missing(field: &str) -> Error {

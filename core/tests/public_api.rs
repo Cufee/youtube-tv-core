@@ -1719,11 +1719,11 @@ fn archived_stream_is_not_upcoming_and_keeps_its_date_in_every_part() {
         "streamingData": {"hlsManifestUrl": "https://media.example.invalid/master.m3u8"}
     }).to_string());
     let watch = (200, "text/html", watch_html);
-    let (base_url, _receiver) = mixed_server(vec![
+    // The second call reuses the accepted anonymous visitor, so it skips the visitor request.
+    let (base_url, receiver) = mixed_server(vec![
         visitor.clone(),
         player.clone(),
         watch.clone(),
-        visitor,
         player,
         watch,
     ]);
