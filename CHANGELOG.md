@@ -7,6 +7,8 @@
   anonymous WEB client's player for its `microformat` and fills the publish date and kind from
   it against the TV answer's formats. `sources` adds `web_microformat`; `parts: ["player"]`
   skips it.
+- A `microformatDataRenderer` whose `urlCanonical` names another video is ignored for its
+  date, category and Shorts signals.
 - `watch_page_diag` reports the WEB microformat flags (`web_microformat_used`,
   `web_microformat_has_*`) and `date_source` adds `display_date` and `web_microformat`.
 

@@ -150,7 +150,8 @@ initial data's `microformatDataRenderer` (`publishDate` / `uploadDate`), the pag
 visible date (`videoPrimaryInfoRenderer.dateText`, as an ISO date with no `published_at`).
 The kind comes from the page itself: a movie category is `movie`, a `/shorts/{id}` canonical
 address is `short` (`shorts_url`), eligible portrait formats are `short`, and a page with a
-date is `video` (`page_metadata`). When the TV player answer and the page still lack a
+date is `video` (`page_metadata`). A `microformatDataRenderer` whose `urlCanonical` names
+another video is ignored, so its date and category do not leak. When the TV player answer and the page still lack a
 timestamped date or a Shorts/movie kind, `video` asks the anonymous WEB client's player for
 its `microformat` (`publishDate`, `category`, `isShortsEligible`, `liveBroadcastDetails`),
 which carries them even when its own playback is refused, and fills the publish date and kind

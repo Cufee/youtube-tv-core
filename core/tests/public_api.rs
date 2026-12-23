@@ -2894,6 +2894,34 @@ fn watch_page_matches_the_json_ld_video_object_for_this_video_in_a_graph() {
 }
 
 #[test]
+fn watch_page_ignores_a_data_microformat_whose_canonical_names_another_video() {
+    // The initial data's microformatDataRenderer names another video: its date and category
+    // are that video's, so this video gets neither.
+    let data = json!({"microformat": {"microformatDataRenderer": {
+        "publishDate": "2026-03-04T05:06:07Z",
+        "category": "Gaming",
+        "urlCanonical": "https://www.youtube.com/shorts/01234567890"
+    }}});
+    let html = format!("<html><body>{}</body></html>", page("ytInitialData", &data));
+    let watch = youtube_tv_core::metadata::watch_page(&html, "abcdefghijk").unwrap();
+    assert!(watch.published_date.is_none());
+    assert!(watch.published_at.is_none());
+    assert_eq!(watch.content_kind.kind, "unknown");
+
+    // A renderer whose canonical names this video, or has none, still counts.
+    let own = json!({"microformat": {"microformatDataRenderer": {
+        "publishDate": "2026-03-04T05:06:07Z",
+        "category": "Gaming",
+        "urlCanonical": "https://www.youtube.com/watch?v=abcdefghijk"
+    }}});
+    let html = format!("<html><body>{}</body></html>", page("ytInitialData", &own));
+    let watch = youtube_tv_core::metadata::watch_page(&html, "abcdefghijk").unwrap();
+    assert_eq!(watch.published_date.as_deref(), Some("2026-03-04T05:06:07Z"));
+    assert_eq!(watch.published_at, Some(1772600767));
+    assert_eq!(watch.content_kind.kind, "video");
+}
+
+#[test]
 fn watch_page_matches_a_json_ld_object_on_any_video_identity_it_carries() {
     let player = json!({"playabilityStatus": {"status": "OK"}, "videoDetails": {"videoId": "short_clip1", "lengthSeconds": "60"}});
     let embedded = format!("<script>var ytInitialPlayerResponse = {};</script>", player);

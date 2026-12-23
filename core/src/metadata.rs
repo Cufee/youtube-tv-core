@@ -544,7 +544,7 @@ pub fn watch_page(html: &str, video_id: &str) -> Option<WatchPage> {
     // A proxied watch page can arrive without the player response's `microformat`. The
     // initial data's `microformatDataRenderer` carries the same publish date when it is the
     // full shape; otherwise the page head or a JSON-LD VideoObject may carry it.
-    let data_microformat = &data["microformat"]["microformatDataRenderer"];
+    let data_microformat = data_microformat_for(&data, video_id);
     if published_date.is_none()
         && let Some(date) = data_microformat["publishDate"]
             .as_str()
@@ -649,7 +649,7 @@ pub fn watch_page(html: &str, video_id: &str) -> Option<WatchPage> {
     if content_kind.is_unknown() {
         // Without the player microformat, the page itself says what the video is: the
         // initial data's microformat, a `/shorts/{id}` address, or a publish date.
-        let data_microformat = &data["microformat"]["microformatDataRenderer"];
+        let data_microformat = data_microformat_for(&data, video_id);
         let canonical = data_microformat["urlCanonical"]
             .as_str()
             .unwrap_or_default();
@@ -688,6 +688,20 @@ pub fn watch_page(html: &str, video_id: &str) -> Option<WatchPage> {
         is_upcoming,
         scheduled_start,
     })
+}
+
+/// The initial data's `microformatDataRenderer` when its canonical address, if any, names
+/// this video. A renderer whose `urlCanonical` names another video is that video's, so its
+/// date and category are not this video's.
+fn data_microformat_for<'a>(data: &'a Value, video_id: &str) -> &'a Value {
+    let renderer = &data["microformat"]["microformatDataRenderer"];
+    if let Some(canonical) = renderer["urlCanonical"].as_str()
+        && let Some(named) = video_id_in(canonical)
+        && named != video_id
+    {
+        return &Value::Null;
+    }
+    renderer
 }
 
 /// The video id a page's canonical or `og:url` address names, when it names one.
@@ -1037,6 +1051,7 @@ pub fn watch_page_diagnostics(
         }
     }
     let data = embedded_json(&html, "ytInitialData").unwrap_or(Value::Null);
+    let data_microformat = data_microformat_for(&data, video_id);
     let canonical = page_link(&html, "<link rel=\"canonical\" href=\"");
     let og_url = page_link(&html, "<meta property=\"og:url\" content=\"");
     let ld_objects = ld_video_objects(&html);
@@ -1050,8 +1065,8 @@ pub fn watch_page_diagnostics(
         || microformat["uploadDate"].as_str().is_some()
     {
         "player_microformat"
-    } else if data["microformat"]["microformatDataRenderer"]["publishDate"].is_string()
-        || data["microformat"]["microformatDataRenderer"]["uploadDate"].is_string()
+    } else if data_microformat["publishDate"].is_string()
+        || data_microformat["uploadDate"].is_string()
     {
         "data_microformat"
     } else if html.contains("itemprop=\"datePublished\"")
@@ -1094,18 +1109,13 @@ pub fn watch_page_diagnostics(
         data_has_date_text: first_descendant(&data, "dateText").is_some(),
         data_has_related: data["related"].is_array()
             || first_descendant(&data, "related").is_some(),
-        data_microformat_has_publish_date:
-            data["microformat"]["microformatDataRenderer"]["publishDate"].is_string(),
-        data_microformat_has_upload_date:
-            data["microformat"]["microformatDataRenderer"]["uploadDate"].is_string(),
-        data_microformat_has_category: data["microformat"]["microformatDataRenderer"]["category"]
-            .is_string(),
-        data_microformat_has_shorts_eligible:
-            data["microformat"]["microformatDataRenderer"]["isShortsEligible"].is_boolean(),
-        data_microformat_has_url_canonical:
-            data["microformat"]["microformatDataRenderer"]["urlCanonical"].is_string(),
+        data_microformat_has_publish_date: data_microformat["publishDate"].is_string(),
+        data_microformat_has_upload_date: data_microformat["uploadDate"].is_string(),
+        data_microformat_has_category: data_microformat["category"].is_string(),
+        data_microformat_has_shorts_eligible: data_microformat["isShortsEligible"].is_boolean(),
+        data_microformat_has_url_canonical: data_microformat["urlCanonical"].is_string(),
         data_display_date: data_display_date(&data),
-        data_date_format: data_date_format(&data),
+        data_date_format: data_date_format(&data, video_id),
         page_canonical_names_video: canonical.as_deref().is_some_and(|url| {
             url.contains(&format!("/watch?v={video_id}"))
                 || url.contains(&format!("/shorts/{video_id}"))
@@ -1135,10 +1145,11 @@ pub fn watch_page_diagnostics(
     })
 }
 
-fn data_date_format(data: &Value) -> String {
-    if let Some(raw) = data["microformat"]["microformatDataRenderer"]["publishDate"]
+fn data_date_format(data: &Value, video_id: &str) -> String {
+    let renderer = data_microformat_for(data, video_id);
+    if let Some(raw) = renderer["publishDate"]
         .as_str()
-        .or_else(|| data["microformat"]["microformatDataRenderer"]["uploadDate"].as_str())
+        .or_else(|| renderer["uploadDate"].as_str())
     {
         return if timestamp(Some(raw)).is_some() {
             "iso_timestamp".into()
