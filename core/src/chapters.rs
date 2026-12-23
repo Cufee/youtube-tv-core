@@ -428,11 +428,15 @@ fn parse_storyboard(spec: &str, duration_seconds: Option<f64>) -> Option<Storybo
         .enumerate()
         .filter_map(|(index, raw)| parse_level(raw, index, duration_seconds))
         .reduce(|left, right| {
-            if preferred_width(left.width, right.width) == std::cmp::Ordering::Less {
-                right
-            } else {
-                left
-            }
+            // A level with a known interval (from the spec or the duration) gives usable
+            // previews; an untimed level does not. Prefer timed over untimed, then width.
+            let timed = |level: &Level| level.interval_seconds > 0.0;
+            let prefer_right = match (timed(&left), timed(&right)) {
+                (true, false) => false,
+                (false, true) => true,
+                _ => preferred_width(left.width, right.width) == std::cmp::Ordering::Less,
+            };
+            if prefer_right { right } else { left }
         })?;
     let template = parts[0]
         .replace("$L", &selected.index.to_string())

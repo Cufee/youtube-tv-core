@@ -428,10 +428,28 @@ pub fn watch_page(html: &str, video_id: &str) -> Option<WatchPage> {
         .as_str()
         .or_else(|| microformat["uploadDate"].as_str())
         .map(str::to_string);
-    // A proxied watch page can arrive without the player response's `microformat`; the
-    // page head still carries the publish date as structured metadata.
-    if published_date.is_none() {
-        published_date = html_publish_date(html, video_id);
+    // A proxied watch page can arrive without the player response's `microformat`. The
+    // initial data's `microformatDataRenderer` carries the same publish date when it is the
+    // full shape; otherwise the page head or a JSON-LD VideoObject may carry it.
+    let data_microformat = &data["microformat"]["microformatDataRenderer"];
+    if published_date.is_none()
+        && let Some(date) = data_microformat["publishDate"]
+            .as_str()
+            .or_else(|| data_microformat["uploadDate"].as_str())
+    {
+        published_date = Some(date.to_string());
+    }
+    if published_date.is_none()
+        && let Some(date) = html_publish_date(html, video_id)
+    {
+        published_date = Some(date);
+    }
+    // Last resort: the page's visible publish date ("Dec 21, 2026"), only when nothing more
+    // precise was found. It carries no time, so `published_at` stays absent.
+    if published_date.is_none()
+        && let Some(display) = data_display_date(&data)
+    {
+        published_date = Some(display);
     }
     let published_at = published_date
         .as_deref()
@@ -451,8 +469,8 @@ pub fn watch_page(html: &str, video_id: &str) -> Option<WatchPage> {
     // Chapters and storyboards may live in either embedded object; combine both. A page
     // without initial data starts from an empty object so the player's own chapters and
     // storyboard survive.
-    let mut combined = match data {
-        Value::Object(map) => map,
+    let mut combined = match &data {
+        Value::Object(map) => map.clone(),
         _ => serde_json::Map::new(),
     };
     for (key, value) in [
@@ -516,10 +534,26 @@ pub fn watch_page(html: &str, video_id: &str) -> Option<WatchPage> {
     let mut content_kind =
         playback::content_kind(is_live_content, is_live, is_upcoming, microformat, &formats);
     if content_kind.is_unknown() {
-        // Without the player microformat, the page itself says what the video is: a Short
-        // redirects to `/shorts/{id}`, and any other page with a publish date is a video.
-        if html_is_shorts(html, video_id) {
+        // Without the player microformat, the page itself says what the video is: the
+        // initial data's microformat, a `/shorts/{id}` address, or a publish date.
+        let data_microformat = &data["microformat"]["microformatDataRenderer"];
+        let canonical = data_microformat["urlCanonical"]
+            .as_str()
+            .unwrap_or_default();
+        if data_microformat["category"].as_str() == Some("Movies") {
+            content_kind = ContentKind::new("movie", "data_category");
+        } else if canonical.contains(&format!("/shorts/{video_id}"))
+            || html_is_shorts(html, video_id)
+        {
             content_kind = ContentKind::new("short", "shorts_url");
+        } else if data_microformat["isShortsEligible"].as_bool() == Some(true)
+            && formats.iter().any(|format| {
+                format.width.is_some_and(|width| width > 0)
+                    && format.height.is_some_and(|height| height > 0)
+                    && format.width < format.height
+            })
+        {
+            content_kind = ContentKind::new("short", "shorts_eligible");
         } else if published_date.is_some() {
             content_kind = ContentKind::new("video", "page_metadata");
         }
@@ -605,17 +639,18 @@ fn html_publish_date(html: &str, video_id: &str) -> Option<String> {
     // `uploadDate` inside ytInitialData or another script can belong to a related video.
     // Each VideoObject is matched on its own, so an `@graph` with several objects uses the
     // one that names this video.
-    for object in ld_video_objects(html) {
-        if !video_object_names(&object, video_id) {
-            continue;
-        }
-        if let Some(date) = object["uploadDate"].as_str()
-            && timestamp(Some(date)).is_some()
-        {
-            return Some(date.to_string());
-        }
+    let mut dates = ld_video_objects(html)
+        .into_iter()
+        .filter(|object| video_object_names(object, video_id))
+        .filter_map(|object| object["uploadDate"].as_str().map(str::to_string))
+        .filter(|date| timestamp(Some(date)).is_some());
+    let first = dates.next()?;
+    // Two objects for this video that disagree leave the date unset rather than pick one.
+    if dates.all(|date| date == first) {
+        Some(first)
+    } else {
+        None
     }
-    None
 }
 
 /// Every JSON-LD `VideoObject` in the page, including objects inside an `@graph`.
@@ -661,20 +696,95 @@ fn is_video_object(kind: Option<&Value>) -> bool {
     }
 }
 
-/// Whether a VideoObject is this video's: its `@id` or `url` names the video, or it has
-/// neither and so is the page's own video.
+/// Whether a VideoObject is this video's: every video identity it carries (`@id`, `url`,
+/// `embedUrl`, `contentUrl`, `identifier`) names this video, or it carries none and so is the
+/// page's own video. An object that names another video, or names two different videos, is
+/// not this video's.
 fn video_object_names(object: &Value, video_id: &str) -> bool {
-    let id = object
-        .get("@id")
-        .and_then(Value::as_str)
-        .or_else(|| object.get("url").and_then(Value::as_str));
-    match id {
-        None => true,
-        Some(id) => {
-            id.contains(&format!("watch?v={video_id}"))
-                || id.contains(&format!("/shorts/{video_id}"))
+    let mut named = Vec::new();
+    for key in ["@id", "url", "embedUrl", "contentUrl", "identifier"] {
+        if let Some(value) = object.get(key) {
+            identity_video_ids(value, &mut named);
         }
     }
+    named.is_empty() || named.iter().all(|id| id == video_id)
+}
+
+fn identity_video_ids(value: &Value, ids: &mut Vec<String>) {
+    match value {
+        Value::String(text) => {
+            if let Some(id) = video_id_in(text) {
+                ids.push(id);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                identity_video_ids(item, ids);
+            }
+        }
+        Value::Object(map) => {
+            if let Some(value) = map.get("value").or_else(|| map.get("@value")) {
+                identity_video_ids(value, ids);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The video id a YouTube address or a bare id names.
+fn video_id_in(text: &str) -> Option<String> {
+    let text = text.trim();
+    for prefix in ["/watch?v=", "/shorts/", "/embed/", "/live/", "youtu.be/"] {
+        if let Some(index) = text.find(prefix) {
+            let id = text[index + prefix.len()..]
+                .split(['&', '/', '?', '#'])
+                .next()
+                .unwrap_or_default();
+            if !id.is_empty() {
+                return Some(id.to_string());
+            }
+        }
+    }
+    if !text.is_empty() && !text.contains('/') && !text.contains(':') {
+        return Some(text.to_string());
+    }
+    None
+}
+
+/// The page's visible publish date ("Nov 19, 2026") from the primary info or the
+/// description header, as an ISO date (`2026-11-19`). Only used when no timestamped date
+/// is present; it carries no time, so `published_at` stays absent.
+fn data_display_date(data: &Value) -> Option<String> {
+    // Only trust the page's own video header, not dates on related cards.
+    let primary = first_descendant_outside(
+        data,
+        "videoPrimaryInfoRenderer",
+        &["related", "secondaryResults"],
+    );
+    let description = first_descendant_outside(
+        data,
+        "videoDescriptionHeaderRenderer",
+        &["related", "secondaryResults"],
+    );
+    let raw = primary
+        .and_then(|primary| text_or_str(&primary["dateText"]))
+        .or_else(|| description.and_then(|header| text_or_str(&header["publishDate"])))?;
+    let raw = raw.trim();
+    // "Nov 19, 2026" -> "2026-11-19".
+    let mut parts = raw.split([' ', ',']).filter(|part| !part.is_empty());
+    let month = parts.next()?;
+    let day = parts.next()?.parse::<u32>().ok()?;
+    let year = parts.next()?.parse::<u32>().ok()?;
+    let month_number = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ]
+    .iter()
+    .position(|name| month.to_ascii_lowercase().starts_with(name))? as u32
+        + 1;
+    if !(1..=31).contains(&day) || !(2005..=2100).contains(&year) {
+        return None;
+    }
+    Some(format!("{year:04}-{month_number:02}-{day:02}"))
 }
 
 /// Whether the page head names this video: a canonical or `og:url` address for it, or a
@@ -738,6 +848,15 @@ pub struct WatchPageDiagnostics {
     pub data_has_video_primary_info: bool,
     pub data_has_date_text: bool,
     pub data_has_related: bool,
+    pub data_microformat_has_publish_date: bool,
+    pub data_microformat_has_upload_date: bool,
+    pub data_microformat_has_category: bool,
+    pub data_microformat_has_shorts_eligible: bool,
+    pub data_microformat_has_url_canonical: bool,
+    /// The visible publish date ("Nov 19, 2026" -> "2026-11-19") when the page shows one.
+    pub data_display_date: Option<String>,
+    /// The date's textual form: `iso_timestamp`, `iso_date`, `display_date` or `none`.
+    pub data_date_format: String,
     pub page_canonical_names_video: bool,
     pub page_og_url_names_video: bool,
     pub page_canonical_is_shorts: bool,
@@ -799,6 +918,10 @@ pub fn watch_page_diagnostics(
         || microformat["uploadDate"].as_str().is_some()
     {
         "player_microformat"
+    } else if data["microformat"]["microformatDataRenderer"]["publishDate"].is_string()
+        || data["microformat"]["microformatDataRenderer"]["uploadDate"].is_string()
+    {
+        "data_microformat"
     } else if html.contains("itemprop=\"datePublished\"")
         || html.contains("itemprop='datePublished'")
     {
@@ -835,6 +958,18 @@ pub fn watch_page_diagnostics(
         data_has_date_text: first_descendant(&data, "dateText").is_some(),
         data_has_related: data["related"].is_array()
             || first_descendant(&data, "related").is_some(),
+        data_microformat_has_publish_date:
+            data["microformat"]["microformatDataRenderer"]["publishDate"].is_string(),
+        data_microformat_has_upload_date:
+            data["microformat"]["microformatDataRenderer"]["uploadDate"].is_string(),
+        data_microformat_has_category: data["microformat"]["microformatDataRenderer"]["category"]
+            .is_string(),
+        data_microformat_has_shorts_eligible:
+            data["microformat"]["microformatDataRenderer"]["isShortsEligible"].is_boolean(),
+        data_microformat_has_url_canonical:
+            data["microformat"]["microformatDataRenderer"]["urlCanonical"].is_string(),
+        data_display_date: data_display_date(&data),
+        data_date_format: data_date_format(&data),
         page_canonical_names_video: canonical.as_deref().is_some_and(|url| {
             url.contains(&format!("/watch?v={video_id}"))
                 || url.contains(&format!("/shorts/{video_id}"))
@@ -855,6 +990,23 @@ pub fn watch_page_diagnostics(
         date_source: date_source.to_string(),
         page_accepted,
     })
+}
+
+fn data_date_format(data: &Value) -> String {
+    if let Some(raw) = data["microformat"]["microformatDataRenderer"]["publishDate"]
+        .as_str()
+        .or_else(|| data["microformat"]["microformatDataRenderer"]["uploadDate"].as_str())
+    {
+        return if timestamp(Some(raw)).is_some() {
+            "iso_timestamp".into()
+        } else {
+            "iso_date".into()
+        };
+    }
+    if data_display_date(data).is_some() {
+        return "display_date".into();
+    }
+    "none".into()
 }
 
 fn page_link(html: &str, marker: &str) -> Option<String> {
@@ -1216,6 +1368,26 @@ fn strip_more_prompt(description: &str) -> String {
         }
     }
     text
+}
+
+/// Like `first_descendant`, but does not descend into the named keys (a related-videos list
+/// holds its own cards with their own dates).
+fn first_descendant_outside<'a>(node: &'a Value, key: &str, skip: &[&str]) -> Option<&'a Value> {
+    match node {
+        Value::Object(object) => {
+            if let Some(found) = object.get(key) {
+                return Some(found);
+            }
+            object
+                .iter()
+                .filter(|(name, _)| !skip.contains(&name.as_str()))
+                .find_map(|(_, value)| first_descendant_outside(value, key, skip))
+        }
+        Value::Array(items) => items
+            .iter()
+            .find_map(|item| first_descendant_outside(item, key, skip)),
+        _ => None,
+    }
 }
 
 fn first_descendant<'a>(node: &'a Value, key: &str) -> Option<&'a Value> {

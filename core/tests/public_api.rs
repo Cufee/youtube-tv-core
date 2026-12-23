@@ -2877,6 +2877,42 @@ fn watch_page_matches_the_json_ld_video_object_for_this_video_in_a_graph() {
 }
 
 #[test]
+fn watch_page_matches_a_json_ld_object_on_any_video_identity_it_carries() {
+    let player = json!({"playabilityStatus": {"status": "OK"}, "videoDetails": {"videoId": "short_clip1", "lengthSeconds": "60"}});
+    let embedded = format!("<script>var ytInitialPlayerResponse = {};</script>", player);
+    let canonical = "<link rel=\"canonical\" href=\"https://www.youtube.com/watch?v=short_clip1\">";
+    let page_for = |objects: &str| {
+        let html = format!(
+            "<html><head>{canonical}</head><body>{embedded}<script type=\"application/ld+json\">{{\"@context\":\"https://schema.org\",\"@graph\":[{objects}]}}</script></body></html>"
+        );
+        youtube_tv_core::metadata::watch_page(&html, "short_clip1").unwrap()
+    };
+    let other_first = r#"{"@type":"VideoObject","embedUrl":"https://www.youtube.com/embed/other_clip1","uploadDate":"2020-05-07T09:00:00Z"},{"@type":"VideoObject","embedUrl":"https://www.youtube.com/embed/short_clip1","uploadDate":"2026-11-23T09:00:00Z"}"#;
+    let this_first = r#"{"@type":"VideoObject","embedUrl":"https://www.youtube.com/embed/short_clip1","uploadDate":"2026-11-23T09:00:00Z"},{"@type":"VideoObject","embedUrl":"https://www.youtube.com/embed/other_clip1","uploadDate":"2020-05-07T09:00:00Z"}"#;
+    assert_eq!(page_for(other_first).published_date.as_deref(), Some("2026-11-23T09:00:00Z"));
+    assert_eq!(page_for(this_first).published_date.as_deref(), Some("2026-11-23T09:00:00Z"));
+    assert_eq!(page_for(this_first).published_at, Some(1795424400));
+
+    // The same for a contentUrl watch address and for a bare identifier.
+    let content_url = r#"{"@type":"VideoObject","contentUrl":"https://www.youtube.com/watch?v=other_clip1","uploadDate":"2020-05-07T09:00:00Z"},{"@type":"VideoObject","contentUrl":"https://www.youtube.com/watch?v=short_clip1","uploadDate":"2026-11-23T09:00:00Z"}"#;
+    assert_eq!(page_for(content_url).published_date.as_deref(), Some("2026-11-23T09:00:00Z"));
+    let bare_id = r#"{"@type":"VideoObject","@id":"other_clip1","uploadDate":"2020-05-07T09:00:00Z"},{"@type":"VideoObject","@id":"short_clip1","uploadDate":"2026-11-23T09:00:00Z"}"#;
+    assert_eq!(page_for(bare_id).published_date.as_deref(), Some("2026-11-23T09:00:00Z"));
+    let bare_identifier = r#"{"@type":"VideoObject","identifier":"other_clip1","uploadDate":"2020-05-07T09:00:00Z"},{"@type":"VideoObject","identifier":"short_clip1","uploadDate":"2026-11-23T09:00:00Z"}"#;
+    assert_eq!(page_for(bare_identifier).published_date.as_deref(), Some("2026-11-23T09:00:00Z"));
+
+    // Only another video's object: no date. Two objects for this video that disagree: no date.
+    let other_only = r#"{"@type":"VideoObject","embedUrl":"https://www.youtube.com/embed/other_clip1","uploadDate":"2020-05-07T09:00:00Z"}"#;
+    assert!(page_for(other_only).published_date.is_none());
+    let conflicting = r#"{"@type":"VideoObject","url":"https://www.youtube.com/watch?v=short_clip1","uploadDate":"2020-05-07T09:00:00Z"},{"@type":"VideoObject","url":"https://www.youtube.com/watch?v=short_clip1","uploadDate":"2026-11-23T09:00:00Z"}"#;
+    assert!(page_for(conflicting).published_date.is_none());
+
+    // A date-only JSON-LD value is not a timestamped publish date, so it is not used.
+    let date_only = r#"{"@type":"VideoObject","embedUrl":"https://www.youtube.com/embed/short_clip1","uploadDate":"2026-11-23"}"#;
+    assert!(page_for(date_only).published_date.is_none());
+}
+
+#[test]
 fn storyboard_keeps_a_derived_interval_sheet_when_the_duration_is_unknown() {
     let spec = "https://i.ytimg.com/sb/abcdefghijk/storyboard3_L$L/$N.jpg|48#27#100#10#10#0#default#rs$combined";
     let parsed = call(json!({"type": "parse_player", "json": {
@@ -2907,4 +2943,100 @@ fn storyboard_keeps_a_derived_interval_sheet_when_the_duration_is_unknown() {
         "storyboards": {"playerStoryboardSpecRenderer": {"spec": fixed}}
     }}));
     assert_eq!(parsed["result"]["storyboard"]["interval_seconds"], 2.0);
+}
+
+#[test]
+fn storyboard_prefers_a_timed_level_over_an_untimed_one() {
+    // No duration: the 48px level derives its interval from the duration (unknown), the 32px
+    // level has a fixed 5000 ms interval. The timed level wins.
+    let mixed = "https://i.ytimg.com/sb/abcdefghijk/storyboard3_L$L/$N.jpg|48#27#100#10#10#0#default#rs$combined|32#18#100#10#10#5000#M$M#test";
+    let parsed = call(json!({"type": "parse_player", "json": {
+        "playabilityStatus": {"status": "OK"},
+        "videoDetails": {"videoId": "abcdefghijk"},
+        "storyboards": {"playerStoryboardSpecRenderer": {"spec": mixed}}
+    }}));
+    let board = &parsed["result"]["storyboard"];
+    assert_eq!(board["level"], 1);
+    assert_eq!(board["width"], 32);
+    assert_eq!(board["interval_seconds"], 5.0);
+    assert_eq!(board["sheets"].as_array().unwrap().len(), 1);
+
+    // Only the untimed level: it is kept with interval 0.
+    let untimed = "https://i.ytimg.com/sb/abcdefghijk/storyboard3_L$L/$N.jpg|48#27#100#10#10#0#default#rs$combined";
+    let parsed = call(json!({"type": "parse_player", "json": {
+        "playabilityStatus": {"status": "OK"},
+        "videoDetails": {"videoId": "abcdefghijk"},
+        "storyboards": {"playerStoryboardSpecRenderer": {"spec": untimed}}
+    }}));
+    let board = &parsed["result"]["storyboard"];
+    assert_eq!(board["width"], 48);
+    assert_eq!(board["interval_seconds"], 0.0);
+    assert_eq!(board["sheets"].as_array().unwrap().len(), 1);
+
+    // With a duration both are timed and the wider level still wins.
+    let parsed = call(json!({"type": "parse_player", "json": {
+        "playabilityStatus": {"status": "OK"},
+        "videoDetails": {"videoId": "abcdefghijk", "lengthSeconds": "123"},
+        "storyboards": {"playerStoryboardSpecRenderer": {"spec": mixed}}
+    }}));
+    assert_eq!(parsed["result"]["storyboard"]["width"], 48);
+}
+
+#[test]
+fn watch_page_recovers_date_and_kind_from_initial_data_when_microformat_is_absent() {
+    let player = json!({
+        "playabilityStatus": {"status": "OK"},
+        "videoDetails": {"videoId": "H4iECWYllc4", "lengthSeconds": "95"},
+        "streamingData": {"adaptiveFormats": [{"itag": 137, "url": "https://stream.example.invalid/v.mp4", "mimeType": "video/mp4", "width": 1080, "height": 1920}]}
+    });
+    // The proxied variant: no player microformat, no head markers; ytInitialData carries
+    // microformatDataRenderer with the publish date and canonical address.
+    let data = json!({
+        "microformat": {"microformatDataRenderer": {
+            "publishDate": "2026-12-20T10:00:00-08:00",
+            "uploadDate": "2026-12-20T10:00:00-08:00",
+            "category": "Entertainment",
+            "urlCanonical": "https://www.youtube.com/shorts/H4iECWYllc4"
+        }},
+        "contents": {"videoPrimaryInfoRenderer": {"dateText": {"simpleText": "Dec 20, 2026"}}}
+    });
+    let html = format!(
+        "<html><head></head><body><script>var ytInitialPlayerResponse = {};</script><script>var ytInitialData = {};</script></body></html>",
+        player, data
+    );
+    let page = youtube_tv_core::metadata::watch_page(&html, "H4iECWYllc4").unwrap();
+    assert_eq!(
+        page.published_date.as_deref(),
+        Some("2026-12-20T10:00:00-08:00")
+    );
+    assert_eq!(page.published_at, Some(1797789600));
+    assert_eq!(page.content_kind.kind, "short");
+    assert_eq!(page.content_kind.source.as_deref(), Some("shorts_url"));
+
+    // Without a timestamped date, the visible date in videoPrimaryInfoRenderer is used as a
+    // date only; published_at stays absent and the kind comes from the page.
+    let data = json!({
+        "contents": {"videoPrimaryInfoRenderer": {"dateText": {"simpleText": "Dec 21, 2026"}}}
+    });
+    let html = format!(
+        "<html><head></head><body><script>var ytInitialPlayerResponse = {};</script><script>var ytInitialData = {};</script></body></html>",
+        player, data
+    );
+    let page = youtube_tv_core::metadata::watch_page(&html, "H4iECWYllc4").unwrap();
+    assert_eq!(page.published_date.as_deref(), Some("2026-12-21"));
+    assert!(page.published_at.is_none());
+    assert_eq!(page.content_kind.kind, "video");
+    assert_eq!(page.content_kind.source.as_deref(), Some("page_metadata"));
+
+    // A display date on a related card is not this video's date.
+    let data = json!({
+        "related": [{"videoPrimaryInfoRenderer": {"dateText": {"simpleText": "Jan 1, 2020"}}}]
+    });
+    let html = format!(
+        "<html><head></head><body><script>var ytInitialPlayerResponse = {};</script><script>var ytInitialData = {};</script></body></html>",
+        player, data
+    );
+    let page = youtube_tv_core::metadata::watch_page(&html, "H4iECWYllc4").unwrap();
+    assert!(page.published_date.is_none());
+    assert_eq!(page.content_kind.kind, "unknown");
 }

@@ -137,15 +137,20 @@ page for the publish date (it lives only on the page) and merges nothing else. `
 page fills every field the player answer lacks. A storyboard level whose interval is derived
 from the duration (spec interval 0) is kept when the duration is unknown, with
 `interval_seconds` 0 and its sheets; `thumbnail_at` returns `None` for it until the caller
-supplies a duration. A JSON-LD `VideoObject` is matched on its own (`@graph` included), so a
-page listing several videos uses the object that names this video. `sources` names what contributed. When the
+supplies a duration. A JSON-LD `VideoObject` is matched on its own (`@graph` included), on
+every video identity it carries (`@id`, `url`, `embedUrl`, `contentUrl`, `identifier`), so a
+page listing several videos uses the object that names this video and leaves the date unset
+when none does or two objects for it disagree. `sources` names what contributed. When the
 watch page is fetched and its request fails (a refused `proxy_url`, a network or HTTP error)
 the call returns the error instead of a partial answer; `sources: ["player"]` means the page
 was not needed or answered with another video. A watch page that arrives without the player
-response's `microformat` (some proxy egresses) still yields the publish date from the page
-head (`datePublished` / `uploadDate` metadata or the video object's `uploadDate`) and a kind
-from the page itself: `/shorts/{id}` as the canonical or `og:url` address is `short`
-(`shorts_url`), and a page with a date is `video` (`page_metadata`).
+response's `microformat` (some proxy egresses) still yields the publish date from the
+initial data's `microformatDataRenderer` (`publishDate` / `uploadDate`), the page head
+(`datePublished` / `uploadDate` metadata or the video object's `uploadDate`), or the page's
+visible date (`videoPrimaryInfoRenderer.dateText`, as an ISO date with no `published_at`).
+The kind comes from the page itself: a movie category is `movie`, a `/shorts/{id}` canonical
+address is `short` (`shorts_url`), eligible portrait formats are `short`, and a page with a
+date is `video` (`page_metadata`).
 A video YouTube refuses is a successful answer carrying its `availability`. `video_id` is 11
 characters and `channel_id` is `UC` plus 22; anything else returns `invalid_input`.
 
@@ -172,7 +177,9 @@ such as `https:///missing.png` is skipped.
 `watch_page_diag` runs the same `video` lookup through the configured `proxy_url` and reports
 what the watch page carried: whether the player response has `videoDetails`, `streamingData`
 and `microformat` (and which microformat fields), whether `ytInitialData` is present with
-`microformatDataRenderer`, `videoPrimaryInfoRenderer`, `dateText` or `related`, whether the
+`microformatDataRenderer` (and its `publishDate`, `uploadDate`, `category`, `isShortsEligible`,
+`urlCanonical`), `videoPrimaryInfoRenderer`, `dateText` or `related`, the visible
+`data_display_date` and its `data_date_format`, whether the
 canonical and `og:url` links name this video or a `/shorts/` one, whether `datePublished` or
 `uploadDate` structured metadata or a JSON-LD `VideoObject` for this video is present, which
 source supplied the date, and the resulting `published_date`, `published_at` and

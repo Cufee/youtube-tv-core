@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.9.21
+
+- A watch page without the player response's `microformat` (some proxy egresses) now takes
+  the publish date from `ytInitialData`'s `microformatDataRenderer` (`publishDate` /
+  `uploadDate`) and, failing that, the page's visible date (`videoPrimaryInfoRenderer.dateText`
+  as an ISO date with no `published_at`). The kind comes from the data microformat: movie
+  category, `/shorts/{id}` canonical address, eligible portrait formats, or a dated page as
+  `video`.
+- `watch_page_diag` reports the data microformat fields, `data_display_date` and
+  `data_date_format`.
+- A storyboard prefers a level with a known interval over an untimed level; an untimed level
+  is kept only when no timed level exists.
+- A JSON-LD `VideoObject` is matched on every video identity it carries (`@id`, `url`,
+  `embedUrl`, `contentUrl`, `identifier`, bare or in a YouTube address), not only `@id`/`url`.
+  An object naming another video, or two objects for this video with different dates, leave
+  the date unset.
+
 ## 0.9.20
 
 - A `browse`/`search`/`next` answer that is an HTTP 2xx carrying an `error` object is a
