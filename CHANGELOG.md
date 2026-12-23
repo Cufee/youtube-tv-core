@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.8
+
+- A lockup metadata part that is an age ("5 minutes ago", "Streamed 2 days ago") is the
+  `published_label`, not the `channel_title`; a card with no channel part leaves the channel
+  absent.
+- The web header's `subscriber_label` is set only from a subscriber-count part; a part such
+  as "15 videos" leaves it absent.
+- Owner links resolve from the channel thumbnail renderer and from a lockup's decorated
+  avatar (`rendererContext` or direct `browseEndpoint`), never from an unrelated nested link.
+
 ## 0.9.7
 
 - Host safety: a panic inside a C call returns `{"ok":false,"error":{"code":"internal"}}` instead

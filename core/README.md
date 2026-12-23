@@ -134,9 +134,13 @@ cards in shelves. TV tiles and lockups and web `videoRenderer`, `videoCardRender
 and so are tiles and lockups whose `contentType` is explicitly non-video (a channel, playlist,
 show, podcast, album, course, station, product or game). A video with no kind signal is kept
 and stays `unknown`. A card carries `owner_avatar` when the answer supplies one, and its
-`channel_id` comes from the byline or the channel thumbnail renderer. A `videoRenderer` whose
-URL is `/shorts/...` is `short` (`shorts_url`), a `watching` label is `stream`
-(`watching_label`), and `playlistVideoRenderer` `lengthSeconds` gives the duration.
+`channel_id` comes from the byline or the channel thumbnail renderer (for a lockup, the
+channel link in the decorated avatar). A `videoRenderer` whose URL is `/shorts/...` is `short`
+(`shorts_url`), a `watching` label is `stream` (`watching_label`), and `playlistVideoRenderer`
+`lengthSeconds` gives the duration. A lockup metadata part that is an age ("5 minutes ago")
+is the `published_label`, never the `channel_title`; a card with no channel part leaves
+`channel_title` and `channel_id` absent. The header's `subscriber_label` is set only from a
+subscriber-count part; a part such as "15 videos" leaves it absent.
 
 Public catalog calls accept an optional credential and personalize the answer when one is present.
 Account-only catalog pages and every other account operation return the stable error code

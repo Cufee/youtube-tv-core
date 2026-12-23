@@ -2197,3 +2197,109 @@ fn parse_channel_reads_the_web_page_header_shape() {
     );
     assert_eq!(channel["error"]["code"], "invalid_response");
 }
+
+#[test]
+fn lockup_metadata_age_is_not_an_uploader() {
+    // A channel uploads page has no channel part: views and an age. The age must not become
+    // the channel title, and the channel stays absent for the app to supply.
+    let cards = call(
+        json!({"type": "parse_cards", "json": {"contents": [{"lockupViewModel": {
+            "contentId": "fixture_001", "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+            "metadata": {"lockupMetadataViewModel": {"title": {"content": "One"},
+                "metadata": {"contentMetadataViewModel": {"metadataRows": [{"metadataParts": [
+                    {"text": {"content": "12 views"}}, {"text": {"content": "5 minutes ago"}}
+                ]}]}}}}
+        }}]}}),
+    );
+    let card = &cards["result"][0];
+    assert_eq!(card["id"], "fixture_001");
+    assert_eq!(card["title"], "One");
+    assert!(card["channel_title"].is_null());
+    assert!(card["channel_id"].is_null());
+    assert_eq!(card["view_count_label"], "12 views");
+    assert_eq!(card["published_label"], "5 minutes ago");
+
+    // A card with a channel part keeps the channel and the age as the published label.
+    let cards = call(
+        json!({"type": "parse_cards", "json": {"contents": [{"lockupViewModel": {
+            "contentId": "fixture_002", "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+            "metadata": {"lockupMetadataViewModel": {"title": {"content": "Two"},
+                "metadata": {"contentMetadataViewModel": {"metadataRows": [{"metadataParts": [
+                    {"text": {"content": "Some Channel"}, "browseEndpoint": {"browseId": "UC1234567890123456789012"}},
+                    {"text": {"content": "12 views"}}, {"text": {"content": "5 minutes ago"}}
+                ]}]}}}}
+        }}]}}),
+    );
+    let card = &cards["result"][0];
+    assert_eq!(card["channel_title"], "Some Channel");
+    assert_eq!(card["channel_id"], "UC1234567890123456789012");
+    assert_eq!(card["published_label"], "5 minutes ago");
+}
+
+#[test]
+fn header_subscriber_label_needs_a_subscriber_count() {
+    let header = |parts: Value| {
+        json!({"header": {"pageHeaderRenderer": {"content": {"pageHeaderViewModel": {
+        "title": {"dynamicTextViewModel": {"text": {"content": "Alpine Frame"}}},
+        "metadata": {"contentMetadataViewModel": {"metadataRows": [{"metadataParts": parts}]}}
+    }}}}, "metadata": {"channelMetadataRenderer": {"externalId": "UC1234567890123456789012", "title": "Alpine Frame"}}})
+    };
+    let parse = |parts: Value| {
+        let html = page("ytInitialData", &header(parts));
+        call(
+            json!({"type": "parse_channel", "html": html, "channel_id": "UC1234567890123456789012"}),
+        )
+    };
+    let channel =
+        parse(json!([{"text": {"content": "@example"}}, {"text": {"content": "15 videos"}}]));
+    assert_eq!(channel["result"]["handle"], "@example");
+    assert!(channel["result"]["subscriber_label"].is_null());
+    let channel =
+        parse(json!([{"text": {"content": "@example"}}, {"text": {"content": "42K subscribers"}}]));
+    assert_eq!(channel["result"]["subscriber_label"], "42K subscribers");
+}
+
+#[test]
+fn owner_link_survives_every_supported_card_shape() {
+    // videoRenderer: the link only under the channel thumbnail renderer.
+    let cards = call(
+        json!({"type": "parse_cards", "json": {"contents": [{"videoRenderer": {
+            "videoId": "fixture_001", "title": {"simpleText": "Two"}, "ownerText": {"runs": [{"text": "Channel"}]},
+            "channelThumbnailSupportedRenderers": {"channelThumbnailWithLinkRenderer": {
+                "navigationEndpoint": {"browseEndpoint": {"browseId": "UC1234567890123456789012"}},
+                "thumbnail": {"thumbnails": [{"url": "https://yt3.ggpht.com/UC_late", "width": 96, "height": 96}]}
+            }}
+        }}]}}),
+    );
+    assert_eq!(cards["result"][0]["channel_id"], "UC1234567890123456789012");
+    assert_eq!(cards["result"][0]["channel_title"], "Channel");
+
+    // lockupViewModel: the link in the decorated avatar's renderer context.
+    let lockup = |id: &str, image: Value| {
+        json!({"type": "parse_cards", "json": {"contents": [{"lockupViewModel": {
+            "contentId": id, "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+            "contentImage": {"thumbnailViewModel": {"image": {"sources": []}, "overlays": []}},
+            "metadata": {"lockupMetadataViewModel": {"title": {"content": "Three"}, "image": image,
+                "metadata": {"contentMetadataViewModel": {"metadataRows": [{"metadataParts": [{"text": {"content": "Channel"}}]}]}}}},
+            "rendererContext": {"commandContext": {"onTap": {"innertubeCommand": {"watchEndpoint": {"videoId": id}}}}}
+        }}]}})
+    };
+    let cards = call(lockup(
+        "fixture_003",
+        json!({"decoratedAvatarViewModel": {"avatar": {"avatarViewModel": {"image": {"sources": []}}},
+        "rendererContext": {"commandContext": {"onTap": {"innertubeCommand": {"browseEndpoint": {"browseId": "UC1234567890123456789012"}}}}}}}),
+    ));
+    assert_eq!(cards["result"][0]["channel_id"], "UC1234567890123456789012");
+    let cards = call(lockup(
+        "fixture_004",
+        json!({"decoratedAvatarViewModel": {"avatar": {"avatarViewModel": {"image": {"sources": []}}},
+        "browseEndpoint": {"browseId": "UC1234567890123456789012"}}}),
+    ));
+    assert_eq!(cards["result"][0]["channel_id"], "UC1234567890123456789012");
+    // An unrelated nested link is not the owner: no avatar link leaves the id absent.
+    let cards = call(lockup(
+        "fixture_005",
+        json!({"decoratedAvatarViewModel": {"avatar": {"avatarViewModel": {"image": {"sources": []}}}}}),
+    ));
+    assert!(cards["result"][0]["channel_id"].is_null());
+}

@@ -393,15 +393,29 @@ fn lockup(lockup: &Value) -> Option<Card> {
             .as_str()
             .unwrap_or_default()
             .to_ascii_lowercase();
+        // A part that opens a channel is the channel. A view count and an age ("5 minutes
+        // ago") are not the channel, even when the card has no channel part at all, as on a
+        // channel's own uploads page.
+        let channel_id = first_descendant(part, "browseEndpoint")
+            .and_then(|endpoint| endpoint["browseId"].as_str())
+            .filter(|id| id.starts_with("UC"))
+            .map(str::to_string);
         if info.view_count.is_none()
             && (is_view_count(text) || described.contains("view") || described.contains("watching"))
         {
             info.view_count = Some(text.to_string());
+        } else if channel_id.is_some() {
+            if info.channel_title.is_none() {
+                info.channel_title = Some(text.to_string());
+                info.channel_id = channel_id;
+            }
+        } else if looks_like_age(text) {
+            if info.published.is_none() {
+                info.published = Some(text.to_string());
+            }
         } else if info.channel_title.is_none() {
             info.channel_title = Some(text.to_string());
-            info.channel_id = first_descendant(part, "browseEndpoint")
-                .and_then(|endpoint| endpoint["browseId"].as_str())
-                .map(str::to_string);
+            info.channel_id = channel_id;
         } else if info.published.is_none() {
             info.published = Some(text.to_string());
         }
@@ -782,6 +796,16 @@ impl Info {
             self.published = meaningful.first().cloned();
         }
     }
+}
+
+/// A relative age or broadcast label such as "5 minutes ago", "1 day ago", "Streamed 2
+/// days ago" or "Premiered 3 hours ago". Such a part is never a channel name.
+fn looks_like_age(text: &str) -> bool {
+    let lowered = text.trim().to_ascii_lowercase();
+    lowered.ends_with(" ago")
+        || lowered.starts_with("streamed ")
+        || lowered.starts_with("premiered ")
+        || lowered == "just now"
 }
 
 fn is_watching(label: &str) -> bool {

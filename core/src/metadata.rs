@@ -583,7 +583,7 @@ pub fn channel_browse(answer: &Value, channel_id: &str) -> Option<Channel> {
         channel.handle = parts.iter().find(|part| part.starts_with('@')).cloned();
         channel.subscriber_label = parts
             .iter()
-            .find(|part| Some(*part) != channel.handle.as_ref() && !part.starts_with('@'))
+            .find(|part| part.to_ascii_lowercase().contains("subscriber"))
             .cloned();
         channel.thumbnails = chapters::thumbnails(&header["avatar"]["thumbnails"]);
         // The TV header names its banner under `thumbnails`; other shapes use `sources`.
@@ -713,10 +713,24 @@ fn header_handle(header: &Value) -> Option<String> {
         .find(|part| part.starts_with('@'))
 }
 
+/// The subscriber count part of a header, when the header carries one. A part such as
+/// "15 videos" is a video count, not a subscriber count, and leaves the label absent.
 fn header_subscriber_label(header: &Value) -> Option<String> {
-    header_parts(header)
+    header["metadata"]["contentMetadataViewModel"]["metadataRows"]
+        .as_array()
         .into_iter()
-        .find(|part| !part.starts_with('@'))
+        .flatten()
+        .flat_map(|row| row["metadataParts"].as_array().into_iter().flatten())
+        .find_map(|part| {
+            let text = text_or_str(&part["text"])?;
+            let described = part["accessibilityLabel"]
+                .as_str()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            let subscriber = text.to_ascii_lowercase().contains("subscriber")
+                || described.contains("subscriber");
+            (subscriber && !text.starts_with('@')).then_some(text)
+        })
 }
 
 /// The largest valid image of a banner shape: `thumbnails` (TV and channel metadata) or
