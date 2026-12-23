@@ -2,7 +2,11 @@
 
 `third_party/notices/Core.txt` is the complete runtime dependency attribution for the
 XCFramework: every Cargo crate linked into the archive and the native engine (QuickJS-ng,
-including its Unicode table). The sections below name the directly bundled or patched pieces.
+including its Unicode table). `third_party/notices/Core-gzip.txt` is the supplemental
+notice for the gzip runtime crates added when answers began arriving gzip-encoded (flate2
+1.1.11, crc32fast 1.5.6, miniz_oxide 0.9.1, adler2 2.0.1, simd-adler32 0.3.10); its
+sections are also part of Core.txt from the next release on. The sections below name the directly
+bundled or patched pieces.
 
 ## ureq 2.12.1
 
