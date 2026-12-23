@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.11.1
+## 0.11.2
 
-Direct-file delivery fixes on top of 0.11.0 (the SABR path is unchanged; these cover the
+Direct-file delivery fixes on top of 0.11.1 (the SABR path is unchanged; these cover the
 answers that still hand the player YouTube's direct media addresses: anonymous answers and
 account answers that carry direct formats):
 
@@ -29,7 +29,21 @@ account answers that carry direct formats):
   `anonymous_first`, `signature_timestamp`, `html5_preference` and `sabr` fields as
   `player` so a delivery started from a saved playback renews on the same route.
 
+## 0.11.1
+
+- Recognizes TV movie destinations on ordinary and featured tiles (`cards.rs`).
+
 ## 0.11.0
+
+- Authenticated TV playback over SABR (`core/src/sabr/*`): a native session resolves and verifies
+  both tracks; hosts with their own script engine pass `"sabr":"host"` and supply `delivery_n` on
+  `probe`. `"sabr":false` asks for the legacy direct-file transport; `"anonymous_sabr":true`
+  requests SABR without credentials; `"delivery":false` disables process-local HLS and SABR.
+  Delivery answers carry `delivery_transport: "sabr"`.
+- A bounded local cache serves indexed HLS and WebM tracks (`files/<id>`), keeps the active
+  account through TV transport fallback, verifies audio and video before handing off, and lets
+  proxy consumers retain upstream URLs.
+
 ## 0.10.9
 
 Delivery path corrections (v0.10.8's muxed loopback origin is replaced by a standard HLS master
