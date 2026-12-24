@@ -69,6 +69,42 @@ fn media(track: &Track, start: u64, sample: u8) -> wire::Segment {
 }
 
 #[test]
+fn a_reset_idle_connection_does_not_fail_the_next_sabr_post() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+    use std::thread;
+
+    // An empty UMP NextRequestPolicy keeps the connection eligible for reuse.
+    const RESPONSE: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: application/vnd.yt-ump\r\n\
+                              Content-Length: 2\r\n\r\n\x23\0";
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/videoplayback", listener.local_addr().unwrap());
+    let (send, idle) = mpsc::channel();
+    let server = thread::spawn(move || {
+        let (mut first, _) = listener.accept().unwrap();
+        first.read_exact(&mut [0; 1]).unwrap();
+        first.write_all(RESPONSE).unwrap();
+        send.send(first).unwrap();
+
+        let (mut next, _) = listener.accept().unwrap();
+        let mut request = Vec::new();
+        BufReader::new(&next).read_until(0, &mut request).unwrap();
+        assert!(request.starts_with(b"POST /videoplayback "));
+        assert!(request.ends_with(b"\r\n\r\nfragment\0"));
+        next.write_all(RESPONSE).unwrap();
+    });
+
+    post(&url, b"prime").unwrap();
+    // Close with unread bytes to reset the connection only after it has been pooled.
+    drop(idle.recv().unwrap());
+    // A loopback reset can still be in flight when close returns.
+    thread::sleep(Duration::from_millis(10));
+    post(&url, b"fragment\0").unwrap();
+    server.join().unwrap();
+}
+
+#[test]
 fn primed_tracks_serve_cached_fragments_and_seek_by_midpoint_without_a_request() {
     // Even if a cache check regresses, the deadline prevents any HTTP send.
     let _deadline = deadline::scope(Some(0));

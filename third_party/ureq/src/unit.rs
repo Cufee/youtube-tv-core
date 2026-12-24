@@ -378,15 +378,13 @@ fn connect_socket(unit: &Unit, hostname: &str, use_pooled: bool) -> Result<(Stre
     if use_pooled {
         let pool = &unit.agent.state.pool;
         let proxy = &unit.agent.config.proxy;
-        // The connection may have been closed by the server
-        // due to idle timeout while it was sitting in the pool.
-        // Loop until we find one that is still good or run out of connections.
+        // An idle reset can make the probe itself fail. No bytes of this request
+        // have been written yet, so discard unusable sockets and keep looking.
         while let Some(stream) = pool.try_get_connection(&unit.url, proxy.clone()) {
-            let server_closed = stream.server_closed()?;
-            if !server_closed {
+            if matches!(stream.server_closed(), Ok(false)) {
                 return Ok((stream, true));
             }
-            debug!("dropping stream from pool; closed by server: {:?}", stream);
+            debug!("dropping unusable stream from pool: {:?}", stream);
         }
     }
     let stream = match unit.url.scheme() {
