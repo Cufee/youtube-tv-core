@@ -298,6 +298,8 @@ struct State {
 pub(crate) struct Session {
     video_id: String,
     pub(crate) files: Vec<Arc<Track>>,
+    pub(crate) player_page: Option<script::PlayerPage>,
+    pub(crate) startup_refusal: OnceLock<Error>,
     config: Vec<u8>,
     started: Instant,
     // A playback cookie and request number belong to a single ordered conversation.
@@ -324,6 +326,8 @@ impl Session {
         Ok(Self {
             video_id: video_id.to_owned(),
             files: Vec::new(),
+            player_page: None,
+            startup_refusal: OnceLock::new(),
             config,
             started: Instant::now(),
             state: Mutex::new(State {
@@ -356,7 +360,22 @@ impl Session {
         state.resolve(n)?;
         let ready = || video.cached_at(time_ms) && audio.cached_at(time_ms);
         if !ready() {
-            self.fetch(&mut state, Some(video), audio, time_ms)?;
+            let first_request = state.number == 0;
+            self.fetch(&mut state, Some(video), audio, time_ms)
+                .inspect_err(|error| {
+                    // Keep the refusal final. A later signed-in play may revalidate
+                    // its public player page, never the refused media request.
+                    if first_request
+                        && let Error::Api {
+                            status: Some(403), ..
+                        } = error
+                    {
+                        let _ = self.startup_refusal.set(error.clone());
+                        if let Some(page) = &self.player_page {
+                            page.request_recheck();
+                        }
+                    }
+                })?;
             if !ready() {
                 return Err(invalid());
             }
@@ -397,6 +416,9 @@ impl Session {
         audio: &Track,
         time_ms: i64,
     ) -> Result<()> {
+        if let Some(error) = self.startup_refusal.get() {
+            return Err(error.clone());
+        }
         if !state.resolved {
             return Err(invalid());
         }

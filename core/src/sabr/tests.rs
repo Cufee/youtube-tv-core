@@ -147,7 +147,7 @@ fn primed_tracks_serve_cached_fragments_and_seek_by_midpoint_without_a_request()
     assert_eq!(session.state.lock().unwrap().number, 0);
 }
 
-fn refusing_endpoint(session: &mut Session) -> std::thread::JoinHandle<Vec<u8>> {
+fn refusing_endpoint(session: &mut Session, status: u16) -> std::thread::JoinHandle<Vec<u8>> {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
 
@@ -174,9 +174,11 @@ fn refusing_endpoint(session: &mut Session) -> std::thread::JoinHandle<Vec<u8>> 
             .unwrap();
         let mut body = vec![0; length];
         reader.read_exact(&mut body).unwrap();
-        socket
-            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
-            .unwrap();
+        write!(
+            socket,
+            "HTTP/1.1 {status} Refused\r\nContent-Length: 0\r\n\r\n"
+        )
+        .unwrap();
         body
     })
 }
@@ -184,7 +186,9 @@ fn refusing_endpoint(session: &mut Session) -> std::thread::JoinHandle<Vec<u8>> 
 #[test]
 fn cold_resume_sends_one_paired_request_at_the_playhead_and_preserves_a_refusal() {
     let mut session = Session::new(&answer(), VIDEO_ID).unwrap();
-    let server = refusing_endpoint(&mut session);
+    let page = script::PlayerPage::default();
+    session.player_page = Some(page.clone());
+    let server = refusing_endpoint(&mut session, 403);
     let video = track(136, "video");
     let audio = track(140, "lang=en");
     let result = session.prime(&video, &audio, &BTreeMap::new(), 1_630_000);
@@ -196,6 +200,10 @@ fn cold_resume_sends_one_paired_request_at_the_playhead_and_preserves_a_refusal(
         })
     ));
     assert_eq!(session.state.lock().unwrap().number, 1);
+    assert!(page.recheck_requested());
+    // A second waiter on this same delivery sees the original refusal locally.
+    assert_eq!(session.prime(&video, &audio, &BTreeMap::new(), 0), result);
+    assert_eq!(session.request_count(), 1);
     assert_eq!(
         wire::requested_pair(&server.join().unwrap()),
         (video.id, audio.id, 1_630_000)
@@ -203,9 +211,29 @@ fn cold_resume_sends_one_paired_request_at_the_playhead_and_preserves_a_refusal(
 }
 
 #[test]
+fn only_a_first_media_403_flags_the_public_player_page() {
+    let video = track(136, "video");
+    let audio = track(140, "lang=en");
+    for (status, prior_requests) in [(401, 0), (407, 0), (429, 0), (500, 0), (403, 1)] {
+        let mut session = Session::new(&answer(), VIDEO_ID).unwrap();
+        let page = script::PlayerPage::default();
+        session.player_page = Some(page.clone());
+        session.state.get_mut().unwrap().number = prior_requests;
+        let server = refusing_endpoint(&mut session, status);
+        assert!(matches!(
+            session.prime(&video, &audio, &BTreeMap::new(), 0),
+            Err(Error::Api { status: Some(code), .. }) if code == status
+        ));
+        server.join().unwrap();
+        assert!(!page.recheck_requested());
+        assert_eq!(session.request_count(), prior_requests + 1);
+    }
+}
+
+#[test]
 fn webm_jump_requests_the_start_of_the_missing_cue_without_retrying_a_refusal() {
     let mut session = Session::new(&answer(), VIDEO_ID).unwrap();
-    let server = refusing_endpoint(&mut session);
+    let server = refusing_endpoint(&mut session, 403);
     let audio = track(140, "lang=en");
     let mut video = track(308, "vp9");
     let index = video

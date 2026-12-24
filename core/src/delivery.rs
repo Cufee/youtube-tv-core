@@ -910,6 +910,7 @@ pub(crate) fn attach_sabr(
     timestamp: i64,
     av1: bool,
     mode: sabr::Mode,
+    page: Option<crate::script::PlayerPage>,
 ) -> Result<()> {
     let unavailable = || Error::InvalidResponse("No playable SABR video and audio pair.".into());
     let mut session = sabr::Session::new(answer, video_id)?;
@@ -999,8 +1000,12 @@ pub(crate) fn attach_sabr(
             files.push(file);
         }
     }
+    let values = crate::urls::n_values(source);
+    if !values.is_empty() {
+        session.player_page = page;
+    }
     let challenges = if mode == sabr::Mode::Host {
-        crate::urls::n_values(source)
+        values
     } else {
         session.solve(config, timestamp)?;
         session.prime(
@@ -1218,7 +1223,11 @@ pub(crate) fn status_with_segment(
     let Some(delivery) = delivery else {
         return (false, None, None);
     };
-    let valid = delivery.is_alive(now_secs());
+    let valid = delivery.is_alive(now_secs())
+        && delivery
+            .sabr
+            .as_ref()
+            .is_none_or(|session| session.startup_refusal.get().is_none());
     let segment = if valid
         && resource == "master.m3u8"
         // Only the legacy HLS lookup accepts an omitted video ID.

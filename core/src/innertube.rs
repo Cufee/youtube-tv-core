@@ -75,7 +75,7 @@ pub(crate) fn member_access(
     if !crate::cards::is_video_id(video_id) {
         return Err(Error::InvalidInput("Invalid video_id.".into()));
     }
-    let (timestamp, _) = tv_timestamp(config, signature_timestamp);
+    let (timestamp, _) = tv_timestamp(config, signature_timestamp, false);
     if timestamp <= 0 {
         return Err(Error::InvalidResponse(
             "Missing TV player signature timestamp.".into(),
@@ -127,7 +127,7 @@ pub(crate) fn anonymous_sabr(
     av1: bool,
     mode: sabr::Mode,
 ) -> Result<Value> {
-    let (timestamp, script) = tv_timestamp(config, timestamp);
+    let (timestamp, script) = tv_timestamp(config, timestamp, false);
     let mut answer = tv_player(
         config,
         None,
@@ -138,14 +138,25 @@ pub(crate) fn anonymous_sabr(
         tv_profile(sabr::CLIENT_VERSION),
     )?;
     if answer["playabilityStatus"]["status"] == "OK" {
-        crate::delivery::attach_sabr(&mut answer, config, video_id, timestamp, av1, mode)?;
+        crate::delivery::attach_sabr(&mut answer, config, video_id, timestamp, av1, mode, None)?;
     }
     finish_player(answer, USER_AGENT, false, timestamp, script, video_id, None)
 }
 
-fn tv_timestamp(config: &Config, supplied: i64) -> (i64, Option<crate::script::PlayerScript>) {
-    if supplied == 0
-        && let Ok(script) = crate::script::fetch_script(config, crate::script::Which::Downgraded)
+fn tv_timestamp(
+    config: &Config,
+    supplied: i64,
+    signed_playback: bool,
+) -> (i64, Option<crate::script::PlayerScript>) {
+    if supplied != 0 {
+        return (supplied, None);
+    }
+    let script = if signed_playback {
+        crate::script::playback_script(config)
+    } else {
+        crate::script::fetch_script(config, crate::script::Which::Downgraded)
+    };
+    if let Ok(script) = script
         && let Some(timestamp) = script.signature_timestamp
     {
         return (timestamp, Some(script));
@@ -201,7 +212,14 @@ pub(crate) fn player_with_sabr(
         // A signed-in TV client must echo the timestamp inside the TV player script it will
         // be solved with. When the host did not supply one, the core fetches the downgraded
         // TV script and uses its timestamp; `resolve` then picks the script with that timestamp.
-        (*signature_timestamp, *fetched_script) = tv_timestamp(config, *signature_timestamp);
+        // Only host-probed account playback participates in page revalidation.
+        // Metadata, direct playback and the native player do not spend a host's check.
+        let host = mode == sabr::Mode::Host && delivery_av1.is_some();
+        (*signature_timestamp, *fetched_script) = tv_timestamp(config, *signature_timestamp, host);
+        let page = fetched_script
+            .as_ref()
+            .filter(|_| host)
+            .and_then(|s| crate::script::player_page(config, s));
         let request = |version: &str| {
             tv_player(
                 config,
@@ -237,6 +255,7 @@ pub(crate) fn player_with_sabr(
             *signature_timestamp,
             av1,
             mode,
+            page,
         ) {
             Ok(()) => Ok(answer),
             Err(

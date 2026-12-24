@@ -7,8 +7,9 @@
 //! built for the older script; that is the one the core uses by default.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -16,8 +17,12 @@ use crate::auth::{Config, agent_for};
 use crate::deadline;
 use crate::error::{Error, Result};
 
+#[cfg(test)]
+mod tests;
+
 /// How long a fetched page or script is reused.
 const SCRIPT_LIFETIME: Duration = Duration::from_secs(6 * 60 * 60);
+const PAGE_RECHECK_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
 /// The TV app's player scripts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,9 +160,34 @@ fn script_flights() -> &'static Mutex<HashMap<String, Arc<Flight<PlayerScript>>>
 
 /// The TV page's player ids, newest first: the id it names now and every id it has named
 /// before (YouTube rotates between two deployments), cached per base URL.
+#[derive(Default)]
 struct SeenIds {
     ids: Vec<String>,
     fetched_at: u64,
+    page: PlayerPage,
+    last_recheck: Option<Instant>,
+    checking: Option<Arc<Flight<()>>>,
+}
+
+/// A delivery can flag only the public page that supplied its player. Replacing
+/// the page detaches older deliveries, even if it names the same player again.
+#[derive(Clone, Default)]
+pub(crate) struct PlayerPage(Arc<AtomicBool>);
+
+impl PlayerPage {
+    pub(crate) fn request_recheck(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn recheck_requested(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+pub(crate) fn player_page(config: &Config, script: &PlayerScript) -> Option<PlayerPage> {
+    let seen = seen_ids().lock().unwrap_or_else(|p| p.into_inner());
+    let entry = seen.get(&config.auth_base_url)?;
+    (entry.ids.first()? == &script.player_id).then(|| entry.page.clone())
 }
 
 fn seen_ids() -> &'static Mutex<HashMap<String, SeenIds>> {
@@ -165,51 +195,131 @@ fn seen_ids() -> &'static Mutex<HashMap<String, SeenIds>> {
     IDS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn remember_id(config: &Config, id: &str) {
-    let mut seen = seen_ids().lock().unwrap_or_else(|p| p.into_inner());
-    let entry = seen.entry(config.auth_base_url.clone()).or_insert(SeenIds {
-        ids: Vec::new(),
-        fetched_at: 0,
-    });
-    entry.ids.retain(|known| known != id);
-    entry.ids.insert(0, id.to_string());
-    entry.ids.truncate(8);
-    entry.fetched_at = now();
+impl SeenIds {
+    fn remember(&mut self, id: &str) {
+        self.ids.retain(|known| known != id);
+        self.ids.insert(0, id.to_owned());
+        self.ids.truncate(8);
+        self.fetched_at = now();
+        self.page = PlayerPage::default();
+        self.checking = None;
+    }
+
+    fn recheck_due(&self) -> bool {
+        self.page.recheck_requested()
+            && self
+                .last_recheck
+                .is_none_or(|at| at.elapsed() >= PAGE_RECHECK_INTERVAL)
+    }
+}
+
+fn read_page(config: &Config) -> Result<String> {
+    let page = fetch(config, "/tv", "text/html,application/xhtml+xml")?;
+    player_id_from_page(&page)
+        .ok_or_else(|| Error::InvalidResponse("The YouTube TV page names no player script.".into()))
+}
+
+fn cached_id(config: &Config) -> Option<String> {
+    let seen = seen_ids().lock().unwrap_or_else(|p| p.into_inner());
+    let entry = seen.get(&config.auth_base_url)?;
+    if now().saturating_sub(entry.fetched_at) >= SCRIPT_LIFETIME.as_secs() {
+        return None;
+    }
+    entry.ids.first().cloned()
+}
+
+fn load_page(config: &Config, force: bool) -> Result<String> {
+    let key = format!("page:{}", config.auth_base_url);
+    coalesced(page_flights(), key, || {
+        if !force && let Some(id) = cached_id(config) {
+            return Ok(id);
+        }
+        let id = read_page(config)?;
+        seen_ids()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .entry(config.auth_base_url.clone())
+            .or_default()
+            .remember(&id);
+        Ok(id)
+    })
 }
 
 /// The current TV player id, read from the TV page and cached per base URL.
 pub fn player_id(config: &Config) -> Result<String> {
-    if let Some(seen) = seen_ids()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .get(&config.auth_base_url)
-        && now().saturating_sub(seen.fetched_at) < SCRIPT_LIFETIME.as_secs()
-        && let Some(id) = seen.ids.first()
-    {
-        return Ok(id.clone());
+    cached_id(config).map_or_else(|| load_page(config, false), Ok)
+}
+
+/// A refused first media request is final. Only a later signed play can start
+/// this public check, once per site per interval. No media or account is sent.
+fn recheck(config: &Config) -> Option<Arc<Flight<()>>> {
+    let mut seen = seen_ids().lock().unwrap_or_else(|p| p.into_inner());
+    let entry = seen.get_mut(&config.auth_base_url)?;
+    if let Some(flight) = &entry.checking {
+        return Some(flight.clone());
     }
-    let key = format!("page:{}", config.auth_base_url);
-    // The cache is filled inside the shared fetch, before the flight is released, so a caller
-    // that arrives just as the fetch finishes finds either the flight or the cached id.
-    coalesced(page_flights(), key, || {
-        let page = fetch(config, "/tv", "text/html,application/xhtml+xml")?;
-        let id = player_id_from_page(&page).ok_or_else(|| {
-            Error::InvalidResponse("The YouTube TV page names no player script.".into())
-        })?;
-        remember_id(config, &id);
-        Ok(id)
-    })
+    if !entry.recheck_due() || now().saturating_sub(entry.fetched_at) >= SCRIPT_LIFETIME.as_secs() {
+        return None;
+    }
+
+    let previous = entry.ids.first()?.clone();
+    let public = Config {
+        auth_base_url: config.auth_base_url.clone(),
+        ..Config::default()
+    };
+    let flight = Arc::new(Flight::new());
+    let work = flight.clone();
+    entry.last_recheck = Some(Instant::now());
+    std::thread::Builder::new()
+        .name("player-page".into())
+        .spawn(move || {
+            let _scope = deadline::scope(Some(8_000));
+            // A new deployment can be advertised before its script is available.
+            let next = read_page(&public).ok().filter(|id| {
+                id != &previous
+                    && fetch_script_by_id(&public, id, Which::Downgraded)
+                        .is_ok_and(|script| script.signature_timestamp.is_some())
+            });
+            let mut seen = seen_ids().lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(entry) = seen.get_mut(&public.auth_base_url)
+                && entry
+                    .checking
+                    .as_ref()
+                    .is_some_and(|pending| Arc::ptr_eq(pending, &work))
+            {
+                if let Some(id) = next {
+                    entry.remember(&id);
+                } else {
+                    // Keep the last usable player and its original expiry.
+                    entry.page = PlayerPage::default();
+                    entry.checking = None;
+                }
+            }
+            drop(seen);
+            work.finish(Ok(()));
+        })
+        .ok()?;
+    entry.checking = Some(flight.clone());
+    Some(flight)
+}
+
+pub(crate) fn playback_script(config: &Config) -> Result<PlayerScript> {
+    deadline::check()?;
+    if let Some(flight) = recheck(config) {
+        // DNS and connection setup can outlive a request timeout. Let a slow
+        // update finish for later plays without making this caller wait for it.
+        let budget = deadline::limit(Duration::from_millis(500))?;
+        let _scope = deadline::scope(Some(budget.as_millis() as u64));
+        let _ = flight.wait();
+    }
+    fetch_script(config, Which::Downgraded)
 }
 
 /// Re-reads the TV page for its current player id (bypassing the cache) and returns every
 /// id it has named for this base URL, newest first. Used when a timestamp matches no known
 /// script, which is what a rotated deployment looks like.
 fn refreshed_player_ids(config: &Config) -> Vec<String> {
-    if let Ok(page) = fetch(config, "/tv", "text/html,application/xhtml+xml")
-        && let Some(id) = player_id_from_page(&page)
-    {
-        remember_id(config, &id);
-    }
+    let _ = load_page(config, true);
     known_player_ids(config)
 }
 
@@ -271,6 +381,11 @@ fn cached_script(
 }
 
 fn remember_script(config: &Config, player_id: &str, which: Which, script: &PlayerScript) {
+    // A transient HTML error can also arrive with HTTP 200. Don't cache it
+    // as the player for an entire deployment.
+    if script.signature_timestamp.is_none() {
+        return;
+    }
     scripts().lock().unwrap_or_else(|p| p.into_inner()).insert(
         script_key(config, player_id, which),
         Cached {
@@ -300,6 +415,9 @@ pub fn fetch_script_by_id(config: &Config, player_id: &str, which: Which) -> Res
     // The cache is filled inside the shared fetch, before the flight is released, so a caller
     // that arrives just as the fetch finishes finds either the flight or the cached script.
     coalesced(script_flights(), key, || {
+        if let Some(script) = cached_script(config, player_id, which) {
+            return Ok(script);
+        }
         let source = fetch(config, &path, "application/javascript,*/*")?;
         let script = PlayerScript {
             player_id: player_id.to_string(),
