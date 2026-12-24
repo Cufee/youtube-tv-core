@@ -119,6 +119,16 @@ pub(super) fn encode(req: Request<'_>) -> Vec<u8> {
     .encode_to_vec()
 }
 
+#[cfg(test)]
+pub(super) fn requested_pair(body: &[u8]) -> (FormatId, FormatId, i64) {
+    let request = AbrRequest::decode(body).unwrap();
+    (
+        request.video.unwrap(),
+        request.audio.unwrap(),
+        request.state.player_time_ms,
+    )
+}
+
 #[derive(Default)]
 pub(super) struct Response {
     pub(super) segments: Vec<Segment>,

@@ -139,7 +139,7 @@ pub fn probe(
     options: &hls::HlsOptions,
     retry: Duration,
 ) -> Result<Probe> {
-    probe_with_n(config, playback, options, retry, &BTreeMap::new(), None)
+    probe_with_n(config, playback, options, retry, &BTreeMap::new(), None, 0)
 }
 
 pub(crate) fn probe_with_n(
@@ -149,9 +149,11 @@ pub(crate) fn probe_with_n(
     retry: Duration,
     n: &BTreeMap<String, String>,
     sabr_startup: Option<(&str, &str)>,
+    sabr_start_ms: i64,
 ) -> Result<Probe> {
     if let Some(url) = playback.hls_manifest_url.as_deref()
-        && let Some(result) = crate::delivery::prime_sabr(url, &playback.video_id, n, sabr_startup)
+        && let Some(result) =
+            crate::delivery::prime_sabr(url, &playback.video_id, n, sabr_startup, sabr_start_ms)
     {
         let chosen = Chosen {
             kind: "sabr",

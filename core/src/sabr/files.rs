@@ -40,7 +40,7 @@ impl Session {
         if video.webm_duration_ms.is_none() || audio.webm_duration_ms.is_some() {
             return None;
         }
-        Some(self.prime(video, audio, n).map(|()| {
+        Some(self.prime(video, audio, n, 0).map(|()| {
             if let Ok(mut paired) = video.paired_audio.lock() {
                 *paired = Some(audio.clone());
             }

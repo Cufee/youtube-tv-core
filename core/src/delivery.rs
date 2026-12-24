@@ -997,6 +997,7 @@ pub(crate) fn attach_sabr(
             video[0].sabr.as_deref().ok_or_else(unavailable)?,
             audio[0].sabr.as_deref().ok_or_else(unavailable)?,
             &BTreeMap::new(),
+            0,
         )?;
         Vec::new()
     };
@@ -1030,6 +1031,7 @@ pub(crate) fn prime_sabr(
     video_id: &str,
     n: &BTreeMap<String, String>,
     startup: Option<(&str, &str)>,
+    start_ms: i64,
 ) -> Option<Result<String>> {
     let token = token_of(manifest)?;
     let server = server()?;
@@ -1054,9 +1056,15 @@ pub(crate) fn prime_sabr(
     let streams = delivery.streams()?;
     let video = streams.video.first()?;
     let audio = streams.audio.first()?;
+    // The registered VOD owns the timeline, even for a host that only sends
+    // the manifest and video id back to probe.
+    let start_ms = match delivery.playback.duration_seconds {
+        Some(seconds) if start_ms > 0 && (start_ms as f64) < seconds * 1000.0 => start_ms,
+        _ => 0,
+    };
     Some(
         session
-            .prime(video.sabr.as_deref()?, audio.sabr.as_deref()?, n)
+            .prime(video.sabr.as_deref()?, audio.sabr.as_deref()?, n, start_ms)
             .map(|_| video.itag.clone()),
     )
 }
@@ -1423,7 +1431,7 @@ fn route(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1489,9 +1497,7 @@ mod tests {
         .unwrap()
     }
 
-    #[test]
-    fn sabr_probe_uses_only_exact_file_pairs_from_its_own_delivery() {
-        let _deadline = crate::deadline::scope(Some(0));
+    pub(crate) fn sabr_fixture(hls_fragment: u64) -> Playback {
         let mut playback = playback_of(vec![
             format(
                 "137",
@@ -1509,29 +1515,34 @@ mod tests {
             ),
         ]);
         playback.video_id = "sampleVideo".into();
-        let register_session = || {
-            let (session, hls, default) = sabr::Session::cached_pair_fixture();
-            let (mut video, mut audio) = choose_streams(&playback, false).unwrap();
-            video[0].sabr = Some(hls);
-            audio[0].sabr = Some(default);
-            register(
-                &playback,
-                false,
-                false,
-                false,
-                Some((video, audio)),
-                Some(session),
-            )
-            .unwrap()
-            .0
-        };
-        let manifest = register_session();
-        let other = register_session();
+        playback.duration_seconds = Some(5.0);
+        let (session, hls, default) = sabr::Session::cached_pair_fixture(hls_fragment);
+        let (mut video, mut audio) = choose_streams(&playback, false).unwrap();
+        video[0].sabr = Some(hls);
+        audio[0].sabr = Some(default);
+        let (manifest, ..) = register(
+            &playback,
+            false,
+            false,
+            false,
+            Some((video, audio)),
+            Some(session),
+        )
+        .unwrap();
+        playback.hls_manifest_url = Some(manifest);
+        playback
+    }
+
+    #[test]
+    fn sabr_probe_uses_only_exact_file_pairs_from_its_own_delivery() {
+        let _deadline = crate::deadline::scope(Some(0));
+        let playback = sabr_fixture(0);
+        let manifest = playback.hls_manifest_url.as_deref().unwrap();
+        let other = sabr_fixture(0).hls_manifest_url.unwrap();
         let base = manifest.strip_suffix("/master.m3u8").unwrap();
         let other = other.strip_suffix("/master.m3u8").unwrap();
         let video: &str = &format!("{base}/files/0");
         let audio: &str = &format!("{base}/files/2");
-        playback.hls_manifest_url = Some(manifest.clone());
         let probe = |pair: Option<(&str, &str)>| {
             crate::probe::probe_with_n(
                 &Config::default(),
@@ -1540,6 +1551,7 @@ mod tests {
                 Duration::ZERO,
                 &BTreeMap::new(),
                 pair,
+                0,
             )
             .map(|r| r.itag.unwrap())
         };
@@ -1560,7 +1572,7 @@ mod tests {
         assert_eq!(probe(Some((video, audio))).unwrap(), "313");
         assert!(probe(Some((video, &format!("{base}/files/3")))).is_err());
         assert!(
-            prime_sabr(&manifest, "other", &BTreeMap::new(), Some((video, audio)))
+            prime_sabr(manifest, "other", &BTreeMap::new(), Some((video, audio)), 0)
                 .unwrap()
                 .is_err()
         );

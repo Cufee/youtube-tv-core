@@ -209,6 +209,29 @@ impl Track {
         let fragment = self.index.get()?.fragments.get(number)?;
         cache().lock().ok()?.get(self.key, fragment.start)
     }
+
+    fn cached_at(&self, time_ms: i64) -> bool {
+        if time_ms == 0 {
+            return self.cached(0).is_some();
+        }
+        let Some(index) = self.index.get() else {
+            return false;
+        };
+        // Audio and video have different boundaries. Accept either complete
+        // fragment at a boundary rounded to the requested millisecond.
+        let target = time_ms as f64;
+        let mut end_ms = 0.0;
+        for (number, fragment) in index.fragments.iter().enumerate() {
+            end_ms += fragment.duration * 1000.0;
+            if end_ms >= target - 1.0 && self.cached(number).is_some() {
+                return true;
+            }
+            if end_ms > target + 1.0 {
+                break;
+            }
+        }
+        false
+    }
 }
 
 struct State {
@@ -268,14 +291,21 @@ impl Session {
         Ok(())
     }
 
-    pub fn prime(&self, video: &Track, audio: &Track, n: &BTreeMap<String, String>) -> Result<()> {
+    pub fn prime(
+        &self,
+        video: &Track,
+        audio: &Track,
+        n: &BTreeMap<String, String>,
+        time_ms: i64,
+    ) -> Result<()> {
         let mut state = self.state.lock().map_err(|_| invalid())?;
         state.resolve(n)?;
-        if video.cached(0).is_none() || audio.cached(0).is_none() {
-            self.fetch(&mut state, Some(video), audio, 0)?;
-        }
-        if video.cached(0).is_none() || audio.cached(0).is_none() {
-            return Err(invalid());
+        let ready = || video.cached_at(time_ms) && audio.cached_at(time_ms);
+        if !ready() {
+            self.fetch(&mut state, Some(video), audio, time_ms)?;
+            if !ready() {
+                return Err(invalid());
+            }
         }
         Ok(())
     }

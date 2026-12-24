@@ -25,8 +25,12 @@ fn track(itag: i32, xtags: &str) -> Track {
 }
 
 fn init(track: &Track) -> wire::Segment {
+    timed_init(track, 2000, 3000)
+}
+
+fn timed_init(track: &Track, first_ms: u32, second_ms: u32) -> wire::Segment {
     let mut data = INIT.to_vec();
-    // Version 0, timescale 1000, two consecutive references of 2 and 3 seconds.
+    // Version 0, timescale 1000, two consecutive references.
     for word in [
         56,
         u32::from_be_bytes(*b"sidx"),
@@ -37,10 +41,10 @@ fn init(track: &Track) -> wire::Segment {
         0,
         2,
         SIZE as u32,
-        2000,
+        first_ms,
         0,
         SIZE as u32,
-        3000,
+        second_ms,
         0,
     ] {
         data.extend(word.to_be_bytes());
@@ -125,7 +129,7 @@ fn primed_tracks_serve_cached_fragments_and_seek_by_midpoint_without_a_request()
         )
         .unwrap();
 
-    session.prime(&video, &audio, &BTreeMap::new()).unwrap();
+    session.prime(&video, &audio, &BTreeMap::new(), 0).unwrap();
     let index = session.index(Some(&video), &audio).unwrap();
     assert_eq!(index.init.as_slice(), INIT);
     assert_eq!(index.times_ms, [1000, 3500]);
@@ -141,6 +145,95 @@ fn primed_tracks_serve_cached_fragments_and_seek_by_midpoint_without_a_request()
     );
     assert!(session.segment(Some(&video), &audio, 2).is_err());
     assert_eq!(session.state.lock().unwrap().number, 0);
+}
+
+#[test]
+fn cold_resume_sends_one_paired_request_at_the_playhead_and_preserves_a_refusal() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut session = Session::new(&answer(), VIDEO_ID).unwrap();
+    session.state.get_mut().unwrap().url = Url::parse(&format!(
+        "http://{}/videoplayback",
+        listener.local_addr().unwrap()
+    ))
+    .unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(&mut socket);
+        let mut headers = String::new();
+        while !headers.ends_with("\r\n\r\n") {
+            assert_ne!(reader.read_line(&mut headers).unwrap(), 0);
+        }
+        let length = headers
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse().unwrap())
+            })
+            .unwrap();
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        socket
+            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+            .unwrap();
+        body
+    });
+    let video = track(136, "video");
+    let audio = track(140, "lang=en");
+    let result = session.prime(&video, &audio, &BTreeMap::new(), 1_630_000);
+    assert!(matches!(
+        result,
+        Err(Error::Api {
+            status: Some(403),
+            ..
+        })
+    ));
+    assert_eq!(session.state.lock().unwrap().number, 1);
+    assert_eq!(
+        wire::requested_pair(&server.join().unwrap()),
+        (video.id, audio.id, 1_630_000)
+    );
+}
+
+#[test]
+fn resume_checks_each_track_on_its_own_timeline_and_reuses_complete_fragments() {
+    let _deadline = deadline::scope(Some(0));
+    let session = Session::new(&answer(), VIDEO_ID).unwrap();
+    let video = track(136, "video");
+    let audio = track(140, "lang=en");
+    session
+        .accept(
+            vec![
+                init(&video),
+                timed_init(&audio, 3000, 2000),
+                media(&video, FIRST + SIZE, 7),
+                media(&audio, FIRST, 8),
+            ],
+            Some(&video),
+            &audio,
+        )
+        .unwrap();
+
+    let prime = |ms| session.prime(&video, &audio, &BTreeMap::new(), ms);
+    for ms in [2500, 1999, 2000, 3000, 3001] {
+        prime(ms).unwrap();
+    }
+    assert_eq!(
+        session.segment(Some(&video), &audio, 1).unwrap().last(),
+        Some(&7)
+    );
+    assert_eq!(session.segment(None, &audio, 0).unwrap().last(), Some(&8));
+    assert_eq!(session.state.lock().unwrap().number, 0);
+
+    // Missing video, missing audio and zero each need exactly one paired
+    // request. The expired deadline stops each before it leaves the process.
+    for ms in [1500, 3500, 0] {
+        assert!(matches!(prime(ms), Err(Error::Transport(_))));
+    }
+    assert_eq!(session.state.lock().unwrap().number, 3);
 }
 
 #[test]
@@ -277,8 +370,11 @@ fn small_cache_entries_evict_the_oldest_without_double_counting_duplicates() {
 
 impl Session {
     // A delivery with HLS video, WebM video and two languages sharing an AAC itag.
-    pub(crate) fn cached_pair_fixture() -> (Self, Arc<Track>, Arc<Track>) {
+    pub(crate) fn cached_pair_fixture(hls_fragment: u64) -> (Self, Arc<Track>, Arc<Track>) {
         let mut session = Session::new(&answer(), VIDEO_ID).unwrap();
+        // A regression in a cached FFI probe must never send a real request.
+        session.state.get_mut().unwrap().url = Url::parse("about:blank").unwrap();
+        let hls_start = FIRST + hls_fragment * SIZE;
         let hls = Arc::new(track(137, "avc"));
         let default = Arc::new(track(140, "lang=en"));
         let selected = Arc::new(track(140, "lang=fr"));
@@ -292,8 +388,8 @@ impl Session {
                 vec![
                     init(&default),
                     init(&hls),
-                    media(&default, FIRST, 1),
-                    media(&hls, FIRST, 2),
+                    media(&default, hls_start, 1),
+                    media(&hls, hls_start, 2),
                 ],
                 Some(&hls),
                 &default,
@@ -323,7 +419,7 @@ impl Session {
 #[test]
 fn separate_startup_keeps_the_exact_audio_and_both_first_reads_cached() {
     let _deadline = deadline::scope(Some(0));
-    let (session, _, default) = Session::cached_pair_fixture();
+    let (session, _, default) = Session::cached_pair_fixture(0);
     let base = "http://127.0.0.1:1234/d/session";
     let video = format!("{base}/files/0");
     let audio = format!("{base}/files/2");

@@ -551,8 +551,12 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
             let pair = startup["video_url"]
                 .as_str()
                 .zip(startup["audio_url"].as_str());
+            let start_ms = request["sabr_start_ms"]
+                .as_i64()
+                .filter(|&ms| ms > 0 && !playback.is_live && pair.is_none())
+                .unwrap_or(0);
             Ok(serde_json::to_value(crate::probe::probe_with_n(
-                &config, &playback, &options, retry, &n, pair,
+                &config, &playback, &options, retry, &n, pair, start_ms,
             )?)?)
         }
         Some("player_script") => {
@@ -692,6 +696,59 @@ fn missing(field: &str) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sabr_probe_resumes_only_hls_vod_inside_the_registered_duration() {
+        let request = |fragment| {
+            let playback = crate::delivery::tests::sabr_fixture(fragment);
+            json!({"type": "probe", "playback": {
+                "video_id": playback.video_id, "hls_manifest_url": playback.hls_manifest_url,
+                "formats": []
+            }})
+        };
+        let probe = |request: &Value| {
+            let result = handle(&request.to_string(), Surface::Player).unwrap();
+            assert_eq!(result["served"], true);
+            assert_eq!(result["kind"], "sabr");
+            assert_eq!(result["attempts"], 1);
+            result["itag"].clone()
+        };
+
+        // The HLS tracks have only the second fragment. The WebM and its
+        // selected AAC language have only the first.
+        let mut resume = request(1);
+        resume["sabr_start_ms"] = json!(2500);
+        assert_eq!(probe(&resume), "137");
+        let base = resume["playback"]["hls_manifest_url"]
+            .as_str()
+            .unwrap()
+            .strip_suffix("/master.m3u8")
+            .unwrap();
+        resume["sabr_startup"] = json!({
+            "video_url": format!("{base}/files/0"), "audio_url": format!("{base}/files/2")
+        });
+        assert_eq!(probe(&resume), "313");
+
+        let mut initial = request(0);
+        assert_eq!(probe(&initial), "137");
+        initial["playback"]["duration_seconds"] = json!(60);
+        for hint in [
+            json!(null),
+            json!(0),
+            json!(-1),
+            json!(2500.5),
+            json!("2500"),
+            json!(5000),
+            json!(5500),
+            json!(u64::MAX),
+        ] {
+            initial["sabr_start_ms"] = hint;
+            assert_eq!(probe(&initial), "137");
+        }
+        initial["playback"]["is_live"] = json!(true);
+        initial["sabr_start_ms"] = json!(2500);
+        assert_eq!(probe(&initial), "137");
+    }
 
     #[test]
     fn a_panic_in_an_operation_becomes_an_internal_error() {
