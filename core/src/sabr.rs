@@ -210,6 +210,30 @@ impl Track {
         cache().lock().ok()?.get(self.key, fragment.start)
     }
 
+    /// Use only an already accepted MP4 index. The half-open range starts
+    /// at the first whole millisecond in the fragment, unlike the tolerant
+    /// cache check which can accept either neighbor at a rounded boundary.
+    pub(crate) fn segment_range(&self, time_ms: i64) -> Option<std::ops::Range<i64>> {
+        if time_ms <= 0 || self.webm_duration_ms.is_some() {
+            return None;
+        }
+        let index = self.index.get()?;
+        let mut seconds = 0.0;
+        let mut start_ms = 0;
+        for fragment in &index.fragments {
+            seconds += fragment.duration;
+            // Round the cumulative timeline at the playlist's microsecond
+            // precision before converting to milliseconds, avoiding drift.
+            let end_us = (seconds * 1_000_000.0).round() as u64;
+            let end_ms = end_us.div_ceil(1000) as i64;
+            if time_ms < end_ms {
+                return Some(start_ms..end_ms);
+            }
+            start_ms = end_ms;
+        }
+        None
+    }
+
     fn cached_at(&self, time_ms: i64) -> bool {
         if time_ms == 0 {
             return self.cached(0).is_some();

@@ -25,26 +25,26 @@ fn track(itag: i32, xtags: &str) -> Track {
 }
 
 fn init(track: &Track) -> wire::Segment {
-    timed_init(track, 2000, 3000)
+    timed_init(track, 1000, 2000, 3000)
 }
 
-fn timed_init(track: &Track, first_ms: u32, second_ms: u32) -> wire::Segment {
+fn timed_init(track: &Track, timescale: u32, first: u32, second: u32) -> wire::Segment {
     let mut data = INIT.to_vec();
-    // Version 0, timescale 1000, two consecutive references.
+    // Version 0, two consecutive references.
     for word in [
         56,
         u32::from_be_bytes(*b"sidx"),
         0,
         1,
-        1000,
+        timescale,
         0,
         0,
         2,
         SIZE as u32,
-        first_ms,
+        first,
         0,
         SIZE as u32,
-        second_ms,
+        second,
         0,
     ] {
         data.extend(word.to_be_bytes());
@@ -199,6 +199,19 @@ fn cold_resume_sends_one_paired_request_at_the_playhead_and_preserves_a_refusal(
 }
 
 #[test]
+fn segment_ranges_require_an_index_and_round_fractional_boundaries_inward() {
+    let video = track(136, "video");
+    assert_eq!(video.segment_range(10), None);
+    let index = video.parse_index(timed_init(&video, 3, 1, 2).data).unwrap();
+    assert!(video.index.set(index).is_ok());
+    assert_eq!(video.segment_range(0), None);
+    assert_eq!(video.segment_range(333), Some(0..334));
+    assert_eq!(video.segment_range(334), Some(334..1000));
+    assert_eq!(video.segment_range(1000), None);
+    assert_eq!(video.segment_range(i64::MAX), None);
+}
+
+#[test]
 fn resume_checks_each_track_on_its_own_timeline_and_reuses_complete_fragments() {
     let _deadline = deadline::scope(Some(0));
     let session = Session::new(&answer(), VIDEO_ID).unwrap();
@@ -208,7 +221,7 @@ fn resume_checks_each_track_on_its_own_timeline_and_reuses_complete_fragments() 
         .accept(
             vec![
                 init(&video),
-                timed_init(&audio, 3000, 2000),
+                timed_init(&audio, 1000, 3000, 2000),
                 media(&video, FIRST + SIZE, 7),
                 media(&audio, FIRST, 8),
             ],

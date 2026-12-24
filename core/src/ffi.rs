@@ -529,11 +529,15 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
             let url = request["url"]
                 .as_str()
                 .ok_or_else(|| missing("url"))?;
-            let (valid, expires_at) = crate::delivery::status(url);
-            Ok(json!({
+            let (_, start_ms) = sabr_startup(&request, false);
+            let video_id = request.get("video_id").map(|id| id.as_str().unwrap_or(""));
+            let (valid, expires_at, segment) =
+                crate::delivery::status_with_segment(url, video_id, start_ms);
+            let result = json!({
                 "valid": valid, "expires_at": expires_at,
                 "delivery_listener_restarts": crate::delivery::listener_restarts(),
-            }))
+            });
+            Ok(with_sabr_segment(result, segment))
         }
         Some("probe") => {
             let playback: innertube::Playback =
@@ -547,17 +551,11 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
                 Some(value) if !value.is_null() => decode_input(value.clone(), "n")?,
                 _ => BTreeMap::new(),
             };
-            let startup = &request["sabr_startup"];
-            let pair = startup["video_url"]
-                .as_str()
-                .zip(startup["audio_url"].as_str());
-            let start_ms = request["sabr_start_ms"]
-                .as_i64()
-                .filter(|&ms| ms > 0 && !playback.is_live && pair.is_none())
-                .unwrap_or(0);
-            Ok(serde_json::to_value(crate::probe::probe_with_n(
+            let (pair, start_ms) = sabr_startup(&request, playback.is_live);
+            let (probe, segment) = crate::probe::probe_with_n(
                 &config, &playback, &options, retry, &n, pair, start_ms,
-            )?)?)
+            )?;
+            Ok(with_sabr_segment(serde_json::to_value(probe)?, segment))
         }
         Some("player_script") => {
             let which = match request["kind"].as_str() {
@@ -616,6 +614,25 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
         }
         _ => Err(Error::InvalidInput("Unknown request type.".into())),
     }
+}
+
+fn sabr_startup(request: &Value, is_live: bool) -> (Option<(&str, &str)>, i64) {
+    let startup = &request["sabr_startup"];
+    let pair = startup["video_url"]
+        .as_str()
+        .zip(startup["audio_url"].as_str());
+    let start_ms = request["sabr_start_ms"]
+        .as_i64()
+        .filter(|&ms| ms > 0 && !is_live && pair.is_none())
+        .unwrap_or(0);
+    (pair, start_ms)
+}
+
+fn with_sabr_segment(mut result: Value, segment: Option<std::ops::Range<i64>>) -> Value {
+    if let Some(segment) = segment {
+        result["sabr_video_segment"] = json!({"start_ms": segment.start, "end_ms": segment.end});
+    }
+    result
 }
 
 fn hls_options(request: &Value) -> Result<hls::HlsOptions> {
@@ -706,11 +723,12 @@ mod tests {
                 "formats": []
             }})
         };
-        let probe = |request: &Value| {
+        let probe = |request: &Value, segment: Option<Value>| {
             let result = handle(&request.to_string(), Surface::Player).unwrap();
             assert_eq!(result["served"], true);
             assert_eq!(result["kind"], "sabr");
             assert_eq!(result["attempts"], 1);
+            assert_eq!(result.get("sabr_video_segment"), segment.as_ref());
             result["itag"].clone()
         };
 
@@ -718,7 +736,8 @@ mod tests {
         // selected AAC language have only the first.
         let mut resume = request(1);
         resume["sabr_start_ms"] = json!(2500);
-        assert_eq!(probe(&resume), "137");
+        let segment = json!({"start_ms": 2000, "end_ms": 5000});
+        assert_eq!(probe(&resume, Some(segment)), "137");
         let base = resume["playback"]["hls_manifest_url"]
             .as_str()
             .unwrap()
@@ -727,10 +746,10 @@ mod tests {
         resume["sabr_startup"] = json!({
             "video_url": format!("{base}/files/0"), "audio_url": format!("{base}/files/2")
         });
-        assert_eq!(probe(&resume), "313");
+        assert_eq!(probe(&resume, None), "313");
 
         let mut initial = request(0);
-        assert_eq!(probe(&initial), "137");
+        assert_eq!(probe(&initial, None), "137");
         initial["playback"]["duration_seconds"] = json!(60);
         for hint in [
             json!(null),
@@ -743,11 +762,62 @@ mod tests {
             json!(u64::MAX),
         ] {
             initial["sabr_start_ms"] = hint;
-            assert_eq!(probe(&initial), "137");
+            assert_eq!(probe(&initial, None), "137");
         }
         initial["playback"]["is_live"] = json!(true);
         initial["sabr_start_ms"] = json!(2500);
-        assert_eq!(probe(&initial), "137");
+        assert_eq!(probe(&initial, None), "137");
+    }
+
+    #[test]
+    fn delivery_status_uses_the_current_hint_and_only_the_registered_master() {
+        // Only the second fragment is cached. A status request can still
+        // describe the first directly from the index, without another probe.
+        let playback = crate::delivery::tests::sabr_fixture(1);
+        let url = playback.hls_manifest_url.unwrap();
+        let status = |request: &Value| handle(&request.to_string(), Surface::Player).unwrap();
+        let mut request = json!({"type": "delivery_status", "url": url});
+        let plain = status(&request);
+        assert_eq!(plain["valid"], true);
+        assert!(plain.get("sabr_video_segment").is_none());
+        let first = json!({"start_ms": 0, "end_ms": 2000});
+        let second = json!({"start_ms": 2000, "end_ms": 5000});
+        for (ms, segment) in [
+            (4999, &second),
+            (1999, &first),
+            (2000, &second),
+            (1, &first),
+        ] {
+            request["sabr_start_ms"] = json!(ms);
+            let result = status(&request);
+            assert_eq!(&result["sabr_video_segment"], segment);
+            assert_eq!(result["expires_at"], plain["expires_at"]);
+            request["video_id"] = json!(playback.video_id);
+        }
+        for hint in [json!(0), json!(-1), json!(1.2), json!("1"), json!(5000)] {
+            request["sabr_start_ms"] = hint;
+            assert!(status(&request).get("sabr_video_segment").is_none());
+        }
+        request["sabr_start_ms"] = json!(2500);
+        request["video_id"] = json!("other");
+        let mismatch = status(&request);
+        assert_eq!(mismatch["valid"], true);
+        assert!(mismatch.get("sabr_video_segment").is_none());
+        request["video_id"] = json!(playback.video_id);
+        let base = url.strip_suffix("/master.m3u8").unwrap();
+        for invalid in [
+            format!("{base}/files/0"),
+            format!("{url}?other"),
+            format!("{base}x/master.m3u8"),
+        ] {
+            request["url"] = json!(invalid);
+            assert!(status(&request).get("sabr_video_segment").is_none());
+        }
+        request["url"] = json!(url);
+        request["sabr_startup"] = json!({
+            "video_url": format!("{base}/files/0"), "audio_url": format!("{base}/files/2")
+        });
+        assert!(status(&request).get("sabr_video_segment").is_none());
     }
 
     #[test]

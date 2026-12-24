@@ -16,6 +16,7 @@ use crate::{sabr, sidx};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -113,6 +114,15 @@ struct Delivery {
 }
 
 impl Delivery {
+    // The registered VOD owns the timeline, even if the host omits duration.
+    fn sabr_position(&self, time_ms: i64) -> Option<i64> {
+        (time_ms > 0
+            && self.sabr.is_some()
+            && !self.playback.is_live
+            && (time_ms as f64) < self.playback.duration_seconds? * 1000.0)
+            .then_some(time_ms)
+    }
+
     /// The resolved streams, resolving the playback's challenges the first time. The origin's
     /// prefetch thread starts this right after the click, so a player's request joins it
     /// instead of paying the solve.
@@ -1025,6 +1035,11 @@ pub(crate) fn attach_sabr(
     Ok(())
 }
 
+pub(crate) struct SabrProbe {
+    pub itag: String,
+    pub video_segment: Option<Range<i64>>,
+}
+
 /// A SABR probe checks complete audio and video media, never just the local master.
 pub(crate) fn prime_sabr(
     manifest: &str,
@@ -1032,7 +1047,7 @@ pub(crate) fn prime_sabr(
     n: &BTreeMap<String, String>,
     startup: Option<(&str, &str)>,
     start_ms: i64,
-) -> Option<Result<String>> {
+) -> Option<Result<SabrProbe>> {
     let token = token_of(manifest)?;
     let server = server()?;
     if manifest != format!("{}/master.m3u8", server.base(token)) {
@@ -1051,21 +1066,23 @@ pub(crate) fn prime_sabr(
         && let Some(result) = session.prime_files(&server.base(token), video, audio, n)
     {
         // An invalid hint falls through. A refused media request must stay refused.
-        return Some(result);
+        return Some(result.map(|itag| SabrProbe {
+            itag,
+            video_segment: None,
+        }));
     }
     let streams = delivery.streams()?;
     let video = streams.video.first()?;
     let audio = streams.audio.first()?;
-    // The registered VOD owns the timeline, even for a host that only sends
-    // the manifest and video id back to probe.
-    let start_ms = match delivery.playback.duration_seconds {
-        Some(seconds) if start_ms > 0 && (start_ms as f64) < seconds * 1000.0 => start_ms,
-        _ => 0,
-    };
+    let track = video.sabr.as_deref()?;
+    let start_ms = delivery.sabr_position(start_ms).unwrap_or(0);
     Some(
         session
-            .prime(video.sabr.as_deref()?, audio.sabr.as_deref()?, n, start_ms)
-            .map(|_| video.itag.clone()),
+            .prime(track, audio.sabr.as_deref()?, n, start_ms)
+            .map(|_| SabrProbe {
+                itag: video.itag.clone(),
+                video_segment: track.segment_range(start_ms),
+            }),
     )
 }
 
@@ -1149,27 +1166,46 @@ fn sabr_reply(session: &sabr::Session, streams: &Streams, base: &str, resource: 
 /// The state of one delivery address: whether the origin still serves it and when it forgets
 /// it.
 pub fn status(url: &str) -> (bool, Option<u64>) {
+    let (valid, expires_at, _) = status_with_segment(url, None, 0);
+    (valid, expires_at)
+}
+
+pub(crate) fn status_with_segment(
+    url: &str,
+    video_id: Option<&str>,
+    start_ms: i64,
+) -> (bool, Option<u64>, Option<Range<i64>>) {
     let Some(token) = token_of(url) else {
-        return (false, None);
+        return (false, None, None);
     };
     let Some(server) = server() else {
-        return (false, None);
+        return (false, None, None);
     };
-    if !url.starts_with(&format!("{}/", server.base(token))) {
-        return (false, None);
-    }
+    let Some(resource) = url.strip_prefix(&format!("{}/", server.base(token))) else {
+        return (false, None, None);
+    };
     let delivery = server
         .deliveries
         .lock()
         .ok()
         .and_then(|deliveries| deliveries.get(token).cloned());
-    match delivery {
-        Some(delivery) => {
-            let now = now_secs();
-            (delivery.is_alive(now), Some(delivery.expires_at))
-        }
-        None => (false, None),
-    }
+    let Some(delivery) = delivery else {
+        return (false, None, None);
+    };
+    let valid = delivery.is_alive(now_secs());
+    let segment = if valid
+        && resource == "master.m3u8"
+        && video_id.is_none_or(|id| id == delivery.playback.video_id)
+        && let Some(time_ms) = delivery.sabr_position(start_ms)
+    {
+        // Status must not resolve streams, fetch an index, or hold the
+        // registry or stream lock while walking the timeline.
+        let streams = delivery.streams.lock().ok().and_then(|slot| slot.clone());
+        streams.and_then(|s| s.video.first()?.sabr.as_ref()?.segment_range(time_ms))
+    } else {
+        None
+    };
+    (valid, Some(delivery.expires_at), segment)
 }
 
 /// Whether an address names a delivery on the core's loopback origin.
@@ -1553,7 +1589,7 @@ pub(crate) mod tests {
                 pair,
                 0,
             )
-            .map(|r| r.itag.unwrap())
+            .map(|(r, _)| r.itag.unwrap())
         };
         assert_eq!(probe(None).unwrap(), "137");
         for (v, a) in [
@@ -1705,6 +1741,10 @@ pub(crate) mod tests {
         let (valid, found) = status(url);
         assert!(valid);
         assert_eq!(found, Some(expires_at));
+        assert_eq!(
+            status_with_segment(url, Some("v1"), 1000),
+            (true, found, None)
+        );
         let (valid, expires_at) = status("http://127.0.0.1:1/d/nope/master.m3u8");
         assert!(!valid);
         assert_eq!(expires_at, None);

@@ -140,6 +140,7 @@ pub fn probe(
     retry: Duration,
 ) -> Result<Probe> {
     probe_with_n(config, playback, options, retry, &BTreeMap::new(), None, 0)
+        .map(|(probe, _)| probe)
 }
 
 pub(crate) fn probe_with_n(
@@ -150,18 +151,28 @@ pub(crate) fn probe_with_n(
     n: &BTreeMap<String, String>,
     sabr_startup: Option<(&str, &str)>,
     sabr_start_ms: i64,
-) -> Result<Probe> {
+) -> Result<(Probe, Option<std::ops::Range<i64>>)> {
     if let Some(url) = playback.hls_manifest_url.as_deref()
         && let Some(result) =
             crate::delivery::prime_sabr(url, &playback.video_id, n, sabr_startup, sabr_start_ms)
     {
+        let result = result?;
         let chosen = Chosen {
             kind: "sabr",
-            itag: Some(result?),
+            itag: Some(result.itag),
             url: url.to_owned(),
         };
-        return Ok(finish(chosen, 200, 1, true));
+        return Ok((finish(chosen, 200, 1, true), result.video_segment));
     }
+    probe_address(config, playback, options, retry).map(|probe| (probe, None))
+}
+
+fn probe_address(
+    config: &Config,
+    playback: &Playback,
+    options: &hls::HlsOptions,
+    retry: Duration,
+) -> Result<Probe> {
     let Some(chosen) = choose(playback, options) else {
         return Ok(Probe {
             served: false,
