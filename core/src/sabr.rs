@@ -210,6 +210,24 @@ impl Track {
         cache().lock().ok()?.get(self.key, fragment.start)
     }
 
+    fn request_time_ms(&self, number: usize) -> Result<i64> {
+        let index = self.index.get().ok_or_else(invalid)?;
+        let midpoint = *index.times_ms.get(number).ok_or_else(invalid)?;
+        if number == 0 {
+            // As in prime(), avoid pulling the second fragment on open.
+            return Ok(0);
+        }
+        if self.webm_duration_ms.is_none() || self.cached(number - 1).is_some() {
+            return Ok(midpoint);
+        }
+        // After a jump the viewer may be waiting for this cue. Asking halfway
+        // through it can bundle the next large video fragment in the same
+        // response. Aim just inside the cue, keeping short cues at the midpoint.
+        // Only the upstream fetch changes. The player still gets the exact bytes.
+        let start: f64 = index.fragments[..number].iter().map(|f| f.duration).sum();
+        Ok(midpoint.min((start * 1000.0).round() as i64 + 50))
+    }
+
     pub(crate) fn itag(&self) -> String {
         self.id.itag.to_string()
     }
@@ -362,14 +380,8 @@ impl Session {
         if let Some(data) = track.cached(number) {
             return Ok(data);
         }
-        let index = self.index(video, audio)?;
-        // Seeking into the first fragment can make SABR also transfer the
-        // entire second fragment. Reopen at zero just like the original prime.
-        let time = if number == 0 {
-            0
-        } else {
-            *index.times_ms.get(number).ok_or_else(invalid)?
-        };
+        self.index(video, audio)?;
+        let time = track.request_time_ms(number)?;
         let mut state = self.state.lock().map_err(|_| invalid())?;
         if let Some(data) = track.cached(number) {
             return Ok(data);

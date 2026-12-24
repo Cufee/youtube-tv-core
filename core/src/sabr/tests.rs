@@ -147,19 +147,17 @@ fn primed_tracks_serve_cached_fragments_and_seek_by_midpoint_without_a_request()
     assert_eq!(session.state.lock().unwrap().number, 0);
 }
 
-#[test]
-fn cold_resume_sends_one_paired_request_at_the_playhead_and_preserves_a_refusal() {
+fn refusing_endpoint(session: &mut Session) -> std::thread::JoinHandle<Vec<u8>> {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let mut session = Session::new(&answer(), VIDEO_ID).unwrap();
     session.state.get_mut().unwrap().url = Url::parse(&format!(
         "http://{}/videoplayback",
         listener.local_addr().unwrap()
     ))
     .unwrap();
-    let server = std::thread::spawn(move || {
+    std::thread::spawn(move || {
         let (mut socket, _) = listener.accept().unwrap();
         let mut reader = BufReader::new(&mut socket);
         let mut headers = String::new();
@@ -180,7 +178,13 @@ fn cold_resume_sends_one_paired_request_at_the_playhead_and_preserves_a_refusal(
             .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
             .unwrap();
         body
-    });
+    })
+}
+
+#[test]
+fn cold_resume_sends_one_paired_request_at_the_playhead_and_preserves_a_refusal() {
+    let mut session = Session::new(&answer(), VIDEO_ID).unwrap();
+    let server = refusing_endpoint(&mut session);
     let video = track(136, "video");
     let audio = track(140, "lang=en");
     let result = session.prime(&video, &audio, &BTreeMap::new(), 1_630_000);
@@ -196,6 +200,51 @@ fn cold_resume_sends_one_paired_request_at_the_playhead_and_preserves_a_refusal(
         wire::requested_pair(&server.join().unwrap()),
         (video.id, audio.id, 1_630_000)
     );
+}
+
+#[test]
+fn webm_jump_requests_the_start_of_the_missing_cue_without_retrying_a_refusal() {
+    let mut session = Session::new(&answer(), VIDEO_ID).unwrap();
+    let server = refusing_endpoint(&mut session);
+    let audio = track(140, "lang=en");
+    let mut video = track(308, "vp9");
+    let index = video
+        .parse_index(timed_init(&video, 1000, 174133, 6934).data)
+        .unwrap();
+    video.webm_duration_ms = Some(181067);
+    assert!(video.index.set(index).is_ok());
+    assert!(matches!(
+        session.segment(Some(&video), &audio, 1),
+        Err(Error::Api {
+            status: Some(403),
+            ..
+        })
+    ));
+    assert_eq!(session.request_count(), 1);
+    assert_eq!(
+        wire::requested_pair(&server.join().unwrap()),
+        (video.id, audio.id, 174183)
+    );
+}
+
+#[test]
+fn webm_jump_preserves_first_sequential_short_and_non_webm_requests() {
+    let (session, hls, _) = Session::cached_pair_fixture(0);
+    let video = &session.files[0];
+    assert_eq!(video.request_time_ms(0).unwrap(), 0);
+    assert_eq!(video.request_time_ms(1).unwrap(), 3700);
+    assert!(video.request_time_ms(2).is_err());
+    let mut short = track(313, "vp9");
+    let index = hls
+        .parse_index(timed_init(&hls, 1000, 2400, 34).data)
+        .unwrap();
+    short.webm_duration_ms = Some(2434);
+    assert!(short.index.set(index).is_ok());
+    assert_eq!(short.request_time_ms(1).unwrap(), 2417);
+    let audio = track(140, "lang=en");
+    let index = audio.parse_index(init(&audio).data).unwrap();
+    assert!(audio.index.set(index).is_ok());
+    assert_eq!(audio.request_time_ms(1).unwrap(), 3500);
 }
 
 #[test]
