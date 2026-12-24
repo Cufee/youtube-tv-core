@@ -1035,9 +1035,25 @@ pub(crate) fn attach_sabr(
     Ok(())
 }
 
+#[derive(Debug, PartialEq)]
+pub(crate) enum SabrSegment {
+    Hls(Range<i64>),
+    File { itag: String, range: Range<i64> },
+}
+
+impl SabrSegment {
+    fn file(video: &sabr::Track, time_ms: i64) -> Option<Self> {
+        let range = video.segment_range(time_ms)?;
+        Some(Self::File {
+            itag: video.itag(),
+            range,
+        })
+    }
+}
+
 pub(crate) struct SabrProbe {
     pub itag: String,
-    pub video_segment: Option<Range<i64>>,
+    pub segment: Option<SabrSegment>,
 }
 
 /// A SABR probe checks complete audio and video media, never just the local master.
@@ -1066,22 +1082,31 @@ pub(crate) fn prime_sabr(
         && let Some(result) = session.prime_files(&server.base(token), video, audio, n)
     {
         // An invalid hint falls through. A refused media request must stay refused.
-        return Some(result.map(|itag| SabrProbe {
-            itag,
-            video_segment: None,
+        return Some(result.map(|video| {
+            SabrProbe {
+                itag: video.itag(),
+                segment: delivery
+                    .sabr_position(start_ms)
+                    .and_then(|ms| SabrSegment::file(video, ms)),
+            }
         }));
     }
     let streams = delivery.streams()?;
     let video = streams.video.first()?;
     let audio = streams.audio.first()?;
     let track = video.sabr.as_deref()?;
-    let start_ms = delivery.sabr_position(start_ms).unwrap_or(0);
+    // A rejected file pair must never turn a file hint into an HLS seek.
+    let start_ms = if startup.is_none() {
+        delivery.sabr_position(start_ms).unwrap_or(0)
+    } else {
+        0
+    };
     Some(
         session
             .prime(track, audio.sabr.as_deref()?, n, start_ms)
             .map(|_| SabrProbe {
                 itag: video.itag.clone(),
-                video_segment: track.segment_range(start_ms),
+                segment: track.segment_range(start_ms).map(SabrSegment::Hls),
             }),
     )
 }
@@ -1166,15 +1191,16 @@ fn sabr_reply(session: &sabr::Session, streams: &Streams, base: &str, resource: 
 /// The state of one delivery address: whether the origin still serves it and when it forgets
 /// it.
 pub fn status(url: &str) -> (bool, Option<u64>) {
-    let (valid, expires_at, _) = status_with_segment(url, None, 0);
+    let (valid, expires_at, _) = status_with_segment(url, None, None, 0);
     (valid, expires_at)
 }
 
 pub(crate) fn status_with_segment(
     url: &str,
     video_id: Option<&str>,
+    startup: Option<(&str, &str)>,
     start_ms: i64,
-) -> (bool, Option<u64>, Option<Range<i64>>) {
+) -> (bool, Option<u64>, Option<SabrSegment>) {
     let Some(token) = token_of(url) else {
         return (false, None, None);
     };
@@ -1195,13 +1221,24 @@ pub(crate) fn status_with_segment(
     let valid = delivery.is_alive(now_secs());
     let segment = if valid
         && resource == "master.m3u8"
-        && video_id.is_none_or(|id| id == delivery.playback.video_id)
+        // Only the legacy HLS lookup accepts an omitted video ID.
+        && video_id.map_or(startup.is_none(), |id| id == delivery.playback.video_id)
         && let Some(time_ms) = delivery.sabr_position(start_ms)
     {
         // Status must not resolve streams, fetch an index, or hold the
         // registry or stream lock while walking the timeline.
-        let streams = delivery.streams.lock().ok().and_then(|slot| slot.clone());
-        streams.and_then(|s| s.video.first()?.sabr.as_ref()?.segment_range(time_ms))
+        if let Some((video, audio)) = startup {
+            delivery
+                .sabr
+                .as_ref()
+                .and_then(|session| session.file_pair(&server.base(token), video, audio))
+                .and_then(|(track, _)| SabrSegment::file(track, time_ms))
+        } else {
+            let streams = delivery.streams.lock().ok().and_then(|slot| slot.clone());
+            streams
+                .and_then(|s| s.video.first()?.sabr.as_ref()?.segment_range(time_ms))
+                .map(SabrSegment::Hls)
+        }
     } else {
         None
     };
@@ -1579,6 +1616,9 @@ pub(crate) mod tests {
         let other = other.strip_suffix("/master.m3u8").unwrap();
         let video: &str = &format!("{base}/files/0");
         let audio: &str = &format!("{base}/files/2");
+        let status = |v: &str, a: &str| {
+            status_with_segment(manifest, Some(&playback.video_id), Some((v, a)), 2500).2
+        };
         let probe = |pair: Option<(&str, &str)>| {
             crate::probe::probe_with_n(
                 &Config::default(),
@@ -1587,9 +1627,14 @@ pub(crate) mod tests {
                 Duration::ZERO,
                 &BTreeMap::new(),
                 pair,
-                0,
+                if pair.is_some() { 2500 } else { 0 },
             )
-            .map(|(r, _)| r.itag.unwrap())
+            .map(|(r, segment)| {
+                if r.itag.as_deref() == Some("137") {
+                    assert_eq!(segment, None);
+                }
+                r.itag.unwrap()
+            })
         };
         assert_eq!(probe(None).unwrap(), "137");
         for (v, a) in [
@@ -1603,9 +1648,22 @@ pub(crate) mod tests {
             (&format!("{base}/files/999"), audio),
             (video, "https://example.invalid/files/2"),
         ] {
+            assert_eq!(status(v, a), None);
             assert_eq!(probe(Some((v, a))).unwrap(), "137");
         }
+        // A second WebM track with the same itag has no accepted index.
+        assert_eq!(status(&format!("{base}/files/4"), audio), None);
         assert_eq!(probe(Some((video, audio))).unwrap(), "313");
+        assert_eq!(
+            status(video, audio),
+            Some(SabrSegment::File {
+                itag: "313".into(),
+                range: 2400..5000
+            })
+        );
+        let delivery =
+            server().unwrap().deliveries.lock().unwrap()[token_of(manifest).unwrap()].clone();
+        assert_eq!(delivery.sabr.as_ref().unwrap().request_count(), 0);
         assert!(probe(Some((video, &format!("{base}/files/3")))).is_err());
         assert!(
             prime_sabr(manifest, "other", &BTreeMap::new(), Some((video, audio)), 0)
@@ -1742,7 +1800,7 @@ pub(crate) mod tests {
         assert!(valid);
         assert_eq!(found, Some(expires_at));
         assert_eq!(
-            status_with_segment(url, Some("v1"), 1000),
+            status_with_segment(url, Some("v1"), None, 1000),
             (true, found, None)
         );
         let (valid, expires_at) = status("http://127.0.0.1:1/d/nope/master.m3u8");

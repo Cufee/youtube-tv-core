@@ -529,10 +529,10 @@ fn handle(request: &str, surface: Surface) -> Result<Value> {
             let url = request["url"]
                 .as_str()
                 .ok_or_else(|| missing("url"))?;
-            let (_, start_ms) = sabr_startup(&request, false);
+            let (pair, start_ms) = sabr_startup(&request, false);
             let video_id = request.get("video_id").map(|id| id.as_str().unwrap_or(""));
             let (valid, expires_at, segment) =
-                crate::delivery::status_with_segment(url, video_id, start_ms);
+                crate::delivery::status_with_segment(url, video_id, pair, start_ms);
             let result = json!({
                 "valid": valid, "expires_at": expires_at,
                 "delivery_listener_restarts": crate::delivery::listener_restarts(),
@@ -621,16 +621,30 @@ fn sabr_startup(request: &Value, is_live: bool) -> (Option<(&str, &str)>, i64) {
     let pair = startup["video_url"]
         .as_str()
         .zip(startup["audio_url"].as_str());
-    let start_ms = request["sabr_start_ms"]
+    let key = if pair.is_some() {
+        "sabr_file_start_ms"
+    } else {
+        "sabr_start_ms"
+    };
+    let start_ms = request[key]
         .as_i64()
-        .filter(|&ms| ms > 0 && !is_live && pair.is_none())
+        .filter(|&ms| ms > 0 && !is_live)
         .unwrap_or(0);
     (pair, start_ms)
 }
 
-fn with_sabr_segment(mut result: Value, segment: Option<std::ops::Range<i64>>) -> Value {
-    if let Some(segment) = segment {
-        result["sabr_video_segment"] = json!({"start_ms": segment.start, "end_ms": segment.end});
+fn with_sabr_segment(mut result: Value, segment: Option<crate::delivery::SabrSegment>) -> Value {
+    use crate::delivery::SabrSegment;
+    match segment {
+        Some(SabrSegment::Hls(range)) => {
+            result["sabr_video_segment"] = json!({"start_ms": range.start, "end_ms": range.end});
+        }
+        Some(SabrSegment::File { itag, range }) => {
+            result["sabr_file_segment"] = json!({
+                "itag": itag, "start_ms": range.start, "end_ms": range.end,
+            });
+        }
+        None => {}
     }
     result
 }
@@ -729,6 +743,7 @@ mod tests {
             assert_eq!(result["kind"], "sabr");
             assert_eq!(result["attempts"], 1);
             assert_eq!(result.get("sabr_video_segment"), segment.as_ref());
+            assert!(result.get("sabr_file_segment").is_none());
             result["itag"].clone()
         };
 
@@ -767,6 +782,75 @@ mod tests {
         initial["playback"]["is_live"] = json!(true);
         initial["sabr_start_ms"] = json!(2500);
         assert_eq!(probe(&initial, None), "137");
+    }
+
+    #[test]
+    fn sabr_file_hint_uses_the_selected_webm_cue_without_seeking_during_prime() {
+        let playback = crate::delivery::tests::sabr_fixture(0);
+        let url = playback.hls_manifest_url.as_deref().unwrap();
+        let base = url.strip_suffix("/master.m3u8").unwrap();
+        let call = |request: &Value| handle(&request.to_string(), Surface::Player).unwrap();
+        let mut request = json!({
+            "type": "probe", "playback": playback,
+            "sabr_startup": {
+                "video_url": format!("{base}/files/0"), "audio_url": format!("{base}/files/2")
+            },
+            "sabr_file_start_ms": 2500, "sabr_start_ms": 2100
+        });
+        // Both files have only their first fragment cached. HLS has
+        // a different second boundary, even for this same video.
+        let second = json!({"itag": "313", "start_ms": 2400, "end_ms": 5000});
+        let probe = call(&request);
+        assert_eq!(probe["served"], true);
+        assert_eq!(probe["kind"], "sabr");
+        assert_eq!(probe["itag"], "313");
+        assert_eq!(probe["sabr_file_segment"], second);
+        assert!(probe.get("sabr_video_segment").is_none());
+        request["playback"]["is_live"] = json!(true);
+        assert!(call(&request).get("sabr_file_segment").is_none());
+
+        request["type"] = json!("delivery_status");
+        request["url"] = json!(url);
+        for id in [None, Some(json!("other")), Some(json!(null))] {
+            if let Some(id) = id {
+                request["video_id"] = id;
+            }
+            let result = call(&request);
+            assert_eq!(result["valid"], true);
+            assert!(result.get("sabr_file_segment").is_none());
+        }
+        request["video_id"] = json!(playback.video_id);
+        for invalid in [
+            format!("{base}/files/0"),
+            format!("{url}?other"),
+            format!("{base}x/master.m3u8"),
+        ] {
+            request["url"] = json!(invalid);
+            assert!(call(&request).get("sabr_file_segment").is_none());
+        }
+        request["url"] = json!(url);
+        for hint in [
+            json!(0),
+            json!(-1),
+            json!(1.2),
+            json!("1"),
+            json!(5000),
+            json!(u64::MAX),
+        ] {
+            request["sabr_file_start_ms"] = hint;
+            assert!(call(&request).get("sabr_file_segment").is_none());
+        }
+        request["sabr_file_start_ms"] = json!(2400);
+        assert_eq!(call(&request)["sabr_file_segment"], second);
+        request["sabr_file_start_ms"] = json!(2399);
+        assert_eq!(
+            call(&request)["sabr_file_segment"],
+            json!({"itag":"313", "start_ms":0, "end_ms":2400})
+        );
+        request["sabr_startup"] = Value::Null;
+        let hls = call(&request);
+        assert!(hls.get("sabr_file_segment").is_none());
+        assert_eq!(hls["sabr_video_segment"]["start_ms"], 2000);
     }
 
     #[test]

@@ -212,6 +212,19 @@ fn segment_ranges_require_an_index_and_round_fractional_boundaries_inward() {
 }
 
 #[test]
+fn webm_range_keeps_fractional_cue_times_inside_the_correct_fragment() {
+    let mut video = track(313, "vp9");
+    let index = video
+        .parse_index(timed_init(&video, 1_000_000_000, 40_000_001, 59_999_999).data)
+        .unwrap();
+    video.webm_duration_ms = Some(100);
+    assert!(video.index.set(index).is_ok());
+    assert_eq!(video.segment_range(40), Some(0..41));
+    assert_eq!(video.segment_range(41), Some(41..100));
+    assert_eq!(video.segment_range(100), None);
+}
+
+#[test]
 fn resume_checks_each_track_on_its_own_timeline_and_reuses_complete_fragments() {
     let _deadline = deadline::scope(Some(0));
     let session = Session::new(&answer(), VIDEO_ID).unwrap();
@@ -382,6 +395,10 @@ fn small_cache_entries_evict_the_oldest_without_double_counting_duplicates() {
 }
 
 impl Session {
+    pub(crate) fn request_count(&self) -> u64 {
+        self.state.lock().unwrap().number
+    }
+
     // A delivery with HLS video, WebM video and two languages sharing an AAC itag.
     pub(crate) fn cached_pair_fixture(hls_fragment: u64) -> (Self, Arc<Track>, Arc<Track>) {
         let mut session = Session::new(&answer(), VIDEO_ID).unwrap();
@@ -394,8 +411,12 @@ impl Session {
         let mut vp9 = track(313, "vp9");
         vp9.webm_duration_ms = Some(5000);
         // Use an already parsed index. WebM cue parsing has its own fixtures.
-        let index = hls.parse_index(init(&hls).data).unwrap();
+        let index = hls
+            .parse_index(timed_init(&hls, 1000, 2400, 2600).data)
+            .unwrap();
         assert!(vp9.index.set(index).is_ok());
+        let mut unindexed = track(313, "other");
+        unindexed.webm_duration_ms = Some(5000);
         session
             .accept(
                 vec![
@@ -424,6 +445,7 @@ impl Session {
             default.clone(),
             selected,
             Arc::new(track(140, "lang=de")),
+            Arc::new(unindexed),
         ];
         (session, hls, default)
     }
@@ -441,7 +463,7 @@ fn separate_startup_keeps_the_exact_audio_and_both_first_reads_cached() {
             .prime_files(base, &video, url, &BTreeMap::new())
             .unwrap()
     };
-    assert_eq!(prime(&audio).unwrap(), "313");
+    assert_eq!(prime(&audio).unwrap().itag(), "313");
     let range = format!("bytes=0-{}", FIRST + SIZE - 1);
     for (id, sample) in [(0, 4), (2, 3)] {
         let mut data = Vec::new();

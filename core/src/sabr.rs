@@ -210,22 +210,34 @@ impl Track {
         cache().lock().ok()?.get(self.key, fragment.start)
     }
 
-    /// Use only an already accepted MP4 index. The half-open range starts
+    pub(crate) fn itag(&self) -> String {
+        self.id.itag.to_string()
+    }
+
+    /// Use only an already accepted index. The half-open range starts
     /// at the first whole millisecond in the fragment, unlike the tolerant
     /// cache check which can accept either neighbor at a rounded boundary.
     pub(crate) fn segment_range(&self, time_ms: i64) -> Option<std::ops::Range<i64>> {
-        if time_ms <= 0 || self.webm_duration_ms.is_some() {
+        if time_ms <= 0 {
             return None;
         }
         let index = self.index.get()?;
         let mut seconds = 0.0;
+        let mut end_ns = 0_u64;
         let mut start_ms = 0;
         for fragment in &index.fragments {
-            seconds += fragment.duration;
-            // Round the cumulative timeline at the playlist's microsecond
-            // precision before converting to milliseconds, avoiding drift.
-            let end_us = (seconds * 1_000_000.0).round() as u64;
-            let end_ms = end_us.div_ceil(1000) as i64;
+            let end_ms = if self.webm_duration_ms.is_some() {
+                // WebM cue differences are integral nanoseconds. Preserve
+                // sub-microsecond offsets at whole millisecond boundaries.
+                end_ns = end_ns.checked_add((fragment.duration * 1e9).round() as u64)?;
+                end_ns.div_ceil(1_000_000) as i64
+            } else {
+                // Round the cumulative timeline at the playlist's microsecond
+                // precision before converting to milliseconds, avoiding drift.
+                seconds += fragment.duration;
+                let end_us = (seconds * 1_000_000.0).round() as u64;
+                end_us.div_ceil(1000) as i64
+            };
             if time_ms < end_ms {
                 return Some(start_ms..end_ms);
             }

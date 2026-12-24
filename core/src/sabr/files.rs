@@ -4,6 +4,7 @@ use super::{Session, Track};
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::ops::Range;
+use std::sync::Arc;
 
 fn requested(header: &str, size: u64) -> Option<Range<u64>> {
     let (start, end) = header.strip_prefix("bytes=")?.split_once('-')?;
@@ -23,13 +24,12 @@ fn requested(header: &str, size: u64) -> Option<Range<u64>> {
 impl Session {
     /// The URLs only identify entries published by this delivery. Never fetch a hint.
     /// The file table contains WebM video and AAC audio, separate from the HLS ladder.
-    pub(crate) fn prime_files(
+    pub(crate) fn file_pair(
         &self,
         base: &str,
         video_url: &str,
         audio_url: &str,
-        n: &BTreeMap<String, String>,
-    ) -> Option<crate::error::Result<String>> {
+    ) -> Option<(&Track, &Arc<Track>)> {
         let file = |url: &str| {
             let id = url.rsplit_once('/')?.1.parse::<usize>().ok()?;
             let track = self.files.get(id)?;
@@ -40,11 +40,23 @@ impl Session {
         if video.webm_duration_ms.is_none() || audio.webm_duration_ms.is_some() {
             return None;
         }
+        Some((video, audio))
+    }
+
+    pub(crate) fn prime_files(
+        &self,
+        base: &str,
+        video_url: &str,
+        audio_url: &str,
+        n: &BTreeMap<String, String>,
+    ) -> Option<crate::error::Result<&Track>> {
+        let (video, audio) = self.file_pair(base, video_url, audio_url)?;
+        // mpv needs the beginning of both files even when resuming at a cue.
         Some(self.prime(video, audio, n, 0).map(|()| {
             if let Ok(mut paired) = video.paired_audio.lock() {
                 *paired = Some(audio.clone());
             }
-            video.id.itag.to_string()
+            video
         }))
     }
 
