@@ -273,6 +273,8 @@ fn fill_from_web_microformat_answer(answer: &Value, video_id: &str, record: &mut
             codecs: format.codecs.clone(),
             content: format.content.clone(),
             is_drc: false,
+            is_voice_boost: false,
+            loudness_lkfs: None,
             color_transfer: None,
             drm_families: Vec::new(),
             audio_track: None,
@@ -807,6 +809,8 @@ pub fn watch_page(html: &str, video_id: &str) -> Option<WatchPage> {
                 "video_only".into()
             },
             is_drc: false,
+            is_voice_boost: false,
+            loudness_lkfs: None,
             color_transfer: None,
             drm_families: Vec::new(),
             audio_track: None,

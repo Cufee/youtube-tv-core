@@ -379,6 +379,8 @@ mod tests {
             codecs: None,
             content: content.into(),
             is_drc: false,
+            is_voice_boost: false,
+            loudness_lkfs: None,
             color_transfer: None,
             drm_families: Vec::new(),
             audio_track: None,

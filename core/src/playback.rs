@@ -1,5 +1,6 @@
 use crate::chapters;
 use crate::error::{Error, Result};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -492,6 +493,12 @@ pub struct StreamFormat {
     pub content: String,
     #[serde(default)]
     pub is_drc: bool,
+    /// YouTube's Voice Boost copy of a track. It is offered to an account without an `isDrc` flag.
+    #[serde(default)]
+    pub is_voice_boost: bool,
+    /// The integrated loudness YouTube measured for this format's audio, in LKFS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loudness_lkfs: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color_transfer: Option<String>,
     #[serde(default)]
@@ -562,7 +569,7 @@ pub fn parse_player_with_id(value: &Value, fallback_id: Option<&str>) -> Result<
     };
     for (content, list) in lists {
         for raw in list.as_array().into_iter().flatten() {
-            let format = stream_format(raw, content);
+            let format = stream_format(raw, content, &value["playerConfig"]["audioConfig"]);
             if format.url.is_some() || format.cipher.is_some() {
                 formats.push(format);
             }
@@ -665,7 +672,7 @@ pub fn parse_player_with_id(value: &Value, fallback_id: Option<&str>) -> Result<
 }
 
 /// SABR adaptive tracks carry the same metadata as file formats, without per-track URLs.
-pub(crate) fn stream_format(format: &Value, content: &str) -> StreamFormat {
+pub(crate) fn stream_format(format: &Value, content: &str, audio_config: &Value) -> StreamFormat {
     let direct = format["url"].as_str();
     let cipher = cipher(&format["signatureCipher"]);
     let mime_type = format["mimeType"].as_str().unwrap_or("").to_string();
@@ -717,6 +724,12 @@ pub(crate) fn stream_format(format: &Value, content: &str) -> StreamFormat {
         codecs: codecs(&mime_type),
         content: content.to_string(),
         is_drc: format["isDrc"].as_bool().unwrap_or(false),
+        is_voice_boost: is_voice_boost(format),
+        loudness_lkfs: if content == "video_only" {
+            None
+        } else {
+            loudness(format, audio_config)
+        },
         color_transfer: format["colorInfo"]["transferCharacteristics"]
             .as_str()
             .map(str::to_string),
@@ -962,6 +975,30 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     era * 146_097 + doe - 719_468
+}
+
+/// `xtags` is base64 protobuf: repeated key and value pairs, here `vb` = `1`.
+fn is_voice_boost(format: &Value) -> bool {
+    format["xtags"]
+        .as_str()
+        .and_then(|tags| URL_SAFE_NO_PAD.decode(tags.trim_end_matches('=')).ok())
+        .is_some_and(|tags| tags.windows(7).any(|pair| pair == b"\x0a\x02vb\x12\x011"))
+}
+
+/// The format's own measurement, then the whole video's. `loudnessDb` is relative to YouTube's
+/// -14 LKFS target.
+fn loudness(format: &Value, audio_config: &Value) -> Option<f64> {
+    let absolute = "trackAbsoluteLoudnessLkfs";
+    let relative = "loudnessDb";
+    format[absolute]
+        .as_f64()
+        .or_else(|| audio_config[absolute].as_f64())
+        .or_else(|| {
+            format[relative]
+                .as_f64()
+                .or_else(|| audio_config[relative].as_f64())
+                .map(|db| db - 14.0)
+        })
 }
 
 fn audio_track(format: &Value) -> Option<AudioTrack> {

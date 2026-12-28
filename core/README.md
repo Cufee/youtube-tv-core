@@ -126,7 +126,8 @@ range-servable and stays out; a stream needs an absolute http(s) address, an ind
 init and media bytes after the index, and an answer with no complete video+audio pair keeps
 its own manifest. The answer also carries `delivery_max_height`, `delivery_max_fps` and
 `delivery_expires_at` (Unix seconds, the earlier of the source media expiry and the origin's
-30-minute idle lifetime). That value is the minimum lifetime, not a cap. A VOD with a known
+30-minute idle lifetime), and `delivery_audio`, the master's audio renditions as `{name, language,
+loudness_lkfs}`, the default first. The expiry is the minimum lifetime, not a cap. A VOD with a known
 source expiry is kept until that expiry, so a quality or language switch 31+ minutes into a
 long video still finds its playlist; when the answer carries no expiry, the delivery is kept
 while used within the last 30 minutes. Past the source media's expiry (or the idle limit with
@@ -153,7 +154,7 @@ Pass that `playback` with solved maps to `resolve` to get final addresses. Every
 parameter and path byte of an address is kept as YouTube sent it.
 
 `hls_master` offers every audio track with byte ranges as its own `EXT-X-MEDIA` rendition,
-the best (MP4, default, original, non-dubbed, non-DRC, then bitrate) marked `DEFAULT=YES`,
+the best (MP4, default, original, non-dubbed, non-DRC, no Voice Boost, then bitrate) marked `DEFAULT=YES`,
 and skips any format whose byte ranges are missing or inconsistent. A
 missing or non-positive duration is an error. Unknown optional attributes are omitted.
 
@@ -199,6 +200,9 @@ Direct formats include their URL, media type/codecs, dimensions, frame rate, bit
 bitrate, byte ranges, content length, approximate duration, audio sample rate/channels, DRC, color
 transfer, DRM families, and per-format expiry. Audio tracks include stable `id`, `language_code`,
 `label`, and separate `is_default`, `is_original`, `is_dubbed`, `is_descriptive`, and `is_drc` flags.
+Audio formats carry `is_drc`, `is_voice_boost` and `loudness_lkfs`: the integrated loudness YouTube
+measured, from the format, then the answer's `audioConfig`, then `loudnessDb` − 14. It is left out
+when YouTube gives none.
 Caption tracks include `id`, `language_code`, `label`, WebVTT `url`, and `is_auto_generated`.
 
 ## Control API

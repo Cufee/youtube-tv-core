@@ -55,6 +55,8 @@ struct Stream {
     is_original: bool,
     is_dubbed: bool,
     is_drc: bool,
+    is_voice_boost: bool,
+    loudness_lkfs: Option<f64>,
 }
 
 impl Stream {
@@ -267,34 +269,12 @@ impl Delivery {
 fn master_playlist(streams: &Streams, base: &str) -> String {
     let default_audio = &streams.audio[0];
     let mut text = String::from("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n");
-    let mut reserved = streams
-        .audio
-        .iter()
-        .map(|stream| audio_title(stream))
-        .collect::<BTreeSet<_>>();
-    let counts = streams.audio.iter().fold(HashMap::new(), |mut counts, stream| {
-        *counts.entry(audio_title(stream)).or_insert(0usize) += 1;
-        counts
-    });
-    let mut occurrences: HashMap<String, usize> = HashMap::new();
-    for (index, stream) in streams.audio.iter().enumerate() {
-        let base_title = audio_title(stream);
-        let title = if counts[&base_title] == 1 {
-            base_title.clone()
-        } else {
-            let occurrence = occurrences.entry(base_title.clone()).or_insert(1);
-            loop {
-                let candidate = format!("{base_title} ({occurrence})");
-                *occurrence += 1;
-                if reserved.insert(candidate.clone()) {
-                    break candidate;
-                }
-            }
-        };
+    let names = audio_names(&streams.audio);
+    for (index, (stream, (name, unique))) in streams.audio.iter().zip(&names).enumerate() {
         let mut attributes = vec![
             "TYPE=AUDIO".to_string(),
             format!("GROUP-ID=\"{AUDIO_GROUP}\""),
-            format!("NAME=\"{}\"", title.replace('"', "'")),
+            format!("NAME=\"{name}\""),
         ];
         if !stream.language.is_empty() {
             attributes.push(format!("LANGUAGE=\"{}\"", stream.language.replace('"', "'")));
@@ -305,7 +285,7 @@ fn master_playlist(streams: &Streams, base: &str) -> String {
         ));
         attributes.push(format!(
             "AUTOSELECT={}",
-            if counts[&base_title] == 1 || index == 0 {
+            if *unique || index == 0 {
                 "YES"
             } else {
                 "NO"
@@ -345,6 +325,51 @@ fn master_playlist(streams: &Streams, base: &str) -> String {
         ));
     }
     text
+}
+
+/// Each rendition's `NAME`, and whether no other rendition shares its title.
+fn audio_names(audio: &[Stream]) -> Vec<(String, bool)> {
+    let mut reserved = audio.iter().map(audio_title).collect::<BTreeSet<_>>();
+    let counts = audio.iter().fold(HashMap::new(), |mut counts, stream| {
+        *counts.entry(audio_title(stream)).or_insert(0usize) += 1;
+        counts
+    });
+    let mut occurrences: HashMap<String, usize> = HashMap::new();
+    audio
+        .iter()
+        .map(|stream| {
+            let base_title = audio_title(stream);
+            let unique = counts[&base_title] == 1;
+            let title = if unique {
+                base_title
+            } else {
+                let occurrence = occurrences.entry(base_title.clone()).or_insert(1);
+                loop {
+                    let candidate = format!("{base_title} ({occurrence})");
+                    *occurrence += 1;
+                    if reserved.insert(candidate.clone()) {
+                        break candidate;
+                    }
+                }
+            };
+            (title.replace('"', "'"), unique)
+        })
+        .collect()
+}
+
+/// The master's audio renditions by name, the default first, with the loudness YouTube measured.
+fn audio_renditions(audio: &[Stream]) -> serde_json::Value {
+    audio
+        .iter()
+        .zip(audio_names(audio))
+        .map(|(stream, (name, _))| {
+            serde_json::json!({
+                "name": name,
+                "language": stream.language,
+                "loudness_lkfs": stream.loudness_lkfs,
+            })
+        })
+        .collect()
 }
 
 fn audio_title(stream: &Stream) -> String {
@@ -468,8 +493,16 @@ fn rank_streams(
             stream.video_range.unwrap_or("SDR"),
         ))
     });
-    // The declared default track first, then the original, non-dubbed, non-DRC, then
-    // bitrate; one entry per language and label, the highest bitrate of that track.
+    rank_audio(&mut audio);
+    if video.is_empty() || audio.is_empty() {
+        return None;
+    }
+    Some((video, audio))
+}
+
+/// The declared default track first, then the original, non-dubbed, non-DRC, without Voice Boost, then
+/// bitrate; one entry per language and label, the best of that track.
+fn rank_audio(audio: &mut Vec<Stream>) {
     audio.sort_by(|left, right| {
         audio_rank(right).cmp(&audio_rank(left))
     });
@@ -482,19 +515,16 @@ fn rank_streams(
             stream.is_drc,
         ))
     });
-    if video.is_empty() || audio.is_empty() {
-        return None;
-    }
-    Some((video, audio))
 }
 
 /// Higher is preferred for the default audio track.
-fn audio_rank(stream: &Stream) -> (bool, bool, bool, bool, i64) {
+fn audio_rank(stream: &Stream) -> (bool, bool, bool, bool, bool, i64) {
     (
         stream.is_default,
         stream.is_original,
         !stream.is_dubbed,
         !stream.is_drc,
+        !stream.is_voice_boost,
         stream.bitrate.unwrap_or(0),
     )
 }
@@ -581,6 +611,8 @@ fn stream_metadata(format: &crate::innertube::StreamFormat) -> Option<Stream> {
         is_original: track.is_some_and(|track| track.is_original),
         is_dubbed: track.is_some_and(|track| track.is_dubbed),
         is_drc: format.is_drc,
+        is_voice_boost: format.is_voice_boost,
+        loudness_lkfs: format.loudness_lkfs,
     })
 }
 
@@ -934,7 +966,7 @@ pub(crate) fn attach_sabr(
         .as_array()
         .ok_or_else(unavailable)?
     {
-        let format = crate::playback::stream_format(raw, "");
+        let format = crate::playback::stream_format(raw, "", &answer["playerConfig"]["audioConfig"]);
         if !format.drm_families.is_empty() || raw["drmTrackType"].is_string() {
             continue;
         }
@@ -1020,6 +1052,7 @@ pub(crate) fn attach_sabr(
         playback.expires_at = Some(playback.expires_at.map_or(expiry, |old| old.min(expiry)));
     }
     playback.formats.clear();
+    let renditions = audio_renditions(&audio);
     let (url, height, fps, expires) = register(
         &playback,
         false,
@@ -1034,6 +1067,7 @@ pub(crate) fn attach_sabr(
         file["url"] = serde_json::json!(format!("{base}/files/{id}"));
     }
     publish(answer, av1, url, height, fps, expires);
+    answer["delivery_audio"] = renditions;
     answer["delivery_formats"] = serde_json::Value::Array(files);
     answer["delivery_transport"] = serde_json::json!("sabr");
     answer["delivery_n"] = serde_json::json!(challenges);
@@ -1311,6 +1345,15 @@ pub fn attach(answer: &mut serde_json::Value, av1: bool) {
         return;
     };
     publish(answer, av1, url, max_height, max_fps, expires_at);
+    // By metadata alone: a challenged answer's addresses are not known yet.
+    let mut audio = playback
+        .formats
+        .iter()
+        .filter(|format| format.content == "audio_only" && format.drm_families.is_empty())
+        .filter_map(stream_metadata)
+        .collect();
+    rank_audio(&mut audio);
+    answer["delivery_audio"] = audio_renditions(&audio);
 }
 
 fn publish(
@@ -1724,6 +1767,7 @@ pub(crate) mod tests {
         german.audio_track = Some(serde_json::from_value(serde_json::json!({
             "id": "de.4", "language_code": "de", "label": "German", "is_default": false,
         })).unwrap());
+        german.loudness_lkfs = Some(-19.5);
         let mut english = format("140", "audio_only", "audio/mp4; codecs=\"mp4a.40.2\"", None, "https://x/140en");
         english.audio_track = Some(serde_json::from_value(serde_json::json!({
             "id": "en.4", "language_code": "en", "label": "English", "is_default": true,
@@ -1734,6 +1778,13 @@ pub(crate) mod tests {
         assert_eq!(audio.len(), 2);
         assert_eq!(audio[0].language, "en", "the default track is first");
         assert_eq!(audio[1].language, "de");
+        assert_eq!(
+            audio_renditions(&audio),
+            serde_json::json!([
+                {"name": "English", "language": "en", "loudness_lkfs": null},
+                {"name": "German", "language": "de", "loudness_lkfs": -19.5},
+            ])
+        );
         let master = master_playlist(&Streams { video, audio }, "http://o");
         assert!(master.contains("NAME=\"English\""), "{master}");
         assert!(master.contains("NAME=\"German\""), "{master}");
@@ -1743,6 +1794,35 @@ pub(crate) mod tests {
         // The default track is the only DEFAULT=YES and both tracks autoselect.
         assert_eq!(master.matches("DEFAULT=YES").count(), 1);
         assert_eq!(master.matches("AUTOSELECT=YES").count(), 2);
+    }
+
+    #[test]
+    fn the_plain_track_wins_over_its_louder_copies() {
+        // A signed-in answer: the same track plain, compressed and voice boosted.
+        let formats = [
+            (131_009, "CggKA2RyYxIBMQ", true, -16.57),
+            (131_025, "CgcKAnZiEgEx", false, -14.2),
+            (131_002, "", false, -19.8),
+        ]
+        .map(|(bitrate, xtags, drc, loudness)| {
+            serde_json::json!({
+                "itag": 140, "url": format!("https://x/{bitrate}"), "bitrate": bitrate,
+                "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "contentLength": "10000000",
+                "initRange": {"start": "0", "end": "699"},
+                "indexRange": {"start": "700", "end": "1699"},
+                "xtags": xtags, "isDrc": drc, "trackAbsoluteLoudnessLkfs": loudness,
+            })
+        });
+        let mut playback = crate::playback::parse_player(&serde_json::json!({
+            "playabilityStatus": {"status": "OK"},
+            "videoDetails": {"videoId": "v", "lengthSeconds": "60"},
+            "streamingData": {"adaptiveFormats": formats},
+        }))
+        .unwrap();
+        playback.formats.push(format("137", "video_only", "video/mp4; codecs=\"avc1.640028\"", Some(1080), "https://x/137"));
+        let (_, audio) = choose_streams(&playback, true).expect("streams");
+        let heard = audio.iter().map(|stream| stream.loudness_lkfs).collect::<Vec<_>>();
+        assert_eq!(heard, [Some(-19.8), Some(-16.57)]);
     }
 
     #[test]
@@ -1768,6 +1848,8 @@ pub(crate) mod tests {
             is_original: false,
             is_dubbed: false,
             is_drc: false,
+            is_voice_boost: false,
+            loudness_lkfs: None,
         };
         let text = media_playlist(&stream, None, 600.0);
         assert!(text.contains("#EXT-X-MAP:URI=\"https://v.example/137\",BYTERANGE=\"700@0\""), "{text}");
@@ -1794,6 +1876,7 @@ pub(crate) mod tests {
         let url = answer["delivery_manifest_url"].as_str().expect("delivery url");
         assert!(url.starts_with("http://127.0.0.1:"), "{url}");
         assert_eq!(answer["delivery_max_height"], 1080);
+        assert_eq!(answer["delivery_audio"], serde_json::json!([{"name": "Default", "language": "", "loudness_lkfs": null}]));
         assert_eq!(answer["delivery_max_fps"], 30.0);
         // The expiry is the earlier of the source media expiry (4e9) and the origin's idle
         // lifetime from now, so it is the idle limit here.

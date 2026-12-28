@@ -171,7 +171,7 @@ fn parse_range(raw: &str) -> Option<(i64, i64)> {
 /// Every video stream is included unless `options.codecs` excludes its codec; one whose byte
 /// ranges are missing or inconsistent is skipped. Every audio track with byte ranges is its
 /// own rendition; the default is the best match for `options.preferred_languages`, then the
-/// declared default, original, non-dubbed, non-DRC track, then the highest bitrate. A format
+/// declared default, original, non-dubbed, non-DRC track without Voice Boost, then the highest bitrate. A format
 /// with no byte ranges or DRM is skipped.
 pub fn master(playback: &Playback) -> Result<HlsPlaylist> {
     master_with(playback, &HlsOptions::default())
@@ -418,8 +418,8 @@ pub fn master_with(playback: &Playback, options: &HlsOptions) -> Result<HlsPlayl
 }
 
 /// Higher is preferred: an MP4 audio track, then default, original, non-dubbed, non-DRC,
-/// then bitrate.
-fn audio_rank(format: &StreamFormat) -> (bool, bool, bool, bool, bool, i64) {
+/// without Voice Boost, then bitrate.
+fn audio_rank(format: &StreamFormat) -> (bool, bool, bool, bool, bool, bool, i64) {
     let track = format.audio_track.as_ref();
     let is_default = track.is_some_and(|track| track.is_default);
     let is_original = track.is_some_and(|track| track.is_original);
@@ -430,6 +430,7 @@ fn audio_rank(format: &StreamFormat) -> (bool, bool, bool, bool, bool, i64) {
         is_original,
         !is_dubbed,
         !format.is_drc,
+        !format.is_voice_boost,
         format.bitrate.unwrap_or(0),
     )
 }

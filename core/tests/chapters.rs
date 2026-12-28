@@ -266,3 +266,23 @@ fn direct_format_audio_expiry_and_caption_fields_are_preserved() {
         "https://example.invalid/timedtext?lang=en&fmt=vtt"
     );
 }
+
+#[test]
+fn a_format_carries_its_own_loudness_before_the_videos() {
+    let loudness = |format: Value, config: Value| {
+        let mut player = structured_player();
+        let fields = player["streamingData"]["adaptiveFormats"][0].as_object_mut().unwrap();
+        fields.extend(format.as_object().unwrap().clone());
+        player["playerConfig"] = json!({"audioConfig": config});
+        parse_player(&player).unwrap().formats[0].loudness_lkfs
+    };
+    let video = json!({"trackAbsoluteLoudnessLkfs": -20.0, "loudnessDb": -6.0});
+    assert_eq!(
+        loudness(json!({"trackAbsoluteLoudnessLkfs": -13.01, "loudnessDb": 0.98}), video.clone()),
+        Some(-13.01)
+    );
+    assert_eq!(loudness(json!({"loudnessDb": 0.98}), video), Some(-20.0));
+    assert_eq!(loudness(json!({"loudnessDb": 1.5}), json!({"loudnessDb": -6.0})), Some(-12.5));
+    assert_eq!(loudness(json!({}), json!({"loudnessDb": -6.0})), Some(-20.0));
+    assert_eq!(loudness(json!({}), json!({})), None);
+}
