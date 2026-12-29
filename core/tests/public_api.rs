@@ -2811,6 +2811,24 @@ fn channel_names_counts_and_dates_keep_their_places() {
         "1.9M",
         "2w ago",
     );
+    // A film's service, genre and year, and an episode's number and title, aren't names of a shared video.
+    let facts = |facts: &[&str]| {
+        let mut line = vec![text(facts[0])];
+        for fact in &facts[1..] {
+            line.extend([space(), text(fact)]);
+        }
+        let card = tile(vec![line, vec![badge("Free with ads"), badge("TV-14")]]);
+        (card["channel_title"].clone(), card["published_label"].clone())
+    };
+    assert_eq!(
+        facts(&["HBO Max", "Crime", "2019"]),
+        (json!("HBO Max • Crime"), json!("2019"))
+    );
+    assert_eq!(facts(&["Drama", "2002"]), (json!("Drama"), json!("2002")));
+    assert_eq!(
+        facts(&["HBO Max", "S1 E1", "Yogurt Shop/Pizzeria"]),
+        (json!("HBO Max • S1 E1 • Yogurt Shop/Pizzeria"), Value::Null)
+    );
     // Signed-in Home sends all the names as plain text, without their IDs.
     check(
         tile(vec![

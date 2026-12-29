@@ -311,6 +311,7 @@ fn tile(tile: &Value) -> Option<Card> {
         let mut label = String::new();
         let mut described = String::new();
         let mut after_icon = false;
+        let mut after_gap = false;
         for item in line["lineRenderer"]["items"]
             .as_array()
             .into_iter()
@@ -332,7 +333,8 @@ fn tile(tile: &Value) -> Option<Card> {
                     }
                 }
                 text => {
-                    info.add_label(&label, &described, after_icon, index == 0);
+                    info.add_label(&label, &described, after_icon, index == 0, after_gap);
+                    after_gap = text.as_deref().is_some_and(|text| text.trim().is_empty());
                     // The space after an icon doesn't part it from its count.
                     after_icon = !renderer["icon"].is_null() || (after_icon && label.is_empty());
                     label.clear();
@@ -343,7 +345,7 @@ fn tile(tile: &Value) -> Option<Card> {
                 }
             }
         }
-        info.add_label(&label, &described, after_icon, index == 0);
+        info.add_label(&label, &described, after_icon, index == 0, after_gap);
     }
     let resume_percent = overlays.iter().find_map(|overlay| {
         overlay["thumbnailOverlayResumePlaybackRenderer"]["percentDurationWatched"].as_i64()
@@ -451,7 +453,7 @@ fn lockup(lockup: &Value) -> Option<Card> {
             let described = part["accessibilityLabel"].as_str().unwrap_or_default();
             let icon = !part["leadingIcon"].is_null();
             let may_name = row == 0 || info.names.is_empty();
-            info.add_label(text, described, icon, may_name);
+            info.add_label(text, described, icon, may_name, false);
         } else {
             info.add_channel(text, part);
         }
@@ -845,14 +847,25 @@ impl Info {
     }
 
     /// Text that links to nothing. Only one that reads as a count or a date is taken for it.
-    fn add_label(&mut self, text: &str, described: &str, after_icon: bool, may_name: bool) {
+    /// After a gap it goes on with what a film or an episode says: "HBO Max • Crime", "S1 E1 • Pilot".
+    fn add_label(
+        &mut self,
+        text: &str,
+        described: &str,
+        after_icon: bool,
+        may_name: bool,
+        after_gap: bool,
+    ) {
         let text = text.trim();
         if is_view_count(text) || is_view_count(described) || (after_icon && is_count(text)) {
             self.view_count.get_or_insert_with(|| text.to_string());
         } else if looks_like_date(text) && !(may_name && self.names.is_empty() && may_be_name(text)) {
             self.published.get_or_insert_with(|| text.to_string());
-        } else if may_name && !matches!(text, "and" | "&" | ",") {
-            self.add_name(text);
+        } else if may_name && !text.is_empty() && !matches!(text, "and" | "&" | ",") {
+            match self.names.last_mut() {
+                Some(said) if after_gap => *said += &format!(" • {text}"),
+                _ => self.add_name(text),
+            }
         }
     }
 }
