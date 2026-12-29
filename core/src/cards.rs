@@ -3,6 +3,7 @@
 
 use crate::chapters::thumbnails;
 use crate::chapters::thumbnails as chapters_thumbnails;
+use crate::metadata::collect_descendants;
 use crate::playback::{ContentKind, Thumbnail, text_or_str};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -306,57 +307,52 @@ fn tile(tile: &Value) -> Option<Card> {
         .flatten()
         .enumerate()
     {
+        // Icons and dots separate the labels, which may themselves be split into items.
+        let mut label = String::new();
+        let mut described = String::new();
+        let mut after_icon = false;
         for item in line["lineRenderer"]["items"]
             .as_array()
             .into_iter()
             .flatten()
         {
             let renderer = &item["lineItemRenderer"];
-            if let Some(label) = renderer["badge"]["metadataBadgeRenderer"]["label"].as_str() {
-                info.badges.push(label.to_string());
+            if let Some(badge) = renderer["badge"]["metadataBadgeRenderer"]["label"].as_str() {
+                info.badges.push(badge.to_string());
             }
-            let runs = renderer["text"]["runs"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default();
-            if let Some(channel) = runs
-                .iter()
-                .find(|run| !run["navigationEndpoint"]["browseEndpoint"]["browseId"].is_null())
-            {
-                info.close_label(index);
-                info.channel_id = channel["navigationEndpoint"]["browseEndpoint"]["browseId"]
-                    .as_str()
-                    .map(str::to_string);
-                info.channel_title = channel["text"].as_str().map(str::to_string);
-                continue;
-            }
-            let text = if runs.is_empty() {
-                renderer["text"]["simpleText"].as_str().map(str::to_string)
-            } else {
-                Some(
-                    runs.iter()
-                        .filter_map(|run| run["text"].as_str())
-                        .collect::<String>(),
-                )
-            };
+            let text = text_or_str(&renderer["text"]);
+            let linked = !linked_channels(&renderer["text"]).is_empty();
             match text {
-                Some(text) if !text.trim().is_empty() && text.trim() != "•" => {
-                    info.label.push_str(&text)
+                Some(text) if !linked && !text.trim().is_empty() && text.trim() != "•" => {
+                    label.push_str(&text);
+                    if let Some(words) =
+                        renderer["text"]["accessibility"]["accessibilityData"]["label"].as_str()
+                    {
+                        described.push_str(words);
+                    }
                 }
-                _ => info.close_label(index),
+                text => {
+                    info.add_label(&label, &described, after_icon, index == 0);
+                    // The space after an icon doesn't part it from its count.
+                    after_icon = !renderer["icon"].is_null() || (after_icon && label.is_empty());
+                    label.clear();
+                    described.clear();
+                    if let (true, Some(text)) = (linked, text) {
+                        info.add_channel(&text, &renderer["text"]);
+                    }
+                }
             }
         }
-        info.close_label(index);
+        info.add_label(&label, &described, after_icon, index == 0);
     }
-    info.finish();
     let resume_percent = overlays.iter().find_map(|overlay| {
         overlay["thumbnailOverlayResumePlaybackRenderer"]["percentDurationWatched"].as_i64()
     });
     Some(Card {
         id: id.to_string(),
         title: text_or_str(&metadata["title"]),
+        channel_title: info.channel_title(),
         channel_id: info.channel_id,
-        channel_title: info.channel_title,
         owner_avatar: None,
         duration_seconds: if style == Some("DEFAULT") {
             status
@@ -436,57 +432,39 @@ fn lockup(lockup: &Value) -> Option<Card> {
         .filter_map(|badge| badge["text"].as_str())
         .find_map(parse_duration);
     let mut info = Info::default();
-    for part in metadata["metadata"]["contentMetadataViewModel"]["metadataRows"]
+    for (row, part) in metadata["metadata"]["contentMetadataViewModel"]["metadataRows"]
         .as_array()
         .into_iter()
         .flatten()
-        .flat_map(|row| row["metadataParts"].as_array().into_iter().flatten())
+        .enumerate()
+        .flat_map(|(index, row)| {
+            let parts = row["metadataParts"].as_array().into_iter().flatten();
+            parts.map(move |part| (index, part))
+        })
     {
         let Some(text) = part["text"]["content"].as_str() else {
             continue;
         };
-        let described = part["accessibilityLabel"]
-            .as_str()
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        // A part that opens a channel is the channel. A view count and an age ("5 minutes
-        // ago") are not the channel, even when the card has no channel part at all, as on a
-        // channel's own uploads page.
-        let channel_id = first_descendant(part, "browseEndpoint")
-            .and_then(|endpoint| endpoint["browseId"].as_str())
-            .filter(|id| is_channel_id(id))
-            .map(str::to_string);
         // A part that opens a channel is the channel, whatever its text says: "Tech Reviews"
         // is a name, not a view count.
-        if channel_id.is_some() {
-            if info.channel_title.is_none() {
-                info.channel_title = Some(text.to_string());
-                info.channel_id = channel_id;
-            }
-        } else if info.view_count.is_none()
-            && (is_view_count(text) || described.contains("view") || described.contains("watching"))
-        {
-            info.view_count = Some(text.to_string());
-        } else if looks_like_age(text) {
-            if info.published.is_none() {
-                info.published = Some(text.to_string());
-            }
-        } else if info.channel_title.is_none() {
-            info.channel_title = Some(text.to_string());
-            info.channel_id = channel_id;
-        } else if info.published.is_none() {
-            info.published = Some(text.to_string());
+        if linked_channels(part).is_empty() {
+            let described = part["accessibilityLabel"].as_str().unwrap_or_default();
+            let icon = !part["leadingIcon"].is_null();
+            let may_name = row == 0 || info.names.is_empty();
+            info.add_label(text, described, icon, may_name);
+        } else {
+            info.add_channel(text, part);
         }
     }
     let avatar = owner_avatar(&metadata["image"]);
     if info.channel_id.is_none() {
-        info.channel_id = avatar_channel_id(&metadata["image"]);
+        info.channel_id = channel_id_in(&metadata["image"]);
     }
     Some(Card {
         id: id.to_string(),
         title: text_or_str(&metadata["title"]),
+        channel_title: info.channel_title(),
         channel_id: info.channel_id,
-        channel_title: info.channel_title,
         owner_avatar: avatar.map(|avatar| avatar.0),
         duration_seconds: if live || upcoming { None } else { duration },
         thumbnails: thumbnails(sources),
@@ -622,10 +600,8 @@ fn video(node: &Value) -> Option<Card> {
 /// label. A card with no signal stays unknown.
 fn video_card(node: &Value) -> Option<Card> {
     let id = node["videoId"].as_str()?;
-    let mut info = Info {
-        channel_title: text_or_str(&node["bylineText"]),
-        ..Info::default()
-    };
+    let byline = text_or_str(&node["bylineText"]);
+    let mut info = Info::default();
     if let Some(label) = text_or_str(&node["metadataText"]) {
         if is_view_count(&label) {
             info.view_count = Some(label);
@@ -659,8 +635,8 @@ fn video_card(node: &Value) -> Option<Card> {
         .or_else(|| owner(&node["shortBylineText"]))
         .or_else(|| owner(&node["longBylineText"]));
     let (channel_id, channel_title) = match owner {
-        Some((id, title)) => (id, title.or_else(|| info.channel_title.clone())),
-        None => (None, info.channel_title.clone()),
+        Some((id, title)) => (id, title.or(byline)),
+        None => (None, byline),
     };
     let thumbnail_owner =
         &node["channelThumbnailSupportedRenderers"]["channelThumbnailWithLinkRenderer"];
@@ -699,7 +675,9 @@ fn owner(byline: &Value) -> Option<(Option<String>, Option<String>)> {
     if runs.is_empty() {
         return None;
     }
-    let title = text_or_str(byline);
+    let channels = linked_channels(byline);
+    let title = joined(channels.iter().filter_map(|channel| channel.1.clone()))
+        .or_else(|| text_or_str(byline));
     let id = runs
         .iter()
         .rev()
@@ -708,13 +686,33 @@ fn owner(byline: &Value) -> Option<(Option<String>, Option<String>)> {
                 .as_str()
                 .map(str::to_string)
         })
-        .or_else(|| {
-            first_descendant(byline, "browseEndpoint")
-                .and_then(|endpoint| endpoint["browseId"].as_str())
-                .filter(|id| is_channel_id(id))
-                .map(str::to_string)
-        });
+        .or_else(|| channels.into_iter().next().map(|channel| channel.0));
     Some((id, title))
+}
+
+/// The channels a text links to, the uploader first. The names of a shared video open a list of
+/// its channels, which has every name where the text may end in "and 2 more".
+fn linked_channels(node: &Value) -> Vec<(String, Option<String>)> {
+    let mut listed = Vec::new();
+    collect_descendants(node, "listItemViewModel", &mut |item| {
+        if let (Some(id), Some(name)) = (channel_id_in(item), item["title"]["content"].as_str()) {
+            listed.push((id, Some(name.trim().to_string())));
+        }
+    });
+    if listed.is_empty() {
+        listed.extend(channel_id_in(node).map(|id| (id, None)));
+    }
+    listed
+}
+
+/// "A", "A and B" or "A, B and C".
+fn joined(names: impl Iterator<Item = String>) -> Option<String> {
+    let mut names = names.collect::<Vec<_>>();
+    let last = names.pop()?;
+    if names.is_empty() {
+        return Some(last);
+    }
+    Some(format!("{} and {last}", names.join(", ")))
 }
 
 /// An owner's avatar and channel id from a decorated avatar, avatar view model or thumbnail
@@ -740,10 +738,10 @@ fn owner_avatar(value: &Value) -> Option<(Thumbnail, Option<String>)> {
                     .saturating_mul(thumbnail.height.unwrap_or(0))
             })
     })?;
-    Some((image, avatar_channel_id(value)))
+    Some((image, channel_id_in(value)))
 }
 
-fn avatar_channel_id(value: &Value) -> Option<String> {
+fn channel_id_in(value: &Value) -> Option<String> {
     first_descendant(value, "browseEndpoint")
         .and_then(|endpoint| endpoint["browseId"].as_str())
         .filter(|id| is_channel_id(id))
@@ -751,40 +749,9 @@ fn avatar_channel_id(value: &Value) -> Option<String> {
 }
 
 fn movie(node: &Value) -> Option<Card> {
-    let id = node["videoId"].as_str()?;
-    let byline = &node["shortBylineText"];
     Some(Card {
-        id: id.to_string(),
-        title: text_or_str(&node["title"]),
-        channel_id: byline["runs"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|run| run["navigationEndpoint"]["browseEndpoint"]["browseId"].as_str())
-            .next_back()
-            .map(str::to_string),
-        channel_title: text_or_str(byline),
-        owner_avatar: None,
-        duration_seconds: text_or_str(&node["lengthText"]).and_then(|text| parse_duration(&text)),
-        thumbnails: thumbnails(&node["thumbnail"]["thumbnails"]),
-        view_count_label: None,
-        published_label: None,
-        resume_percent: None,
         content_kind: ContentKind::new("movie", "movie_renderer"),
-        content_type: None,
-        is_playable: node["isPlayable"].as_bool(),
-        access: access::classify(node, id),
-        badge_labels: node["badges"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|badge| {
-                badge["metadataBadgeRenderer"]["label"]
-                    .as_str()
-                    .map(str::to_string)
-            })
-            .collect(),
-        shelf: None,
+        ..video(node)?
     })
 }
 
@@ -848,66 +815,125 @@ fn shorts(node: &Value, key: &str) -> Option<Card> {
     })
 }
 
+/// What the text lines under a card's title say.
 #[derive(Default)]
 struct Info {
     channel_id: Option<String>,
-    channel_title: Option<String>,
+    names: Vec<String>,
     view_count: Option<String>,
     published: Option<String>,
-    labels: Vec<String>,
-    label: String,
     badges: Vec<String>,
 }
 
 impl Info {
-    fn close_label(&mut self, index: usize) {
-        let text = self.label.trim().to_string();
-        self.label.clear();
-        if text.is_empty() {
-            return;
-        }
-        if index == 0 && self.channel_title.is_none() {
-            self.channel_title = Some(text);
-        } else {
-            self.labels.push(text);
+    fn channel_title(&self) -> Option<String> {
+        joined(self.names.iter().cloned())
+    }
+
+    fn add_name(&mut self, name: &str) {
+        let name = name.trim();
+        if !name.is_empty() && !self.names.iter().any(|known| known == name) {
+            self.names.push(name.to_string());
         }
     }
-    fn finish(&mut self) {
-        let meaningful = self
-            .labels
-            .iter()
-            .filter(|label| !label.is_empty() && *label != "•")
-            .cloned()
-            .collect::<Vec<_>>();
-        if let Some(views) = meaningful.iter().find(|label| is_view_count(label)) {
-            self.view_count = Some(views.clone());
-            self.published = meaningful.iter().find(|label| *label != views).cloned();
-        } else if meaningful.len() >= 2 {
-            self.view_count = Some(meaningful[0].clone());
-            self.published = Some(meaningful[1].clone());
-        } else {
-            self.published = meaningful.first().cloned();
+
+    fn add_channel(&mut self, text: &str, node: &Value) {
+        for (id, name) in linked_channels(node) {
+            self.channel_id.get_or_insert(id);
+            self.add_name(name.as_deref().unwrap_or(text));
+        }
+    }
+
+    /// Text that links to nothing. Only one that reads as a count or a date is taken for it.
+    fn add_label(&mut self, text: &str, described: &str, after_icon: bool, may_name: bool) {
+        let text = text.trim();
+        if is_view_count(text) || is_view_count(described) || (after_icon && is_count(text)) {
+            self.view_count.get_or_insert_with(|| text.to_string());
+        } else if looks_like_date(text) && !(may_name && self.names.is_empty() && may_be_name(text)) {
+            self.published.get_or_insert_with(|| text.to_string());
+        } else if may_name && !matches!(text, "and" | "&" | ",") {
+            self.add_name(text);
         }
     }
 }
 
-/// A relative age or broadcast label such as "5 minutes ago", "1 day ago", "Streamed 2
-/// days ago" or "Premiered 3 hours ago". Such a part is never a channel name.
-fn looks_like_age(text: &str) -> bool {
+/// "TODAY" is also a channel, as "2020" could be.
+fn may_be_name(text: &str) -> bool {
+    !text.contains([' ', '/'])
+}
+
+/// "5 minutes ago", "Streamed 2 days ago", "Premieres tomorrow", "Dec 30, 2026", "12/30/26" or a
+/// movie's year.
+fn looks_like_date(text: &str) -> bool {
+    const MONTHS: [&str; 12] = [
+        "january",
+        "february",
+        "march",
+        "april",
+        "may",
+        "june",
+        "july",
+        "august",
+        "september",
+        "october",
+        "november",
+        "december",
+    ];
     let lowered = text.trim().to_ascii_lowercase();
-    lowered.ends_with(" ago")
-        || lowered.starts_with("streamed ")
-        || lowered.starts_with("premiered ")
-        || lowered == "just now"
+    if lowered.ends_with(" ago")
+        || matches!(
+            lowered.as_str(),
+            "just now" | "today" | "yesterday" | "tomorrow"
+        )
+        || ["streamed ", "premiered ", "premieres ", "scheduled for "]
+            .iter()
+            .any(|start| lowered.starts_with(start))
+    {
+        return true;
+    }
+    let words = lowered
+        .split([' ', ',', '.', '/'])
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>();
+    let number = |word: &str| word.len() <= 2 && word.bytes().all(|byte| byte.is_ascii_digit());
+    let year = |word: &str| {
+        word.len() == 4
+            && (word.starts_with("19") || word.starts_with("20"))
+            && word.bytes().all(|byte| byte.is_ascii_digit())
+    };
+    let month = |word: &str| word.len() >= 3 && MONTHS.iter().any(|month| month.starts_with(word));
+    match words.as_slice() {
+        [only] => year(only),
+        [a, b] => (month(a) && number(b)) || (number(a) && month(b)),
+        [a, b, c] => {
+            (month(a) && number(b) && year(c))
+                || (number(a) && month(b) && year(c))
+                || (lowered.contains('/') && number(a) && number(b) && (number(c) || year(c)))
+        }
+        _ => false,
+    }
 }
 
 fn is_watching(label: &str) -> bool {
     label.to_ascii_lowercase().contains("watching")
 }
 
+/// "1.2M views", "802 thousand views", "No views" or "7.6K watching", but not "Tech Reviews".
 fn is_view_count(label: &str) -> bool {
-    let lowered = label.to_ascii_lowercase();
-    lowered.contains("view") || lowered.contains("watching")
+    let lowered = label.trim().to_ascii_lowercase();
+    (lowered.starts_with("no ") || lowered.starts_with(|first: char| first.is_ascii_digit()))
+        && lowered
+            .split_whitespace()
+            .any(|word| matches!(word, "view" | "views" | "watching" | "waiting"))
+}
+
+/// A bare count such as "802K".
+fn is_count(label: &str) -> bool {
+    label.starts_with(|first: char| first.is_ascii_digit())
+        && label
+            .trim_end_matches(['K', 'M', 'B'])
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || byte == b'.' || byte == b',')
 }
 
 /// Parses `1:02:03`, `2:03` or `1 hour, 34 minutes` into seconds.

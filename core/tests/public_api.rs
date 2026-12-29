@@ -2716,6 +2716,169 @@ fn lockup_metadata_age_is_not_an_uploader() {
     assert_eq!(card["published_label"], "5 minutes ago");
 }
 
+/// Tile and lockup lines as YouTube TV sent them on 2026-12-28, without their tracking and images.
+#[test]
+fn channel_names_counts_and_dates_keep_their_places() {
+    let run = |text: &str, endpoint: Value| json!({"lineItemRenderer": {"text": {"runs": [{"text": text, "navigationEndpoint": endpoint}]}}});
+    let text = |text: &str| json!({"lineItemRenderer": {"text": {"simpleText": text}}});
+    let icon = json!({"lineItemRenderer": {"icon": {"iconType": "VISIBILITY"}}});
+    let badge = |label: &str| json!({"lineItemRenderer": {"badge": {"metadataBadgeRenderer": {"label": label}}}});
+    let opens = |id: &str| json!({"browseEndpoint": {"browseId": id}});
+    let sheet = |channels: &[(&str, &str)]| {
+        let items = channels
+            .iter()
+            .map(|(name, id)| {
+                json!({"listItemViewModel": {"title": {"content": name}, "rendererContext":
+                    {"commandContext": {"onTap": {"innertubeCommand": opens(id)}}}}})
+            })
+            .collect::<Vec<_>>();
+        json!({"showSheetCommand": {"panelLoadingStrategy": {"inlineContent":
+            {"sheetViewModel": {"content": {"listViewModel": {"listItems": items}}}}}}})
+    };
+    let card = |renderer: Value| {
+        call(json!({"type": "parse_cards", "json": renderer}))["result"][0].clone()
+    };
+    let tile = |lines: Vec<Vec<Value>>| {
+        let lines = lines
+            .into_iter()
+            .map(|items| json!({"lineRenderer": {"items": items}}))
+            .collect::<Vec<_>>();
+        card(
+            json!({"tileRenderer": {"contentType": "TILE_CONTENT_TYPE_VIDEO", "contentId": "fixture_001",
+            "metadata": {"tileMetadataRenderer": {"title": {"simpleText": "Title"}, "lines": lines}}}}),
+        )
+    };
+    let lockup = |rows: Value| {
+        card(
+            json!({"lockupViewModel": {"contentType": "LOCKUP_CONTENT_TYPE_VIDEO", "contentId": "fixture_001",
+            "metadata": {"lockupMetadataViewModel": {"title": {"content": "Title"},
+                "metadata": {"contentMetadataViewModel": {"metadataRows": rows}}}}}}),
+        )
+    };
+    let check = |card: Value, name: Option<&str>, id: Option<&str>, views: &str, date: &str| {
+        assert_eq!(card["channel_title"].as_str(), name, "{card}");
+        assert_eq!(card["channel_id"].as_str(), id, "{card}");
+        assert_eq!(card["view_count_label"].as_str(), Some(views), "{card}");
+        assert_eq!(card["published_label"].as_str(), Some(date), "{card}");
+    };
+    let (memory, life, podcast) = (
+        "UCzWnSedVeqUyze_R6M5BqwA",
+        "UCZHhuQpPp8hZJd3rNCXjbiw",
+        "UC2ohDbbkpfngjaeV7TBHRcg",
+    );
+
+    // On a channel's own page the first line has no channel, only its count and date.
+    let own = vec![
+        badge("4K"),
+        badge("CC"),
+        text("46M views"),
+        text("•"),
+        text("5 years ago"),
+    ];
+    check(tile(vec![own]), None, None, "46M views", "5 years ago");
+
+    let space = || text(" \u{a0} ");
+    let compact = |channel: Value| {
+        vec![
+            channel,
+            space(),
+            icon.clone(),
+            text("1.9M"),
+            space(),
+            text("2w ago"),
+        ]
+    };
+    check(
+        tile(vec![
+            compact(run("Good Work", opens(memory))),
+            vec![badge("New")],
+        ]),
+        Some("Good Work"),
+        Some(memory),
+        "1.9M",
+        "2w ago",
+    );
+    // YouTube shortens a longer list of names. The sheet they open has them all, the uploader first.
+    let shared = sheet(&[
+        ("Core Memory ", memory),
+        ("LIFE Magazine", life),
+        ("Core Memory Podcast", podcast),
+    ]);
+    check(
+        tile(vec![compact(run("Core Memory  and 2 more", shared))]),
+        Some("Core Memory, LIFE Magazine and Core Memory Podcast"),
+        Some(memory),
+        "1.9M",
+        "2w ago",
+    );
+    // Signed-in Home sends all the names as plain text, without their IDs.
+    check(
+        tile(vec![
+            vec![run("Quantum Makers and Montana Haven", Value::Null)],
+            vec![text("20M views"), text("•"), text("2 months ago")],
+        ]),
+        Some("Quantum Makers and Montana Haven"),
+        None,
+        "20M views",
+        "2 months ago",
+    );
+    // Names in items of their own, which must not end up as the count or the date.
+    check(
+        tile(vec![
+            vec![
+                run("Tech Reviews", opens(life)),
+                text(" and "),
+                run("Core Memory", opens(memory)),
+            ],
+            vec![text("832K views"), text("•"), text("6 days ago")],
+        ]),
+        Some("Tech Reviews and Core Memory"),
+        Some(life),
+        "832K views",
+        "6 days ago",
+    );
+    check(
+        lockup(json!([
+            {"metadataParts": [{"text": {"content": "Red Bull and Max Verstappen"}}]},
+            {"metadataParts": [{"text": {"content": "26M"}, "accessibilityLabel": "26 million views"}, {"text": {"content": "2mo ago"}}]}
+        ])),
+        Some("Red Bull and Max Verstappen"),
+        None,
+        "26M",
+        "2mo ago",
+    );
+    check(
+        lockup(json!([{"metadataParts": [
+            {"text": {"content": "Red Bull"}}, {"text": {"content": "Max Verstappen"}},
+            {"text": {"content": "26M views"}}, {"text": {"content": "Dec 30, 2026"}}
+        ]}])),
+        Some("Red Bull and Max Verstappen"),
+        None,
+        "26M views",
+        "Dec 30, 2026",
+    );
+    // Real channels whose names begin or read like dates and counts.
+    for name in ["TODAY", "24/7 Lofi", "3 Mar Studios", "Views"] {
+        check(
+            lockup(json!([
+                {"metadataParts": [{"text": {"content": name}}]},
+                {"metadataParts": [{"text": {"content": "1.2M views"}}, {"text": {"content": "2 days ago"}}]}
+            ])),
+            Some(name),
+            None,
+            "1.2M views",
+            "2 days ago",
+        );
+    }
+    let movie = card(json!({"movieRenderer": {
+        "videoId": "fixture_001", "title": {"simpleText": "Title"},
+        "longBylineText": {"runs": [{"text": "Studio", "navigationEndpoint": opens(life)}]},
+        "viewCountText": {"simpleText": "1M views"}, "publishedTimeText": {"simpleText": "3 years ago"}
+    }}));
+    assert_eq!(movie["content_kind"]["kind"], "movie");
+    check(movie, Some("Studio"), Some(life), "1M views", "3 years ago");
+}
+
 #[test]
 fn header_subscriber_label_needs_a_subscriber_count() {
     let header = |parts: Value| {

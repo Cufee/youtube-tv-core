@@ -1798,7 +1798,7 @@ fn first_descendant<'a>(node: &'a Value, key: &str) -> Option<&'a Value> {
     }
 }
 
-fn collect_descendants<'a>(node: &'a Value, key: &str, visit: &mut impl FnMut(&'a Value)) {
+pub(crate) fn collect_descendants<'a>(node: &'a Value, key: &str, visit: &mut impl FnMut(&'a Value)) {
     match node {
         Value::Object(object) => {
             if let Some(found) = object.get(key) {
