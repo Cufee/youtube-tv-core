@@ -250,6 +250,23 @@ fn opens_movie(command: &Value, id: &str) -> bool {
                 .is_some_and(|actions| actions.iter().any(matches)))
 }
 
+/// The channel and the episode of a tile that stands for a channel's whole show. Such a tile opens
+/// the show's playlist, has the show's name for its title and one episode's video as its content.
+fn show_episode(tile: &Value) -> Option<[String; 2]> {
+    tile["onSelectCommand"]["browseEndpoint"]["browseId"]
+        .as_str()
+        .filter(|id| id.starts_with("VL"))?;
+    tile["metadata"]["tileMetadataRenderer"]["lines"][0]["lineRenderer"]["items"]
+        .as_array()?
+        .iter()
+        .filter_map(|item| text_or_str(&item["lineItemRenderer"]["text"]))
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty() && text != "•")
+        .collect::<Vec<_>>()
+        .try_into()
+        .ok()
+}
+
 fn tile(tile: &Value) -> Option<Card> {
     let header = &tile["header"]["tileHeaderRenderer"];
     let metadata = &tile["metadata"]["tileMetadataRenderer"];
@@ -347,12 +364,22 @@ fn tile(tile: &Value) -> Option<Card> {
         }
         info.add_label(&label, &described, after_icon, index == 0, after_gap);
     }
+    let mut title = text_or_str(&metadata["title"]);
+    if let Some([channel, episode]) = show_episode(tile) {
+        title = Some(episode);
+        info = Info {
+            names: vec![channel],
+            channel_id: info.channel_id,
+            badges: info.badges,
+            ..Info::default()
+        };
+    }
     let resume_percent = overlays.iter().find_map(|overlay| {
         overlay["thumbnailOverlayResumePlaybackRenderer"]["percentDurationWatched"].as_i64()
     });
     Some(Card {
         id: id.to_string(),
-        title: text_or_str(&metadata["title"]),
+        title,
         channel_title: info.channel_title(),
         channel_id: info.channel_id,
         owner_avatar: None,

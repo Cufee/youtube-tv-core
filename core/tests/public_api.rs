@@ -2897,6 +2897,66 @@ fn channel_names_counts_and_dates_keep_their_places() {
     check(movie, Some("Studio"), Some(life), "1M views", "3 years ago");
 }
 
+/// Tiles as signed-in Home sent them on 2026-12-31, without their menus, tracking and images.
+#[test]
+fn a_show_tile_reads_as_its_episode_and_a_paid_episode_does_not() {
+    let read = |title: &str, facts: &[&str], length: Value, badges: Value, select: Value| {
+        let mut items = Vec::new();
+        for fact in facts {
+            items.push(json!({"lineItemRenderer": {"text": {"simpleText": fact}}}));
+            items.push(json!({"lineItemRenderer": {"text": {"simpleText": " \u{a0} "}}}));
+        }
+        items.pop();
+        let cards = call(
+            json!({"type": "parse_cards", "json": {"tileRenderer": {
+                "contentType": "TILE_CONTENT_TYPE_VIDEO", "contentId": "dLED8z8tMhQ", "style": "TILE_STYLE_YTLR_DEFAULT",
+                "header": {"tileHeaderRenderer": {"thumbnailOverlays": [
+                    {"thumbnailOverlayTimeStatusRenderer": {"style": "DEFAULT", "text": length}}
+                ]}},
+                "metadata": {"tileMetadataRenderer": {"title": {"simpleText": title},
+                    "lines": [{"lineRenderer": {"items": items}}, {"lineRenderer": {"items": badges}}]}},
+                "onSelectCommand": select
+            }}}),
+        );
+        cards["result"][0].clone()
+    };
+    let show = json!({"browseEndpoint": {"browseId": "VLPL9Un5sKEFR9HqVWRzi3z4c_mKvDo_7Pb8",
+        "pageAnimation": {"preloadPageConfig": {"ghostState": "GHOST_STATE_EPISODIC_SHOW_PAGE"}}}});
+    let episodes = json!({"runs": [{"text": "56"}, {"text": " episodes"}]});
+    // An episode's title is a title whatever it reads like.
+    for title in ["Is big law cooked?", "S1 E1", "2020", "No views"] {
+        let facts = ["Good Work", title];
+        let card = read("Good Work", &facts, episodes.clone(), json!([]), show.clone());
+        assert_eq!(card["id"], "dLED8z8tMhQ");
+        assert_eq!(card["title"], title);
+        assert_eq!(card["channel_title"], "Good Work");
+        for field in ["view_count_label", "published_label", "duration_seconds"] {
+            assert_eq!(card[field], Value::Null, "{card}");
+        }
+    }
+    let paid = read(
+        "Nathan for You",
+        &["HBO Max", "S1 E1", "Yogurt Shop/Pizzeria"],
+        json!({"simpleText": "21:15"}),
+        json!([
+            {"lineItemRenderer": {"badge": {"metadataBadgeRenderer": {"label": "HBO Max",
+                "style": "BADGE_STYLE_TYPE_SIMPLE_BLUE_ICON", "icon": {"iconType": "LOCK"}}}}},
+            {"lineItemRenderer": {"badge": {"metadataBadgeRenderer": {"label": "TV-14", "style": "BADGE_STYLE_TYPE_MEDIA"}}}}
+        ]),
+        json!({"commandExecutorCommand": {"commands": [
+            {"browseEndpoint": {"browseId": "SCxCNsUWI6heRQC47lQ6jEYw"}},
+            {"feedbackEndpoint": {"uiActions": {"hideEnclosingContainer": true}}}
+        ]}}),
+    );
+    assert_eq!(paid["title"], "Nathan for You");
+    assert_eq!(
+        paid["channel_title"],
+        "HBO Max • S1 E1 • Yogurt Shop/Pizzeria"
+    );
+    assert_eq!(paid["duration_seconds"], 1275.0);
+    assert_eq!(paid["access"], "offer");
+}
+
 #[test]
 fn header_subscriber_label_needs_a_subscriber_count() {
     let header = |parts: Value| {
