@@ -2930,6 +2930,10 @@ fn a_show_tile_reads_as_its_episode_and_a_paid_episode_does_not() {
         assert_eq!(card["id"], "dLED8z8tMhQ");
         assert_eq!(card["title"], title);
         assert_eq!(card["channel_title"], "Good Work");
+        assert_eq!(
+            card["show_playlist_id"],
+            "PL9Un5sKEFR9HqVWRzi3z4c_mKvDo_7Pb8"
+        );
         for field in ["view_count_label", "published_label", "duration_seconds"] {
             assert_eq!(card[field], Value::Null, "{card}");
         }
@@ -2954,6 +2958,7 @@ fn a_show_tile_reads_as_its_episode_and_a_paid_episode_does_not() {
         "HBO Max • S1 E1 • Yogurt Shop/Pizzeria"
     );
     assert_eq!(paid["duration_seconds"], 1275.0);
+    assert_eq!(paid["show_playlist_id"], Value::Null);
     assert_eq!(paid["access"], "offer");
 }
 

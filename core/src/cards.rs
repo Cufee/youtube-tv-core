@@ -21,6 +21,10 @@ pub struct Card {
     pub channel_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel_title: Option<String>,
+    /// The show's playlist, on a card that stands for a show and plays one of its episodes.
+    /// Such a card has no length, view count or date of the episode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_playlist_id: Option<String>,
     /// The owner's avatar image, when the card carries one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_avatar: Option<Thumbnail>,
@@ -250,13 +254,14 @@ fn opens_movie(command: &Value, id: &str) -> bool {
                 .is_some_and(|actions| actions.iter().any(matches)))
 }
 
-/// The channel and the episode of a tile that stands for a channel's whole show. Such a tile opens
-/// the show's playlist, has the show's name for its title and one episode's video as its content.
-fn show_episode(tile: &Value) -> Option<[String; 2]> {
-    tile["onSelectCommand"]["browseEndpoint"]["browseId"]
-        .as_str()
-        .filter(|id| id.starts_with("VL"))?;
-    tile["metadata"]["tileMetadataRenderer"]["lines"][0]["lineRenderer"]["items"]
+/// The playlist, the channel and the episode of a tile that stands for a channel's whole show. Such a
+/// tile opens the show's playlist, has the show's name for its title and one episode's video as its
+/// content.
+fn show_episode(tile: &Value) -> Option<(String, [String; 2])> {
+    let playlist = tile["onSelectCommand"]["browseEndpoint"]["browseId"]
+        .as_str()?
+        .strip_prefix("VL")?;
+    let names = tile["metadata"]["tileMetadataRenderer"]["lines"][0]["lineRenderer"]["items"]
         .as_array()?
         .iter()
         .filter_map(|item| text_or_str(&item["lineItemRenderer"]["text"]))
@@ -264,7 +269,8 @@ fn show_episode(tile: &Value) -> Option<[String; 2]> {
         .filter(|text| !text.is_empty() && text != "•")
         .collect::<Vec<_>>()
         .try_into()
-        .ok()
+        .ok()?;
+    Some((playlist.to_string(), names))
 }
 
 fn tile(tile: &Value) -> Option<Card> {
@@ -365,7 +371,9 @@ fn tile(tile: &Value) -> Option<Card> {
         info.add_label(&label, &described, after_icon, index == 0, after_gap);
     }
     let mut title = text_or_str(&metadata["title"]);
-    if let Some([channel, episode]) = show_episode(tile) {
+    let mut show_playlist_id = None;
+    if let Some((playlist, [channel, episode])) = show_episode(tile) {
+        show_playlist_id = Some(playlist);
         title = Some(episode);
         info = Info {
             names: vec![channel],
@@ -382,6 +390,7 @@ fn tile(tile: &Value) -> Option<Card> {
         title,
         channel_title: info.channel_title(),
         channel_id: info.channel_id,
+        show_playlist_id,
         owner_avatar: None,
         duration_seconds: if style == Some("DEFAULT") {
             status
@@ -494,6 +503,7 @@ fn lockup(lockup: &Value) -> Option<Card> {
         title: text_or_str(&metadata["title"]),
         channel_title: info.channel_title(),
         channel_id: info.channel_id,
+        show_playlist_id: None,
         owner_avatar: avatar.map(|avatar| avatar.0),
         duration_seconds: if live || upcoming { None } else { duration },
         thumbnails: thumbnails(sources),
@@ -599,6 +609,7 @@ fn video(node: &Value) -> Option<Card> {
         title: text_or_str(&node["title"]),
         channel_id,
         channel_title,
+        show_playlist_id: None,
         owner_avatar: avatar.map(|avatar| avatar.0),
         duration_seconds: duration,
         thumbnails: thumbnails(&node["thumbnail"]["thumbnails"]),
@@ -683,6 +694,7 @@ fn video_card(node: &Value) -> Option<Card> {
         title: text_or_str(&node["title"]),
         channel_id,
         channel_title,
+        show_playlist_id: None,
         owner_avatar: avatar.map(|avatar| avatar.0),
         duration_seconds: text_or_str(&node["lengthText"]).and_then(|text| parse_duration(&text)),
         thumbnails: thumbnails(&node["thumbnail"]["thumbnails"]),
@@ -817,6 +829,7 @@ fn shorts(node: &Value, key: &str) -> Option<Card> {
         title,
         channel_id: None,
         channel_title: None,
+        show_playlist_id: None,
         owner_avatar: None,
         duration_seconds: None,
         thumbnails: thumbnails(&node["thumbnail"]["thumbnails"])
